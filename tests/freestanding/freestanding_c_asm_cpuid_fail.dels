@@ -1,0 +1,19 @@
+// target: c
+// expect-error: E0951
+module freestanding_c_asm_cpuid_fail;
+
+interface
+
+export cdecl function ReadCpuidLeaf return UInt32;
+
+implementation
+
+export cdecl function ReadCpuidLeaf return UInt32 is
+begin
+    asm
+        cpuid
+    end asm;
+    return 0;
+end ReadCpuidLeaf;
+
+end freestanding_c_asm_cpuid_fail.

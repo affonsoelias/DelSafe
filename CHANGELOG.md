@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Dedicated Freestanding Unit Test Suite (`tests/freestanding/` in `delsafec test`)**: Integrated cross-platform `--unit --freestanding` verification for both Free Pascal and C99 into `delsafec test` via in-memory emission checks (`// target:`, `// expect-emit-pascal:`, `// forbid-emit-pascal:`, `// expect-emit-c:`, `// forbid-emit-c:`, `// expect-header-c:`, `// forbid-header-c:`, `// expect-error:`), covering `baremetal_unit_test.dels` (with `tests/fixtures/freestanding_ports_helper.dels`), `freestanding_string_fail.dels` (`E0950`), and `freestanding_c_asm_cpuid_fail.dels` (`E0951`).
 - **Linter Rule `L007` (`ptr-from-addr-style`) & 3-Level Configuration**: Added optional enforcement of `PtrFromAddr<T>(addr)` vs. `addr as ^T` (zero false positives on scalar/non-pointer `as` casts) configurable via global `lint.ptr_from_addr_style` / `lint.ptr_from_addr_severity` and path-matched `lint.overrides` in `delsafe.json`, `@allow(ptr-from-addr-style)` on modules/functions, and `--ptr-style=both|intrinsic|cast` on `delsafec lint`, with recursive directory linting and `--fix` auto-conversion.
 - **Bare-Metal C99 Freestanding Unit Emission (`--unit --freestanding`)**: Emits modular `.h`/`.c` unit pairs with zero `libc` dependencies (`<stdint.h>`, `<stdbool.h>`, `<stddef.h>`), `static` private symbol isolation, `DelSafePanic` lowering for `require`/`ensure` contracts and `Assert`, zero-initialization without external `memset`, and conservative Intel inline `asm` operand/clobber lowering for `-masm=intel` with explicit `E0951` errors on unsupported instructions.
 - **Freestanding / Bare-Metal Profile**: Added `--freestanding` (with `--hosted` / `--no-freestanding` overrides) on the CLI, `"profile": "freestanding"` in `delsafe.json`, and `@cfg(freestanding)` / `@cfg(hosted)` / `@cfg(profile = "...")` conditional compilation.
@@ -20,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Added a smart GitHub Actions `check` gate to skip scheduled `nightly` builds when `main` has no new commits since the last nightly build.
+
+### Fixed
+- **Lexer (`extern asm` Declarations)**: Prevented `ScanAsmBlock` from triggering when `asm` immediately follows `extern` (`extern asm "symbol"`).
+- **Parser (Trailing Attributes After `const` Sections)**: Cleared per-item attributes on each constant iteration and forwarded trailing attributes/visibility modifiers (`@cfg(...)`, `@allow(...)`, etc.) to subsequent declarations instead of consuming them in `ParseConstSection`.
 
 ## [0.5.3] - 2026-11-27
 

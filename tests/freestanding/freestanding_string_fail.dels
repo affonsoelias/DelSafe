@@ -1,0 +1,15 @@
+// expect-error: E0950
+module freestanding_string_fail;
+
+interface
+
+export cdecl function GetBanner return String;
+
+implementation
+
+export cdecl function GetBanner return String is
+begin
+    return "no-heap-string";
+end GetBanner;
+
+end freestanding_string_fail.

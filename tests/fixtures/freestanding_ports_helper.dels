@@ -1,0 +1,32 @@
+module freestanding_ports_helper;
+
+interface
+
+const
+    IO_BASE: UInt16 = $3F8;
+
+procedure HelperOutB(port: UInt16; val: UInt8);
+
+implementation
+
+const
+    HEX_CHARS: CStr = "0123456789abcdef";
+
+procedure HelperOutB(port: UInt16; val: UInt8) is
+var
+    firstChar: Char;
+begin
+    firstChar := HEX_CHARS[0];
+    asm
+        mov dx, port
+        mov al, val
+        out dx, al
+    end asm;
+    if firstChar = '\0' then
+        asm
+            nop
+        end asm;
+    end if;
+end HelperOutB;
+
+end freestanding_ports_helper.

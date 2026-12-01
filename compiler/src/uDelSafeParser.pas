@@ -658,7 +658,7 @@ var
   ValExpr: TASTExpr;
   ConstNode: TASTConstDecl;
   CurrentAttrs: TParsedAttributes;
-  SecHasVis, SecIsPub, ItemHasVis, ItemIsPub: Boolean;
+  SecHasVis, SecIsPub, ItemHasVis, ItemIsPub, MatchedItemVis: Boolean;
 begin
   Expect(tokConst);
   SecHasVis := SectionAttrs.HasVis;
@@ -667,23 +667,27 @@ begin
   try
     while not Check(tokEOF) do
     begin
+      ClearAttributes(CurrentAttrs);
       while Check(tokLBracket) or Check(tokAt) do
         ParseAttribute(CurrentAttrs);
 
       ItemHasVis := SecHasVis;
       ItemIsPub := SecIsPub;
+      MatchedItemVis := False;
       if (Check(tokPub) or Check(tokPriv)) and (FPeekTok.Kind in [tokIdentifier, tokLBracket, tokAt]) then
       begin
         if Match(tokPub) then
         begin
           ItemHasVis := True;
           ItemIsPub := True;
+          MatchedItemVis := True;
           AModule.HasExplicitPub := True;
         end
         else if Match(tokPriv) then
         begin
           ItemHasVis := True;
           ItemIsPub := False;
+          MatchedItemVis := True;
           AModule.HasExplicitPub := True;
         end;
       end;
@@ -714,9 +718,16 @@ begin
         ClearAttributes(SectionAttrs);
       end
       else
+      begin
+        if MatchedItemVis then
+        begin
+          SectionAttrs.HasVis := ItemHasVis;
+          SectionAttrs.IsPublic := ItemIsPub;
+        end;
+        CopyAttributes(CurrentAttrs, SectionAttrs);
         Break;
+      end;
     end;
-    ClearAttributes(SectionAttrs);
   finally
     FreeAttributes(CurrentAttrs);
   end;

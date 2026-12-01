@@ -216,7 +216,7 @@ begin
     Result := CreateToken(tokModAssign, 'mod=', StartLine, StartCol);
     Exit;
   end;
-  if (Kind = tokAsm) and (FLastTokenKind <> tokEnd) then
+  if (Kind = tokAsm) and (FLastTokenKind <> tokEnd) and (FLastTokenKind <> tokExtern) then
   begin
     Val := ScanAsmBlock;
     Result := CreateToken(tokAsm, Val, StartLine, StartCol);

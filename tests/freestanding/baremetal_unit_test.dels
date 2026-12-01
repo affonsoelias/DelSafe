@@ -1,0 +1,131 @@
+// expect-emit-pascal: unit baremetal_unit_test;
+// expect-emit-pascal: {$ASMMODE INTEL}
+// expect-emit-pascal:   freestanding_ports_helper;
+// expect-emit-pascal: HEX_CHARS: PChar = '0123456789ABCDEF';
+// expect-emit-pascal: Exit(PChar('freestanding'#0));
+// expect-emit-pascal: cdecl; external name 'boot_halt';
+// expect-emit-pascal: packed record
+// expect-emit-pascal: DelSafePanic(
+// forbid-emit-pascal: SysUtils
+// forbid-emit-pascal: Classes
+// forbid-emit-pascal: 'hosted'
+// expect-emit-c: #include "baremetal_unit_test.h"
+// expect-emit-c: __asm__ volatile (
+// expect-emit-c: static const char* const HEX_CHARS = "0123456789ABCDEF";
+// expect-emit-c: DelSafePanic(
+// expect-emit-c: return "freestanding";
+// forbid-emit-c: #include <stdio.h>
+// forbid-emit-c: #include <stdlib.h>
+// forbid-emit-c: #include <string.h>
+// forbid-emit-c: return "hosted";
+// expect-header-c: #include <stdint.h>
+// expect-header-c: #include "freestanding_ports_helper.h"
+// expect-header-c: __attribute__((packed))
+// expect-header-c: KernelEntry(
+// expect-header-c: __asm__("boot_halt");
+// forbid-header-c: #include <stdio.h>
+// forbid-header-c: HEX_CHARS
+module baremetal_unit_test;
+
+interface
+
+import fixtures.freestanding_ports_helper;
+
+type
+    IdtGate = packed record
+        offsetLow: UInt16;
+        selector: UInt16;
+        ist: UInt8;
+        flags: UInt8;
+        offsetMid: UInt16;
+    end record;
+
+extern asm "boot_halt" procedure BootHalt;
+
+export cdecl procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32);
+export cdecl procedure KernelEntry(port: UInt16; magic: UInt32);
+
+implementation
+
+const
+    HEX_CHARS: CStr = "0123456789ABCDEF";
+
+@cfg(freestanding)
+function ProfileTag return CStr is
+begin
+    return "freestanding";
+end ProfileTag;
+
+@cfg(hosted)
+function ProfileTag return CStr is
+begin
+    return "hosted";
+end ProfileTag;
+
+function ReadIoPort(port: UInt16) return UInt8 is
+var
+    res: UInt8;
+begin
+    res := 0;
+    asm
+        mov dx, port
+        in al, dx
+        mov res, al
+    end asm;
+    return res;
+end ReadIoPort;
+
+procedure CheckedStage(step: Int32) is
+contract
+    require step > 0;
+begin
+    Assert(step >= 1);
+end CheckedStage;
+
+export cdecl procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32) is
+var
+    dummy: Char;
+begin
+    dummy := msg[0];
+    if (dummy = '\0') and (fileName[0] = '\0') and (line < 0) then
+        BootHalt();
+    end if;
+    BootHalt();
+end DelSafePanic;
+
+export cdecl procedure KernelEntry(port: UInt16; magic: UInt32) is
+var
+    vgaPtr: ^UInt16;
+    altPtr: ^UInt16;
+    gate: IdtGate;
+    addr: USize;
+    tag: CStr;
+    status: UInt8;
+    ch: Char;
+begin
+    gate.offsetLow := $1234;
+    gate.selector := $0008;
+    gate.ist := 0;
+    gate.flags := $8E;
+    gate.offsetMid := 0;
+
+    addr := $B8000;
+    unsafe
+        vgaPtr := PtrFromAddr<UInt16>(addr);
+        altPtr := (addr + 2) as ^UInt16;
+        vgaPtr^ := $0F41;
+        altPtr^ := gate.offsetLow;
+    end unsafe;
+
+    CheckedStage(magic as Int32);
+    HelperOutB(port, (magic and $FF) as UInt8);
+    HelperOutB(IO_BASE, (AddrOf(vgaPtr) and $FF) as UInt8);
+    status := ReadIoPort(IO_BASE);
+    tag := ProfileTag();
+    ch := HEX_CHARS[status and $0F];
+    if (ch = '\0') and (tag[0] = '\0') then
+        BootHalt();
+    end if;
+end KernelEntry;
+
+end baremetal_unit_test.

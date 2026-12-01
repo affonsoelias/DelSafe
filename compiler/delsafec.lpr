@@ -2035,18 +2035,179 @@ Begin
   End;
 End;
 
+Function TryMatchDirective(Const TrimmedLine, Prefix: String; Out Value: String): Boolean;
+Begin
+  Result := LowerCase(Copy(TrimmedLine, 1, Length(Prefix))) = Prefix;
+  If Result Then
+    Value := Trim(Copy(TrimmedLine, Length(Prefix) + 1, Length(TrimmedLine)));
+End;
+
+Procedure ExtractTestDirectives(Const FilePath: String; Out TargetFilter: String;
+                                  Expected, ExpectedEmitPas, ForbiddenEmitPas,
+                                  ExpectedEmitC, ForbiddenEmitC,
+                                  ExpectedHdrC, ForbiddenHdrC: TStringList);
+Var
+  Lines: TStringList;
+  I: Integer;
+  Trimmed, Val: string;
+Begin
+  TargetFilter := '';
+  Lines := TStringList.Create;
+  Try
+    Lines.LoadFromFile(FilePath);
+    For I := 0 To Lines.Count - 1 Do
+    Begin
+      Trimmed := Trim(Lines[I]);
+      If TryMatchDirective(Trimmed, '// target:', Val) And (Val <> '') Then
+        TargetFilter := LowerCase(Val)
+      Else If TryMatchDirective(Trimmed, '// expect-error:', Val) And (Val <> '') Then
+        Expected.Add(Val)
+      Else If TryMatchDirective(Trimmed, '// expect-emit-pascal:', Val) And (Val <> '') Then
+        ExpectedEmitPas.Add(Val)
+      Else If TryMatchDirective(Trimmed, '// forbid-emit-pascal:', Val) And (Val <> '') Then
+        ForbiddenEmitPas.Add(Val)
+      Else If TryMatchDirective(Trimmed, '// expect-emit-c:', Val) And (Val <> '') Then
+        ExpectedEmitC.Add(Val)
+      Else If TryMatchDirective(Trimmed, '// forbid-emit-c:', Val) And (Val <> '') Then
+        ForbiddenEmitC.Add(Val)
+      Else If TryMatchDirective(Trimmed, '// expect-header-c:', Val) And (Val <> '') Then
+        ExpectedHdrC.Add(Val)
+      Else If TryMatchDirective(Trimmed, '// forbid-header-c:', Val) And (Val <> '') Then
+        ForbiddenHdrC.Add(Val);
+    End;
+  Finally
+    Lines.Free;
+  End;
+End;
+
+Function CheckEmitContains(Const Haystack, KindLabel: String; Needles: TStringList;
+                           MustContain: Boolean; Out FailureReason: String): Boolean;
+Var
+  K: Integer;
+  Found: Boolean;
+Begin
+  Result := True;
+  FailureReason := '';
+  For K := 0 To Needles.Count - 1 Do
+  Begin
+    Found := Pos(Needles[K], Haystack) > 0;
+    If MustContain And (Not Found) Then
+    Begin
+      FailureReason := Format('Missing %s substring "%s"', [KindLabel, Needles[K]]);
+      Exit(False);
+    End;
+    If (Not MustContain) And Found Then
+    Begin
+      FailureReason := Format('Forbidden %s substring "%s" was emitted', [KindLabel, Needles[K]]);
+      Exit(False);
+    End;
+  End;
+End;
+
+Procedure EmitFreestandingUnitToMemory(Const SourceFile: String; TargetPascal: Boolean;
+                                       Out OutBody, OutHeader: String);
+Var
+  Source, TargetExt, FileBase, CleanBase, CleanMod: string;
+  Lexer: TDelSafeLexer;
+  Parser: TDelSafeParser;
+  TypeChecker: TDelSafeTypeChecker;
+  BorrowChecker: TDelSafeBorrowChecker;
+  ModuleNode: TASTModule;
+  EmitterPas: TDelSafeEmitterPascal;
+  EmitterC: TDelSafeEmitterC;
+  Visited: TStringList;
+  P: Integer;
+Begin
+  OutBody := '';
+  OutHeader := '';
+  ModuleNode := nil;
+  Source := LoadFileContent(SourceFile);
+  Lexer := TDelSafeLexer.Create(Source, 1 + GlobalLineOffset);
+  Parser := TDelSafeParser.Create(Lexer);
+  Try
+    ModuleNode := Parser.ParseModule;
+    TargetExt := 'pascal';
+    If Not TargetPascal Then
+      TargetExt := 'c';
+    ApplyCfgToModule(ModuleNode, GetCurrentOSName, TargetExt, False, True);
+
+    FileBase := ChangeFileExt(ExtractFileName(SourceFile), '');
+    CleanBase := FileBase;
+    P := 1;
+    While (P <= Length(CleanBase)) And (CleanBase[P] In ['0'..'9', '_']) Do
+      Inc(P);
+    If P <= Length(CleanBase) Then
+      CleanBase := Copy(CleanBase, P, Length(CleanBase));
+    CleanBase := StringReplace(CleanBase, '_', '', [rfReplaceAll]);
+    CleanMod := StringReplace(ModuleNode.Name, '_', '', [rfReplaceAll]);
+
+    If (GlobalSourceFileDisplay = '') And
+       (Not SameText(FileBase, ModuleNode.Name)) And
+       (Not SameText(CleanBase, CleanMod)) Then
+      raise Exception.CreateFmt(
+        '[Module Error E0005 at %s]: Declared module name "%s" differs from file name "%s.dels". In DelSafe, the module name must match the file name.',
+        [ExtractFileName(SourceFile), ModuleNode.Name, FileBase]);
+
+    Visited := TStringList.Create;
+    Try
+      ResolveModuleImports(ModuleNode, ExtractFilePath(ExpandFileName(SourceFile)), Visited, nil, True);
+    Finally
+      Visited.Free;
+    End;
+
+    TypeChecker := TDelSafeTypeChecker.Create;
+    Try
+      TypeChecker.Freestanding := True;
+      TypeChecker.CheckModule(ModuleNode);
+      BorrowChecker := TDelSafeBorrowChecker.Create(TypeChecker.Symbols);
+      Try
+        BorrowChecker.CheckModule(ModuleNode);
+      Finally
+        BorrowChecker.Free;
+      End;
+    Finally
+      TypeChecker.Free;
+    End;
+
+    If TargetPascal Then
+    Begin
+      EmitterPas := TDelSafeEmitterPascal.Create;
+      Try
+        OutBody := EmitterPas.Generate(ModuleNode, True, False, False, True);
+      Finally
+        EmitterPas.Free;
+      End;
+    End
+    Else
+    Begin
+      EmitterC := TDelSafeEmitterC.Create;
+      Try
+        OutBody := EmitterC.Generate(ModuleNode, True, True);
+        OutHeader := EmitterC.GenerateHeader(ModuleNode, True);
+      Finally
+        EmitterC.Free;
+      End;
+    End;
+  Finally
+    ModuleNode.Free;
+    Parser.Free;
+    Lexer.Free;
+  End;
+End;
+
 Function HandleProjectTest(Const Filter: String; TargetPascal: Boolean;
                            Out OutPassed, OutFailed, OutTotal: Integer): Boolean;
 Var
   ProjConfig: TDelSafeProjectConfig;
   TestsDir, RootBase, TestFile, TestExe, BaseDir, RelDisplay: string;
   TestFiles, ExpectedErrs: TStringList;
+  ExpectedEmitPas, ForbiddenEmitPas, ExpectedEmitC, ForbiddenEmitC, ExpectedHdrC, ForbiddenHdrC: TStringList;
   I, J, ExitCode: Integer;
-  PassedCount, FailedCount: Integer;
+  PassedCount, FailedCount, RunCount: Integer;
   StartTime, ElapsedTime: TDateTime;
   ElapsedMs: Int64;
-  BackendName, FilterNorm, MissingSubstr: string;
-  HasConfig, IsCompileFail, AllMatched: Boolean;
+  BackendName, FilterNorm, MissingSubstr, TargetFilter, EmittedBody, EmittedHdr, FailReason: string;
+  HasConfig, IsCompileFail, IsFreestanding, TargetMatches, AllMatched: Boolean;
 Begin
   OutPassed := 0;
   OutFailed := 0;
@@ -2141,6 +2302,7 @@ Begin
 
     PassedCount := 0;
     FailedCount := 0;
+    RunCount := 0;
 
     For I := 0 To TestFiles.Count - 1 Do
     Begin
@@ -2152,9 +2314,122 @@ Begin
 
       IsCompileFail := EndsWithLower(TestFile, '_fail.dels') Or
                        (Pos('compile_fail/', LowerCase(RelDisplay)) > 0);
+      IsFreestanding := (Pos('freestanding/', LowerCase(RelDisplay)) > 0) Or
+                        (Pos('/freestanding/', '/' + LowerCase(NormalizeTestRelPath(TestFile))) > 0);
 
-      If IsCompileFail Then
+      If IsFreestanding Then
       Begin
+        ExpectedErrs := TStringList.Create;
+        ExpectedEmitPas := TStringList.Create;
+        ForbiddenEmitPas := TStringList.Create;
+        ExpectedEmitC := TStringList.Create;
+        ForbiddenEmitC := TStringList.Create;
+        ExpectedHdrC := TStringList.Create;
+        ForbiddenHdrC := TStringList.Create;
+        Try
+          ExtractTestDirectives(TestFile, TargetFilter, ExpectedErrs,
+                                ExpectedEmitPas, ForbiddenEmitPas,
+                                ExpectedEmitC, ForbiddenEmitC,
+                                ExpectedHdrC, ForbiddenHdrC);
+          TargetMatches := (TargetFilter = '') Or
+                           (TargetPascal And ((TargetFilter = 'pascal') Or (TargetFilter = 'pas'))) Or
+                           ((Not TargetPascal) And ((TargetFilter = 'c') Or (TargetFilter = 'c99')));
+
+          If TargetMatches Then
+          Begin
+            Inc(RunCount);
+            If IsCompileFail Then
+            Begin
+              Write(Format('  [FREESTANDING-FAIL] %s ... ', [RelDisplay]));
+              StartTime := Now;
+              Try
+                EmitFreestandingUnitToMemory(TestFile, TargetPascal, EmittedBody, EmittedHdr);
+                Inc(FailedCount);
+                WriteLn('FAIL! (Unexpectedly emitted freestanding unit without error)');
+              Except
+                on E: Exception Do
+                Begin
+                  ElapsedTime := Now - StartTime;
+                  ElapsedMs := Round(ElapsedTime * 86400 * 1000);
+                  AllMatched := True;
+                  MissingSubstr := '';
+                  For J := 0 To ExpectedErrs.Count - 1 Do
+                  Begin
+                    If Pos(LowerCase(ExpectedErrs[J]), LowerCase(E.Message)) = 0 Then
+                    Begin
+                      AllMatched := False;
+                      MissingSubstr := ExpectedErrs[J];
+                      Break;
+                    End;
+                  End;
+
+                  If AllMatched Then
+                  Begin
+                    Inc(PassedCount);
+                    WriteLn(Format('PASS (expected error, %d ms)', [ElapsedMs]));
+                  End
+                  Else
+                  Begin
+                    Inc(FailedCount);
+                    WriteLn(Format('FAIL! (Expected error "%s", got: %s)', [MissingSubstr, E.Message]));
+                  End;
+                End;
+              End;
+            End
+            Else
+            Begin
+              Write(Format('  [FREESTANDING] %s ... ', [RelDisplay]));
+              StartTime := Now;
+              Try
+                EmitFreestandingUnitToMemory(TestFile, TargetPascal, EmittedBody, EmittedHdr);
+                ElapsedTime := Now - StartTime;
+                ElapsedMs := Round(ElapsedTime * 86400 * 1000);
+                FailReason := '';
+                If TargetPascal Then
+                Begin
+                  AllMatched := CheckEmitContains(EmittedBody, 'Pascal unit', ExpectedEmitPas, True, FailReason) And
+                                CheckEmitContains(EmittedBody, 'Pascal unit', ForbiddenEmitPas, False, FailReason);
+                End
+                Else
+                Begin
+                  AllMatched := CheckEmitContains(EmittedBody, 'C99 unit', ExpectedEmitC, True, FailReason) And
+                                CheckEmitContains(EmittedBody, 'C99 unit', ForbiddenEmitC, False, FailReason) And
+                                CheckEmitContains(EmittedHdr, 'C99 header', ExpectedHdrC, True, FailReason) And
+                                CheckEmitContains(EmittedHdr, 'C99 header', ForbiddenHdrC, False, FailReason);
+                End;
+
+                If AllMatched Then
+                Begin
+                  Inc(PassedCount);
+                  WriteLn(Format('PASS (unit emit, %d ms)', [ElapsedMs]));
+                End
+                Else
+                Begin
+                  Inc(FailedCount);
+                  WriteLn('FAIL! (' + FailReason + ')');
+                End;
+              Except
+                on E: Exception Do
+                Begin
+                  Inc(FailedCount);
+                  WriteLn('EMIT ERROR: ' + E.Message);
+                End;
+              End;
+            End;
+          End;
+        Finally
+          ExpectedErrs.Free;
+          ExpectedEmitPas.Free;
+          ForbiddenEmitPas.Free;
+          ExpectedEmitC.Free;
+          ForbiddenEmitC.Free;
+          ExpectedHdrC.Free;
+          ForbiddenHdrC.Free;
+        End;
+      End
+      Else If IsCompileFail Then
+      Begin
+        Inc(RunCount);
         Write(Format('  [COMPILE-FAIL] %s ... ', [RelDisplay]));
         ExpectedErrs := TStringList.Create;
         Try
@@ -2199,6 +2474,7 @@ Begin
       End
       Else
       Begin
+        Inc(RunCount);
         TestExe := BaseDir + PathDelim + 'bin' + PathDelim + 'tests'
                    + PathDelim + ChangeFileExt(ExtractFileName(TestFile), '.exe');
         ForceDirectories(ExtractFileDir(TestExe));
@@ -2235,13 +2511,13 @@ Begin
 
     WriteLn('--------------------------------------------------------');
     WriteLn(Format('  Results: %d run | %d passed | %d failed', [
-            TestFiles.Count, PassedCount, FailedCount]));
+            RunCount, PassedCount, FailedCount]));
     WriteLn('========================================================');
 
     OutPassed := PassedCount;
     OutFailed := FailedCount;
-    OutTotal := TestFiles.Count;
-    Result := (FailedCount = 0) And (TestFiles.Count > 0);
+    OutTotal := RunCount;
+    Result := (FailedCount = 0) And (RunCount > 0);
   Finally
     TestFiles.Free;
   End;
