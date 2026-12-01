@@ -157,7 +157,11 @@ When interfacing with C, types map directly according to the C ABI without conve
 | `Float32` | `float` | 32-bit single precision |
 | `Float64` | `double` | 64-bit double precision |
 | `Bool` | `bool` / `int` | Boolean (`1` or `0`) |
-| `String` | `const char*` / `PChar` | Null-terminated UTF-8 string pointer |
+| `String` | `const char*` / `PChar` | Null-terminated UTF-8 string pointer (hosted) |
+| `CStr` | `const char*` / `PChar` | Freestanding/FFI C-string pointer (0-based indexing) |
+| `USize` / `ISize` | `uintptr_t` / `intptr_t` | Pointer-sized unsigned/signed integers (`PtrUInt` / `PtrInt` in FPC) |
+| `^T` / `Pointer` | `T*` / `void*` | Typed and untyped raw pointers (`unsafe` boundary for deref/casts) |
+| `packed record` | `struct __attribute__((packed))` | Exact hardware/ABI layout (`packed record` in FPC) |
 | `Ptr` | `void*` | Raw memory address pointer |
 
 ---
@@ -352,6 +356,38 @@ DelSafe automatically discovers native C/C++ libraries via **`pkg-config`** (bac
   # Install/locate a Free Pascal package via fppkg / OPM and add to delsafe.json ("pascal_packages")
   delsafec pkg add-fpc lazutils
   ```
+
+---
+
+## 🛠️ Level 7: External Assembly (`extern asm`) & Freestanding Kernel Units
+
+For kernels, bootloaders, and hardware drivers without a host OS or C runtime (`--freestanding`), DelSafe links directly to external `.s` assembly routines using `extern asm` and exports ABI-stable functions with `export cdecl`:
+
+```delsafe
+module kernel_entry;
+
+interface
+
+extern asm "boot_halt" procedure BootHalt;
+export cdecl procedure KernelMain(magic: UInt32);
+
+implementation
+
+export cdecl procedure KernelMain(magic: UInt32) is
+begin
+    if magic <> $2BADB002 then
+        BootHalt();
+    end if;
+end KernelMain;
+
+end kernel_entry.
+```
+
+Emit standalone bare-metal units for either toolchain:
+```bash
+delsafec emit pascal src/kernel_entry.dels --unit --freestanding --out-dir=build/pas
+delsafec emit c src/kernel_entry.dels --unit --freestanding --out-dir=build/c
+```
 
 ---
 

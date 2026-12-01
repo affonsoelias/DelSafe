@@ -39,3 +39,9 @@ Formal specifications and compiler architecture:
 ### 4. [Roadmap & Planning](planning/)
 Project evolution, milestones, and design records:
 - **[Development Roadmap](planning/DEVELOPMENT_ROADMAP.md):** Complete project phase history and future ecosystem milestones.
+
+---
+
+### 5. [Testing & Verification](../tests/README.md)
+Automated multi-backend test suite guidelines:
+- **[Test Suite Guide](../tests/README.md):** Directory layout (`language/`, `compile_fail/`, `freestanding/`, `fixtures/`, `tooling/`), running `delsafec test`, and supported `//` test directives (`// target:`, `// expect-error:`, `// expect-emit-*`, `// expect-header-c:`).

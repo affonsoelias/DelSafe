@@ -52,9 +52,9 @@ delsafec run --target=c
 ```
 
 ### `delsafec test [filter | path] [options]`
-Runs the automated unit test suite under `tests/` or executes a specific test file directly:
+Runs the automated unit test suite under `tests/` (or executes a specific test file directly):
 ```bash
-# Run all tests (*.dels in tests/)
+# Run all tests (*_test.dels / *_fail.dels in tests/)
 delsafec test
 
 # Run tests with the native C99 backend or both backends
@@ -62,16 +62,22 @@ delsafec test --target=c
 delsafec test --target=all
 delsafec test --both
 
-# Run only tests whose filename contains "math"
+# Run dedicated bare-metal freestanding unit tests (FPC & C99 .h/.c)
+delsafec test freestanding --target=all
+
+# Run only tests whose path or filename contains "math"
 delsafec test math
 
 # Run a single test file directly (with or without delsafe.json)
-delsafec test tests/01_suite_matematica_test.dels
+delsafec test tests/language/stdlib/math_suite_test.dels
 ```
-Tests use the built-in assertion statement:
-```delsafe
-Assert(condition, "Descriptive failure message");
-```
+
+The test runner supports three modes:
+1. **`tests/language/**/*_test.dels`**: Compiles and executes end-to-end programs using `Assert(condition, "Descriptive failure message");` (`--target=pascal|c|all`).
+2. **`tests/compile_fail/**/*_fail.dels`**: Verifies expected compilation failures matched against `// expect-error: <substring>` directives.
+3. **`tests/freestanding/*_test.dels` / `*_fail.dels`**: Emits `--unit --freestanding` units in memory for Pascal and C99 (`.h` + `.c`) without requiring external cross-binutils, validating `// target:`, `// expect-error:`, `// expect-emit-pascal:`, `// forbid-emit-pascal:`, `// expect-emit-c:`, `// forbid-emit-c:`, `// expect-header-c:`, and `// forbid-header-c:`.
+
+See the [Test Suite Guide](../../tests/README.md) for templates and full directive reference.
 
 ### `delsafec bench [filter] [function_filter] [options]`
 Runs the project's canonical benchmark suite (`benches/*_bench.dels` or explicitly specified `.dels` files):
@@ -495,7 +501,10 @@ You can also specify these flags directly on the CLI:
 - `-FU <dir>`: Output directory for compiled FPC units (`.ppu` and `.o`).
 - `--out-pascal <dir>`: Output directory for generated `.pas` sources.
 - `--out-c <dir>`: Output directory for generated `.c` sources.
-- `--unit`: Emit/compile as a Pascal Unit (`unit/interface/implementation`).
+- `--unit`: Emit/compile as a modular compilation unit — a **Free Pascal Unit** (`.pas`: `unit/interface/implementation`) or paired bare-metal **C99 header + source** (`.h`/`.c` with `--target=c --freestanding`).
+- `--freestanding`: Enable bare-metal / no-RTL compilation and unit emission (`E0950` / `E0951` guards, `@cfg(freestanding)`).
+- `--hosted` / `--no-freestanding`: Force hosted OS/RTL compilation even if `delsafe.json` configures `"profile": "freestanding"`.
+- `--ptr-style=<both|intrinsic|cast>`: Override linter rule `L007` (`ptr-from-addr-style`) on `delsafec lint` (`--fix` auto-converts between `PtrFromAddr<T>(addr)` and `addr as ^T`).
 - `-I <dir>`: Add search path for DelSafe modules and C headers.
 - `-Fu <dir>`: Add search path for Free Pascal units (`.pas`/`.ppu`).
 - `-L <dir>`: Add native library search folder (`-L` GCC, `-Fl` FPC).

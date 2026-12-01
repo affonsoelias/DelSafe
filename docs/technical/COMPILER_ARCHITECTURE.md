@@ -37,23 +37,32 @@ The official DelSafe compiler (`delsafec`) is implemented in **Free Pascal** as 
 
 ### Frontend, Typing & Memory Safety
 - **`uDelSafeTokens.pas`**: Token enumeration (`TTokenKind`), structural keywords, ownership modifiers, and line/column tracking.
-- **`uDelSafeLexer.pas`**: Scanner supporting UTF-8 strings/escapes, `$FF`/`0xFF` hex, `%1010`/`0b1010` binary, raw `asm ... end asm;` blocks, and `//`, `///`, `{ }`, `/* */` comments.
+- **`uDelSafeLexer.pas`**: Scanner supporting UTF-8 strings/escapes, `$FF`/`0xFF` hex, `%1010`/`0b1010` binary, raw inline `asm ... end asm;` blocks (disambiguated from `extern asm` declarations), and `//`, `///`, `{ }`, `/* */` comments.
 - **`uDelSafeAST.pas`**: AST node hierarchy (`TASTModule`, `TASTRecordDecl`, `TASTEnumDecl`, `TASTFunction`, `TASTProgramBlock`, statements, and expressions).
-- **`uDelSafeParser.pas`**: Hand-written recursive-descent parser for Units (`interface`/`implementation`), generics, tuples, lambdas, `match` guards, contracts, and mandatory typed `end <construct>;` closers.
-- **`uDelSafeCfg.pas`** & **`uDelSafeDerives.pas`**: `@cfg(...)` inactive AST branch pruning and automatic `[derive(Debug, JSON, Clone, Equals)]` code synthesis.
-- **`uDelSafeSymbols.pas`** & **`uDelSafeTypeChecker.pas`**: Lexical symbol tables, strict typing, `let` immutability, monomorphization, UFCS resolution, and `match` exhaustiveness checking.
+- **`uDelSafeParser.pas`**: Hand-written recursive-descent parser for Units (`interface`/`implementation`), generics, tuples, lambdas, `match` guards, contracts, and mandatory typed `end <construct>;` closers, including trailing attribute forwarding across `const`/`type` sections.
+- **`uDelSafeCfg.pas`** & **`uDelSafeDerives.pas`**: `@cfg(...)` inactive AST branch pruning (including `@cfg(freestanding)`, `@cfg(hosted)`, and `@cfg(profile = "...")`) and automatic `[derive(Debug, JSON, Clone, Equals)]` code synthesis.
+- **`uDelSafeSymbols.pas`** & **`uDelSafeTypeChecker.pas`**: Lexical symbol tables, strict typing, `let` immutability, monomorphization, UFCS resolution, `match` exhaustiveness checking, and `--freestanding` semantic enforcement (`E0950`).
 - **`uDelSafeBorrowChecker.pas`**: Static ownership analyzer tracking `vsOwned`, `vsMoved`, `vsBorrowedShared`, `vsBorrowedMut`, disjoint field borrows, partial moves, and LIFO RAII `Drop` emission (`E0382`, `E0502`).
 
 ### Optimization, Caching & Code Generation
 - **`uDelSafeOptimizer.pas`**: AST constant folding, algebraic simplifications, and dead-code elimination (`--opt` / `--release`).
 - **`uDelSafeIncremental.pas`**: SHA-256 transitive dependency graph caching under `.delsafe/cache/build/` (`--incremental`).
-- **`uDelSafeEmitterPascal.pas`**: Emits idiomatic Object Pascal programs and `--unit` files (plus shared `uDelSafeRuntime.pas`), targeting FPC and Pas2JS (`--target=js`).
-- **`uDelSafeEmitterC.pas`**: Emits portable C99 (plus `wasm32` target via Clang), Win32/POSIX threads, atomics, channels, and Intel inline assembly wrappers.
+- **`uDelSafeEmitterPascal.pas`**: Emits idiomatic Object Pascal programs and `--unit` files (plus shared `uDelSafeRuntime.pas`), bare-metal `--unit --freestanding` units (no `SysUtils`, `DelSafePanic` contract/assertion lowering), and Pas2JS (`--target=js`) code.
+- **`uDelSafeEmitterC.pas`**: Emits portable C99 (plus `wasm32` target via Clang), Win32/POSIX threads, atomics, channels, bare-metal `--unit --freestanding` paired `.h`/`.c` zero-libc units (`static` private isolation, `DelSafePanic`), and conservative `-masm=intel` inline `asm` lowering (`E0951`).
 - **`uDelSafeToolchain.pas`**: Cross-platform host detection for `fpc`, GCC/MSYS2 UCRT64, `clang`, `lld`, `pkg-config`, `pas2js`, and transitive Windows DLL bundling.
 
 ### Developer Tooling & Ecosystem Subsystems
 - **`uDelSafeProject.pas`** & **`uDelSafeRegistry.pas`**: `delsafe.json` manifest, `delsafe.lock` lockfiles, `delsafec new`, `pkg` commands (`add`, `add-sys`, `add-fpc`, `audit`, `search`, `publish`).
 - **`uDelSafeLSP.pas`** & **`uDelSafeJSONDiag.pas`**: Language Server Protocol engine (`delsafec lsp`) and `--emit-json-diag` schema output.
-- **`uDelSafeFormatter.pas`**, **`uDelSafeLinter.pas`**, & **`uDelSafeDoc.pas`**: Canonical formatter (`fmt`), static linter (`lint`), and HTML/Markdown/doctest generator (`doc`).
+- **`uDelSafeFormatter.pas`**, **`uDelSafeLinter.pas`**, & **`uDelSafeDoc.pas`**: Canonical formatter (`fmt`), static linter (`lint` rules `L001`–`L007` with 3-level `delsafe.json` + `lint.overrides` + `@allow(...)` config, recursive directory scanning, and `--fix`), and HTML/Markdown/doctest generator (`doc`).
 - **`uDelSafeBenchmark.pas`**, **`uDelSafeProfiler.pas`**, & **`uDelSafeHeaderGen.pas`**: Multi-backend benchmark harness (`bench`), heap leak profiler (`profile`), and C/C++ header emitter (`emit-header`).
 - **`uDelSafeUpgrade.pas`** & **`uDelSafeBootstrap.pas`**: Self-updater with SHA-256 verification and atomic rollback (`upgrade` / `channel`), plus Stage 1–3 self-hosting bootstrapper (`bootstrap`).
+
+---
+
+## 3. Integrated Test Runner Architecture (`tests/`)
+
+`compiler/delsafec.lpr` (`HandleProjectTest` and `EmitFreestandingUnitToMemory`) discovers all `*_test.dels` and `*_fail.dels` files under `tests/` (excluding helper modules in `tests/fixtures/`) and executes three test modes across Free Pascal and C99:
+1. **`tests/language/`**: Compiles and runs native binaries (`Assert` exit status `0`).
+2. **`tests/compile_fail/`**: Compiles failing inputs and asserts case-insensitive substring matches from `// expect-error:` directives.
+3. **`tests/freestanding/`**: Runs in-memory `--unit --freestanding` emissions (`InterfaceOnly` dependency resolution) for Pascal and C99 (`.c` + `.h`) without requiring external cross-binutils, validating `// target:`, `// expect-error:`, `// expect-emit-*`, `// forbid-emit-*`, `// expect-header-c:`, and `// forbid-header-c:`.

@@ -111,10 +111,10 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the B
 | :--- | :--- |
 | `delsafec build` | Build the current project based on `delsafe.json` |
 | `delsafec run [file.dels]` | Compile and execute immediately |
-| `delsafec test [filter]` | Run unit and compile-fail test suite (`--target=pascal\|c\|all`) |
+| `delsafec test [filter]` | Run language, compile-fail, and freestanding unit tests (`--target=pascal\|c\|all`) |
 | `delsafec bench [filter]` | Run benchmark harness with multi-backend comparison |
 | `delsafec profile <file>` | Execution profiler and runtime memory leak audit (`--runs=N`, `--json`) |
-| `delsafec lint [path]` | Static linter and code quality analysis (`--fix` to auto-repair) |
+| `delsafec lint [path]` | Static linter (`L001`–`L007`, `--ptr-style=both\|intrinsic\|cast`, `--fix`, `--json`) |
 | `delsafec doc [path]` | Generate HTML and Markdown documentation |
 | `delsafec emit pascal --unit` | Emit clean Free Pascal unit for external consumption (add `--freestanding` for bare-metal) |
 | `delsafec emit c --unit --freestanding` | Emit zero-libc bare-metal C99 `.h`/`.c` unit pair (Clang/GCC `-masm=intel`) |
@@ -142,6 +142,9 @@ DelSafe uses a streamlined single-branch workflow during pre-1.0 development:
 - [Changelog](CHANGELOG.md)
 - [The DelSafe Masterclass Course](docs/course/README.md)
 - [Documentation Index](docs/README.md)
+- [CLI Reference Manual](docs/user-guide/CLI_GUIDE.md)
+- [Concurrency, Inline Assembly & Freestanding](docs/technical/CONCURRENCY_AND_LOW_LEVEL.md)
+- [Test Suite Guide](tests/README.md)
 - [Roadmap & Development Plan](docs/planning/DEVELOPMENT_ROADMAP.md)
 - [Language Specification](docs/technical/LANGUAGE_SPECIFICATION.md)
 - [BlaiseVue & Zephyr Integration](docs/technical/BLAISEVUE_AND_PASCAL_INTEGRATION.md)

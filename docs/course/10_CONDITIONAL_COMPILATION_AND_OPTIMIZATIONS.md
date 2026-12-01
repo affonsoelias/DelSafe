@@ -45,6 +45,7 @@ end platform_demo.
 - `@cfg(target_os = "windows" | "linux" | "darwin")` or `@cfg(windows)` / `@cfg(linux)`
 - `@cfg(not(windows))`
 - `@cfg(target = "pascal" | "c" | "wasm" | "js")`
+- `@cfg(freestanding)`, `@cfg(hosted)`, and `@cfg(profile = "freestanding" | "hosted")`
 - `@cfg(debug)` and `@cfg(release)`
 
 ### Inactive Branch AST Pruning:
@@ -143,7 +144,8 @@ See also the full runnable example at [examples/stdlib_and_systems/inline_assemb
 
 ### How `asm ... end asm;` Targets Both Backends:
 - **Free Pascal Backend:** Emits `{$ASMMODE INTEL}` followed by `asm ... end;`.
-- **C99 (GCC / Clang) Backend:** Wraps each instruction inside `__asm__ volatile (".intel_syntax noprefix\n\t" ... ".att_syntax prefix");`, restoring AT&T syntax afterward so surrounding C code is unaffected.
+- **C99 Hosted Backend (GCC / Clang):** Wraps each instruction inside `__asm__ volatile (".intel_syntax noprefix\n\t" ... ".att_syntax prefix");`, restoring AT&T syntax afterward so surrounding C code is unaffected.
+- **C99 Freestanding Backend (`--freestanding`, `-masm=intel`):** Binds in-scope parameters, locals, and `result` to `%[var]` named operands (`"r"`, `"=&r"`, `"+r"`), converts `$HEX` literals to `0xHEX`, and infers register/`"cc"`/`"memory"` clobbers across a conservative allowlist of x86_64 system instructions. Unsupported instructions (such as `cpuid`, `rdtsc`, or `mul`) trigger **`E0951`**, directing complex sequences to `.s` files linked via `extern asm`.
 
 ### Safety & Best Practices:
 1. **Explicit Closing:** Every `asm` block must terminate with `end asm;` (bare `end;` is rejected by the parser).

@@ -387,3 +387,16 @@ This document tracks the official development status of the compiler toolchain a
   - Cross-platform `.zip`/`.tar.gz` + `.sha256` + `SHA256SUMS.txt` builders and automated GitHub Releases on `v*.*.*` tags, weekly `nightly` schedule, and `workflow_dispatch`.
 - [x] **60.3 Official Multiplatform Installers (`scripts/install.ps1`, `scripts/install.sh`)**:
   - Installs into `~/.delsafe/bin` + `~/.delsafe/std` with SHA-256 validation, `--nightly`/`--version`, and `PATH` configuration, verified offline across check, nightly, invalid/missing checksum errors, full upgrade, and rollback.
+
+---
+
+### ✅ Phase 61: Freestanding / Bare-Metal Systems Programming, Modular C99/FPC Units, Linter `L007` & Freestanding Test Suite (Completed)
+
+- [x] **61.1 Freestanding Profile & Low-Level Systems Primitives**:
+  - Added `--freestanding` (`--hosted` / `--no-freestanding` overrides), `"profile": "freestanding"` in `delsafe.json`, `@cfg(freestanding)` / `@cfg(hosted)` / `@cfg(profile = "...")`, semantic guard `E0950`, `USize`/`ISize`/`CStr`, `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, explicit `expr as TargetType` casts, `packed record` / `@packed`, `extern asm`, `@func`, and Free Pascal `--unit --freestanding` (`DelSafePanic` lowering without `SysUtils`).
+- [x] **61.2 Bare-Metal C99 Modular Units (`--unit --freestanding`)**:
+  - Emits paired zero-libc `.h` + `.c` units (`<stdint.h>`, `<stdbool.h>`, `<stddef.h>`), `static` private symbol isolation, C99 `= {0}` zero-initialization without external `memset`, `DELSAFE_EXPORT`, `DelSafePanic` contracts/assertions, and conservative `-masm=intel` inline `asm` lowering (`E0951` on unsupported instructions).
+- [x] **61.3 Static Linter Rule `L007` (`ptr-from-addr-style`) & 3-Level Configuration**:
+  - Configurable via global `lint` + path-matched `lint.overrides` in `delsafe.json`, `@allow(ptr-from-addr-style)` / `@allow(L007)` attributes, and `--ptr-style=both|intrinsic|cast` on `delsafec lint`, with recursive directory linting and `--fix` auto-conversion.
+- [x] **61.4 Dedicated `tests/freestanding/` Unit Test Suite & Frontend Fixes**:
+  - Integrated cross-platform in-memory `--unit --freestanding` verification for Pascal and C99 into `delsafec test` (`tests/freestanding/`, `tests/fixtures/freestanding_ports_helper.dels`; `FPC 35/35 | C99 36/36`), and resolved `extern asm` lexing (`uDelSafeLexer.pas`) plus trailing attribute forwarding after `const` sections (`uDelSafeParser.pas`).

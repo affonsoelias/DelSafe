@@ -78,3 +78,15 @@ When invoked with `--emit-json-diag` (or `--emit-json-diagnostics`), the compile
 - **`E0950`:** Hosted/heap/OS construct (`String`, dynamic `array of T`, `map`, `Box<T>`, `async`/`spawn`/`await`, `try`/`raise`, capturing closure, `initialization`/`finalization`, module initializer, dynamic FFI, or hosted built-in) used in `--freestanding` mode.
 - **`E0951`:** Unsupported instruction or wrong operand count in C99 freestanding inline `asm` (move complex assembly to `.s` via `extern asm`).
 - **`E9991` / `E9992`:** Release SHA-256 verification failure or missing release checksum during `delsafec upgrade`.
+
+---
+
+## 4. Static Linter Rule Reference (`delsafec lint --json`)
+
+- **`L001` (`unused-variable`):** Local variable declared and never read.
+- **`L002` (`unused-import`):** Imported module never referenced (`--fix` removes unused imports safely).
+- **`L003` (`unreachable-code`):** Dead statements after unconditional `return` or inside statically false branches, plus redundant comparisons.
+- **`L004` (`unused-param`):** Routine parameter never read in the body.
+- **`L005` (`redundant-boolean`):** Redundant boolean comparison (`expr = true` / `expr = false`).
+- **`L006` (`naming-convention`):** Non-PascalCase type name (`record` / `enum`).
+- **`L007` (`ptr-from-addr-style`):** Integer-to-raw-pointer style mismatch (`PtrFromAddr<T>(addr)` vs. `addr as ^T`). Configurable via global `lint.ptr_from_addr_style` / `lint.ptr_from_addr_severity` and path-matched `lint.overrides` in `delsafe.json`, `--ptr-style=both|intrinsic|cast` on `delsafec lint`, suppressible with `@allow(ptr-from-addr-style)` or `@allow(L007)` (or `@allow(all)`), and auto-convertible via `--fix`.

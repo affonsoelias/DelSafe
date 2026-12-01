@@ -137,6 +137,7 @@ end SumPoints;
 - **Monads & Error Propagation:** `Option<T>` (`Some(v)` / `None`), `Result<T, E>` (`Ok(v)` / `Err(e)`), `expr?`, `try expr`
 - **Heap, Pointers & Casts:** `Box<T>` (`Box(v)`), `^T`, `@var`, `@func`, `nil`, `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `expr as Type`, `extern asm` (pointer deref `ptr^`, `ptr[i]`, `PtrFromAddr`, and integer-to-pointer `as` require `unsafe ... end unsafe;`)
 - **Conditional Attributes (`@cfg`):** `@cfg(freestanding)`, `@cfg(hosted)`, `@cfg(profile = "freestanding")`, `@cfg(target_os = "windows")`, `@cfg(target_arch = "x86_64")`
+- **Linter Suppression (`@allow`):** `@allow(ptr-from-addr-style)` or `@allow(L007)` (or `@allow(all)`) on modules, functions, or procedures
 - **Inline `if` Expression:** `let tag := if x > 0 then "pos" else "neg";`
 - **Operators:** `div`, `mod`, `shl`, `shr`, `and`, `or`, `xor`, `not`, `implies`, `in`, `+=`, `-=`, `*=`, `/=`, `mod=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `Inc(x)`, `Dec(x)`
 
