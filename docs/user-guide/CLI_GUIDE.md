@@ -137,16 +137,35 @@ delsafec profile src/main.dels --json
 ```
 
 ### `delsafec lint [path] [options]`
-Runs DelSafe's static code quality analyzer across a file or directory:
+Runs DelSafe's static code quality analyzer recursively across a file or directory (skipping build/generated/VCS folders):
 ```bash
 # Analyze project sources
 delsafec lint src/
 
-# Automatically remove unused imports
+# Enforce a specific integer-to-pointer style (L007: both | intrinsic | cast)
+delsafec lint src/ --ptr-style=intrinsic
+
+# Automatically apply safe fixes (L002 unused imports, L007 pointer style)
 delsafec lint src/ --fix
 
 # Output machine-readable JSON lint report
 delsafec lint src/ --json
+```
+Optional rule **`L007` (`ptr-from-addr-style`)** checks integer-to-raw-pointer conversions (`PtrFromAddr<T>(addr)` vs. `addr as ^T`) with 3-level precedence (`--ptr-style` CLI flag → `@allow(ptr-from-addr-style)` on a module or function → `lint.overrides` path globs in `delsafe.json` → global `lint.ptr_from_addr_style` / `lint.ptr_from_addr_severity` in `delsafe.json`, default `"both"` / `"warning"`):
+```json
+{
+  "lint": {
+    "ptr_from_addr_style": "cast",
+    "ptr_from_addr_severity": "error",
+    "overrides": [
+      {
+        "files": ["src/drivers/*.dels"],
+        "ptr_from_addr_style": "intrinsic",
+        "ptr_from_addr_severity": "warning"
+      }
+    ]
+  }
+}
 ```
 
 ### `delsafec clean`
@@ -288,8 +307,9 @@ delsafec emit <pascal | c | wasm | runtime> [file.dels] [options]
 ```
 
 ### `emit` Options:
-- `--unit`: Emits a **Free Pascal Unit** (`unit ...; interface ... implementation ... end.`) for direct consumption in BlaiseVue via `uses MyUnit;`.
+- `--unit`: Emits a modular compilation unit — a **Free Pascal Unit** (`.pas`: `unit ...; interface ... implementation ... end.`) for Pascal targets, or a **paired C99 header + source** (`.h` + `.c`) when combined with `emit c --freestanding`.
 - `--freestanding`: Enables bare-metal / no-RTL compilation and unit emission (also configurable via `"profile": "freestanding"` in `delsafe.json`; override with `--hosted` or `--no-freestanding`).
+- `--hosted` / `--no-freestanding`: Forces hosted OS/RTL compilation even if `delsafe.json` sets `"profile": "freestanding"`.
 - `--shared-runtime`: Generates and uses a shared `uDelSafeRuntime.pas` unit alongside `--unit` emissions (recommended for multi-unit BlaiseVue projects; can also be generated directly via `delsafec emit runtime`).
 - `--manifest`: Emits a `.wasm.json` export manifest alongside `.wasm` output.
 - `--out-dir=<path>` or `-d <path>`: Writes generated files into the specified directory (e.g., `.blaisevue/generated/`).
@@ -317,6 +337,12 @@ delsafec emit c src/main.dels --stdout | head -n 30
 
 # 6. Generate a C header (.h) for exported FFI types and functions
 delsafec emit-header src/math_lib.dels -o include/math_lib.h
+
+# 7. Emit bare-metal freestanding units for kernels (Free Pascal or C99 .h/.c)
+delsafec emit pascal src/kernel.dels --unit --freestanding --out-dir=generated
+delsafec emit c src/kernel.dels --unit --freestanding --out-dir=generated_c
+# Cross-compile emitted freestanding C99 units with Clang:
+clang --target=x86_64-none-elf -std=c99 -ffreestanding -masm=intel -mcmodel=small -mno-red-zone -fno-stack-protector -Igenerated_c -c generated_c/kernel.c -o build/kernel.o
 ```
 
 ---
@@ -391,7 +417,7 @@ In `delsafe.json`, the `"paths"` block configures custom `.dels` search director
 
 ### Output Directories & BlaiseVue Integration (`outputs`)
 
-To integrate cleanly with **BlaiseVue** and control generated artifacts, `delsafe.json` supports an `"outputs"` block:
+To integrate cleanly with **BlaiseVue** and control generated artifacts, `delsafe.json` supports `"profile"` (`"hosted"` default or `"freestanding"`) and an `"outputs"` block:
 
 ```json
 {
@@ -399,6 +425,7 @@ To integrate cleanly with **BlaiseVue** and control generated artifacts, `delsaf
   "version": "0.1.0",
   "entry": "src/my_module.dels",
   "backend": "pascal",
+  "profile": "hosted",
   "outputs": {
     "bin_dir": "bin",
     "pascal_src_dir": ".blaisevue/generated",
@@ -409,11 +436,12 @@ To integrate cleanly with **BlaiseVue** and control generated artifacts, `delsaf
 }
 ```
 
+- **`profile`**: `"hosted"` (default) or `"freestanding"` (activates bare-metal checks `E0950` and `@cfg(freestanding)`).
 - **`bin_dir`**: Directory for compiled binaries (default: `bin`).
 - **`pascal_src_dir`**: Directory for generated Object Pascal `.pas` files (e.g., `.blaisevue/generated`).
 - **`pascal_unit_dir`**: Output directory for compiled FPC `.ppu`/`.o` files (`-FU"<dir>"`).
-- **`c_src_dir`**: Directory for generated `.c` files.
-- **`as_unit`**: When `true`, emits and compiles DelSafe code as an **Object Pascal Unit** (`unit ... interface ... implementation ... end.`) ready for `uses` in BlaiseVue and Lazarus.
+- **`c_src_dir`**: Directory for generated `.c` (and `.h` under `--unit --freestanding`) files.
+- **`as_unit`**: When `true`, emits DelSafe code as a **Free Pascal Unit** (`.pas`) or modular bare-metal C99 unit pair (`.h`/`.c` in `--freestanding` mode).
 
 ---
 

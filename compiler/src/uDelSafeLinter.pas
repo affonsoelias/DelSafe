@@ -12,6 +12,20 @@ uses
 type
   TLintSeverity = (lsHint, lsWarning, lsError);
 
+  TLintOverrideRule = record
+    Files: array of string;
+    PtrFromAddrStyle: string;
+    PtrFromAddrSeverity: string;
+  end;
+
+  TLintOptions = record
+    ProjectRoot: string;
+    CliPtrFromAddrStyle: string;
+    PtrFromAddrStyle: string;
+    PtrFromAddrSeverity: string;
+    Overrides: array of TLintOverrideRule;
+  end;
+
   TLintIssue = record
     RuleId: string;
     RuleCode: string;
@@ -43,13 +57,24 @@ type
     class procedure CollectIdentifiersInNodeList(Nodes: TASTNodeList; IdentList: TStringList);
     class function IsPascalCase(const S: string): Boolean;
     class function FixUnusedImports(const FilePath: string; UnusedImports: TStringList): Integer;
+    class function FixPtrFromAddrStyle(const FilePath: string; const Issues: array of TLintIssue): Integer;
+    class function WildcardMatch(const S, Pat: string): Boolean;
+    class function MatchesFileGlob(const FilePath, ProjectRoot, Pattern: string): Boolean;
+    class procedure ResolvePtrRuleForFile(const FilePath: string; const Options: TLintOptions;
+      out EffStyle: string; out EffSev: TLintSeverity);
+    class function HasPtrAllow(Allows: TStringList): Boolean;
   public
+    class function DefaultOptions: TLintOptions;
     class function AddIssue(var Res: TLintResult; const ARuleId, ARuleCode, AMessage, AFileName: string;
       ALine, ACol: Integer; ASeverity: TLintSeverity; AFixable: Boolean = False; const AExtra: string = ''): Integer;
-    class function LintModule(const FilePath: string; AModule: TASTModule; Fix: Boolean = False): TLintResult;
-    class function LintSource(const Source: string; const FileName: string = 'input.dels'; Fix: Boolean = False): TLintResult;
-    class function LintFile(const FilePath: string; Fix: Boolean = False): TLintResult;
-    class procedure LintDirectory(const DirPath: string; Fix: Boolean; var TotalFiles, CleanFiles, IssueFiles, TotalIssues, TotalFixed: Integer; var Results: TLintArrayResult);
+    class function LintModule(const FilePath: string; AModule: TASTModule; Fix: Boolean = False): TLintResult; overload;
+    class function LintModule(const FilePath: string; AModule: TASTModule; Fix: Boolean; const Options: TLintOptions): TLintResult; overload;
+    class function LintSource(const Source: string; const FileName: string = 'input.dels'; Fix: Boolean = False): TLintResult; overload;
+    class function LintSource(const Source, FileName: string; Fix: Boolean; const Options: TLintOptions): TLintResult; overload;
+    class function LintFile(const FilePath: string; Fix: Boolean = False): TLintResult; overload;
+    class function LintFile(const FilePath: string; Fix: Boolean; const Options: TLintOptions): TLintResult; overload;
+    class procedure LintDirectory(const DirPath: string; Fix: Boolean; var TotalFiles, CleanFiles, IssueFiles, TotalIssues, TotalFixed: Integer; var Results: TLintArrayResult); overload;
+    class procedure LintDirectory(const DirPath: string; Fix: Boolean; const Options: TLintOptions; var TotalFiles, CleanFiles, IssueFiles, TotalIssues, TotalFixed: Integer; var Results: TLintArrayResult); overload;
     class function FormatIssue(const Issue: TLintIssue): string;
     class function FormatJSON(const Results: array of TLintResult): string;
   end;
@@ -318,6 +343,432 @@ begin
   end;
 end;
 
+class function TDelSafeLinter.DefaultOptions: TLintOptions;
+begin
+  Result.ProjectRoot := '';
+  Result.CliPtrFromAddrStyle := '';
+  Result.PtrFromAddrStyle := 'both';
+  Result.PtrFromAddrSeverity := 'warning';
+  SetLength(Result.Overrides, 0);
+end;
+
+class function TDelSafeLinter.HasPtrAllow(Allows: TStringList): Boolean;
+var
+  I: Integer;
+  S: string;
+begin
+  Result := False;
+  if not Assigned(Allows) then Exit;
+  for I := 0 to Allows.Count - 1 do
+  begin
+    S := LowerCase(Trim(Allows[I]));
+    if (S = 'ptr-from-addr-style') or (S = 'ptr_from_addr_style') or (S = 'l007') or (S = 'all') then
+      Exit(True);
+  end;
+end;
+
+class function TDelSafeLinter.WildcardMatch(const S, Pat: string): Boolean;
+  function MatchHere(SI, PI: Integer): Boolean;
+  begin
+    if PI > Length(Pat) then
+      Exit(SI > Length(S));
+    if (Pat[PI] = '*') and (PI < Length(Pat)) and (Pat[PI + 1] = '*') then
+    begin
+      while (PI + 1 <= Length(Pat)) and (Pat[PI + 1] = '*') do
+        Inc(PI);
+      if (PI < Length(Pat)) and (Pat[PI + 1] = '/') then
+      begin
+        // '**/' matches zero or more path segments
+        if MatchHere(SI, PI + 2) then Exit(True);
+      end;
+      if MatchHere(SI, PI + 1) then Exit(True);
+      while SI <= Length(S) do
+      begin
+        Inc(SI);
+        if MatchHere(SI, PI + 1) then Exit(True);
+        if (PI < Length(Pat)) and (Pat[PI + 1] = '/') and (S[SI] = '/') and MatchHere(SI + 1, PI + 2) then
+          Exit(True);
+      end;
+      Exit(False);
+    end;
+    if Pat[PI] = '*' then
+    begin
+      if MatchHere(SI, PI + 1) then Exit(True);
+      while (SI <= Length(S)) and (S[SI] <> '/') do
+      begin
+        Inc(SI);
+        if MatchHere(SI, PI + 1) then Exit(True);
+      end;
+      Exit(False);
+    end;
+    if SI > Length(S) then
+      Exit(False);
+    if (Pat[PI] = '?') and (S[SI] <> '/') then
+      Exit(MatchHere(SI + 1, PI + 1));
+    {$IFDEF WINDOWS}
+    if LowerCase(Pat[PI]) = LowerCase(S[SI]) then
+    {$ELSE}
+    if Pat[PI] = S[SI] then
+    {$ENDIF}
+      Exit(MatchHere(SI + 1, PI + 1));
+    Result := False;
+  end;
+begin
+  Result := MatchHere(1, 1);
+end;
+
+class function TDelSafeLinter.MatchesFileGlob(const FilePath, ProjectRoot, Pattern: string): Boolean;
+var
+  NormFile, NormRoot, RelPath, NormPat, BaseName: string;
+begin
+  NormPat := StringReplace(Trim(Pattern), '\', '/', [rfReplaceAll]);
+  if NormPat = '' then Exit(False);
+  while Pos('./', NormPat) = 1 do
+    Delete(NormPat, 1, 2);
+
+  NormFile := StringReplace(ExpandFileName(FilePath), '\', '/', [rfReplaceAll]);
+  BaseName := ExtractFileName(NormFile);
+  RelPath := NormFile;
+  if ProjectRoot <> '' then
+  begin
+    NormRoot := ExcludeTrailingPathDelimiter(ProjectRoot);
+    NormRoot := StringReplace(ExpandFileName(NormRoot), '\', '/', [rfReplaceAll]);
+    {$IFDEF WINDOWS}
+    if Pos(LowerCase(NormRoot + '/'), LowerCase(NormFile)) = 1 then
+      RelPath := Copy(NormFile, Length(NormRoot) + 2, Length(NormFile));
+    {$ELSE}
+    if Pos(NormRoot + '/', NormFile) = 1 then
+      RelPath := Copy(NormFile, Length(NormRoot) + 2, Length(NormFile));
+    {$ENDIF}
+  end;
+
+  if Pos('/', NormPat) > 0 then
+    Result := WildcardMatch(RelPath, NormPat) or WildcardMatch(NormFile, '*/' + NormPat)
+  else
+    Result := WildcardMatch(BaseName, NormPat) or WildcardMatch(RelPath, NormPat);
+end;
+
+class procedure TDelSafeLinter.ResolvePtrRuleForFile(const FilePath: string; const Options: TLintOptions;
+  out EffStyle: string; out EffSev: TLintSeverity);
+var
+  I, J: Integer;
+  SevStr: string;
+  Matched: Boolean;
+begin
+  EffStyle := LowerCase(Trim(Options.PtrFromAddrStyle));
+  if (EffStyle <> 'intrinsic') and (EffStyle <> 'cast') then
+    EffStyle := 'both';
+  SevStr := LowerCase(Trim(Options.PtrFromAddrSeverity));
+
+  for I := 0 to High(Options.Overrides) do
+  begin
+    Matched := False;
+    for J := 0 to High(Options.Overrides[I].Files) do
+    begin
+      if MatchesFileGlob(FilePath, Options.ProjectRoot, Options.Overrides[I].Files[J]) then
+      begin
+        Matched := True;
+        Break;
+      end;
+    end;
+    if Matched then
+    begin
+      if Trim(Options.Overrides[I].PtrFromAddrStyle) <> '' then
+        EffStyle := LowerCase(Trim(Options.Overrides[I].PtrFromAddrStyle));
+      if Trim(Options.Overrides[I].PtrFromAddrSeverity) <> '' then
+        SevStr := LowerCase(Trim(Options.Overrides[I].PtrFromAddrSeverity));
+    end;
+  end;
+
+  if Trim(Options.CliPtrFromAddrStyle) <> '' then
+    EffStyle := LowerCase(Trim(Options.CliPtrFromAddrStyle));
+  if (EffStyle <> 'intrinsic') and (EffStyle <> 'cast') then
+    EffStyle := 'both';
+
+  if SevStr = 'error' then EffSev := lsError
+  else if SevStr = 'hint' then EffSev := lsHint
+  else EffSev := lsWarning;
+end;
+
+class function TDelSafeLinter.FixPtrFromAddrStyle(const FilePath: string; const Issues: array of TLintIssue): Integer;
+var
+  Lines: TStringList;
+  I, LineIdx, P, TypeStart, TypeEnd, ArgStart, ArgEnd, Depth, IdentEnd, ExprStart, OpenP: Integer;
+  LineStr, TargetType, ArgExpr, Replacement, NewLine, LowerLine: string;
+  Modified, NeedsParens: Boolean;
+
+  function FindPtrFromAddrCall(const S: string; out CallPos, GenStart, GenEnd, OpenParen, CloseParen: Integer): Boolean;
+  var
+    K, Q: Integer;
+    LowerS: string;
+    InStr: Boolean;
+    QuoteCh: Char;
+  begin
+    Result := False;
+    LowerS := LowerCase(S);
+    K := 1;
+    InStr := False;
+    QuoteCh := #0;
+    while K <= Length(S) do
+    begin
+      if InStr then
+      begin
+        if (S[K] = '\') and (K < Length(S)) then Inc(K, 2)
+        else begin if S[K] = QuoteCh then InStr := False; Inc(K); end;
+        Continue;
+      end;
+      if (S[K] = '"') or (S[K] = '''') then begin InStr := True; QuoteCh := S[K]; Inc(K); Continue; end;
+      if Copy(LowerS, K, 12) = 'ptrfromaddr<' then
+      begin
+        if (K = 1) or not (S[K - 1] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) then
+        begin
+          CallPos := K;
+          GenStart := K + 12;
+          Q := GenStart;
+          Depth := 1;
+          while (Q <= Length(S)) and (Depth > 0) do
+          begin
+            if S[Q] = '<' then Inc(Depth)
+            else if S[Q] = '>' then Dec(Depth);
+            if Depth > 0 then Inc(Q);
+          end;
+          if Depth <> 0 then Exit(False);
+          GenEnd := Q;
+          Inc(Q);
+          while (Q <= Length(S)) and (S[Q] in [' ', #9]) do Inc(Q);
+          if (Q > Length(S)) or (S[Q] <> '(') then Exit(False);
+          OpenParen := Q;
+          Inc(Q);
+          Depth := 1;
+          while (Q <= Length(S)) and (Depth > 0) do
+          begin
+            if (S[Q] = '"') or (S[Q] = '''') then
+            begin
+              QuoteCh := S[Q]; Inc(Q);
+              while Q <= Length(S) do
+              begin
+                if (S[Q] = '\') and (Q < Length(S)) then Inc(Q, 2)
+                else if S[Q] = QuoteCh then begin Inc(Q); Break; end
+                else Inc(Q);
+              end;
+              Continue;
+            end;
+            if S[Q] = '(' then Inc(Depth)
+            else if S[Q] = ')' then Dec(Depth);
+            if Depth > 0 then Inc(Q);
+          end;
+          if Depth <> 0 then Exit(False);
+          CloseParen := Q;
+          Exit(True);
+        end;
+      end;
+      Inc(K);
+    end;
+  end;
+
+  function FindAsPtrCast(const S: string; StartCol: Integer; out ExprS, CastEnd: Integer; out BaseType: string): Boolean;
+  var
+    K, AsPos, CaretPos, Q, D: Integer;
+    LowerS: string;
+    InStr: Boolean;
+    QuoteCh: Char;
+  begin
+    Result := False;
+    LowerS := LowerCase(S);
+    K := 1;
+    InStr := False;
+    QuoteCh := #0;
+    while K <= Length(S) - 4 do
+    begin
+      if InStr then
+      begin
+        if (S[K] = '\') and (K < Length(S)) then Inc(K, 2)
+        else begin if S[K] = QuoteCh then InStr := False; Inc(K); end;
+        Continue;
+      end;
+      if (S[K] = '"') or (S[K] = '''') then begin InStr := True; QuoteCh := S[K]; Inc(K); Continue; end;
+      if (Copy(LowerS, K, 2) = 'as') and
+         (K > 1) and (not (S[K - 1] in ['A'..'Z', 'a'..'z', '0'..'9', '_'])) and
+         (K + 2 <= Length(S)) and (not (S[K + 2] in ['A'..'Z', 'a'..'z', '0'..'9', '_'])) then
+      begin
+        Q := K + 2;
+        while (Q <= Length(S)) and (S[Q] in [' ', #9]) do Inc(Q);
+        if (Q <= Length(S)) and (S[Q] = '^') then
+        begin
+          AsPos := K;
+          CaretPos := Q;
+          Inc(Q);
+          while (Q <= Length(S)) and (S[Q] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) do Inc(Q);
+          if Q > CaretPos + 1 then
+          begin
+            BaseType := Copy(S, CaretPos + 1, Q - (CaretPos + 1));
+            CastEnd := Q - 1;
+            // Scan backwards from AsPos to find start of LHS expression
+            Q := AsPos - 1;
+            while (Q >= 1) and (S[Q] in [' ', #9]) do Dec(Q);
+            if Q < 1 then Exit(False);
+            if S[Q] = ')' then
+            begin
+              D := 1; Dec(Q);
+              while (Q >= 1) and (D > 0) do
+              begin
+                if S[Q] = ')' then Inc(D)
+                else if S[Q] = '(' then Dec(D);
+                if D > 0 then Dec(Q);
+              end;
+              if D <> 0 then Exit(False);
+              // Include callee name if function call like Foo(x)
+              while (Q > 1) and (S[Q - 1] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.', '@', '$', '%']) do
+                Dec(Q);
+              ExprS := Q;
+            end
+            else if S[Q] = ']' then
+            begin
+              D := 1; Dec(Q);
+              while (Q >= 1) and (D > 0) do
+              begin
+                if S[Q] = ']' then Inc(D)
+                else if S[Q] = '[' then Dec(D);
+                if D > 0 then Dec(Q);
+              end;
+              if D <> 0 then Exit(False);
+              while (Q > 1) and (S[Q - 1] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.', '@']) do
+                Dec(Q);
+              ExprS := Q;
+            end
+            else
+            begin
+              while (Q >= 1) and (S[Q] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '.', '@', '$', '%']) do
+                Dec(Q);
+              ExprS := Q + 1;
+            end;
+            if (StartCol <= 1) or (ExprS <= AsPos) then
+              Exit(True);
+          end;
+        end;
+      end;
+      Inc(K);
+    end;
+  end;
+
+  function NeedsArgParens(const S: string): Boolean;
+  var
+    Idx, D: Integer;
+  begin
+    Result := False;
+    if S = '' then Exit(False);
+    if (S[1] = '(') and (S[Length(S)] = ')') then
+    begin
+      D := 0;
+      for Idx := 1 to Length(S) do
+      begin
+        if S[Idx] = '(' then Inc(D)
+        else if S[Idx] = ')' then
+        begin
+          Dec(D);
+          if (D = 0) and (Idx < Length(S)) then Break;
+        end;
+      end;
+      if (D = 0) and (Idx = Length(S)) then Exit(False);
+    end;
+    for Idx := 1 to Length(S) do
+      if S[Idx] in [' ', #9, '+', '-', '*', '/', '<', '>', '='] then
+        Exit(True);
+  end;
+
+begin
+  Result := 0;
+  if not FileExists(FilePath) then Exit;
+  Modified := False;
+  for I := 0 to High(Issues) do
+    if (Issues[I].RuleCode = 'L007') and Issues[I].Fixable then
+    begin
+      Modified := True;
+      Break;
+    end;
+  if not Modified then Exit;
+
+  Lines := TStringList.Create;
+  try
+    Lines.LoadFromFile(FilePath);
+    Modified := False;
+    for I := 0 to High(Issues) do
+    begin
+      if (Issues[I].RuleCode <> 'L007') or (not Issues[I].Fixable) then Continue;
+      LineIdx := Issues[I].Line - 1;
+      if (LineIdx < 0) or (LineIdx >= Lines.Count) then Continue;
+      LineStr := Lines[LineIdx];
+
+      if Issues[I].ExtraInfo = 'to-cast' then
+      begin
+        if FindPtrFromAddrCall(LineStr, P, TypeStart, TypeEnd, OpenP, ArgEnd) then
+        begin
+          TargetType := Trim(Copy(LineStr, TypeStart, TypeEnd - TypeStart));
+          ArgStart := OpenP + 1;
+          ArgExpr := Trim(Copy(LineStr, ArgStart, ArgEnd - ArgStart));
+          NeedsParens := NeedsArgParens(ArgExpr);
+          if NeedsParens then
+            Replacement := '(' + ArgExpr + ') as ^' + TargetType
+          else
+            Replacement := ArgExpr + ' as ^' + TargetType;
+          NewLine := Copy(LineStr, 1, P - 1) + Replacement + Copy(LineStr, ArgEnd + 1, Length(LineStr));
+          Lines[LineIdx] := NewLine;
+          Inc(Result);
+          Modified := True;
+        end;
+      end
+      else if Issues[I].ExtraInfo = 'to-intrinsic' then
+      begin
+        if FindAsPtrCast(LineStr, Issues[I].Col, ExprStart, IdentEnd, TargetType) then
+        begin
+          ArgExpr := Trim(Copy(LineStr, ExprStart, IdentEnd - ExprStart + 1));
+          // Strip " as ^TargetType" suffix cleanly from ArgExpr
+          LowerLine := LowerCase(ArgExpr);
+          P := LastDelimiter('s', LowerLine);
+          // Rescan from ExprStart up to the 'as' keyword inside LineStr
+          P := ExprStart;
+          while P <= IdentEnd do
+          begin
+            if (Copy(LowerCase(LineStr), P, 2) = 'as') and
+               (P > 1) and (not (LineStr[P - 1] in ['A'..'Z', 'a'..'z', '0'..'9', '_'])) and
+               (not (LineStr[P + 2] in ['A'..'Z', 'a'..'z', '0'..'9', '_'])) then
+            begin
+              ArgExpr := Trim(Copy(LineStr, ExprStart, P - ExprStart));
+              Break;
+            end;
+            Inc(P);
+          end;
+          if (Length(ArgExpr) >= 2) and (ArgExpr[1] = '(') and (ArgExpr[Length(ArgExpr)] = ')') then
+          begin
+            // Unwrap a single balanced outer parenthesized group
+            Depth := 0;
+            for P := 1 to Length(ArgExpr) do
+            begin
+              if ArgExpr[P] = '(' then Inc(Depth)
+              else if ArgExpr[P] = ')' then
+              begin
+                Dec(Depth);
+                if (Depth = 0) and (P < Length(ArgExpr)) then Break;
+              end;
+            end;
+            if (Depth = 0) and (P = Length(ArgExpr)) then
+              ArgExpr := Trim(Copy(ArgExpr, 2, Length(ArgExpr) - 2));
+          end;
+          Replacement := Format('PtrFromAddr<%s>(%s)', [TargetType, ArgExpr]);
+          NewLine := Copy(LineStr, 1, ExprStart - 1) + Replacement + Copy(LineStr, IdentEnd + 1, Length(LineStr));
+          Lines[LineIdx] := NewLine;
+          Inc(Result);
+          Modified := True;
+        end;
+      end;
+    end;
+    if Modified then
+      Lines.SaveToFile(FilePath);
+  finally
+    Lines.Free;
+  end;
+end;
+
 class function TDelSafeLinter.FixUnusedImports(const FilePath: string; UnusedImports: TStringList): Integer;
 var
   Lines, NewLines: TStringList;
@@ -365,18 +816,237 @@ begin
 end;
 
 class function TDelSafeLinter.LintModule(const FilePath: string; AModule: TASTModule; Fix: Boolean): TLintResult;
+begin
+  Result := LintModule(FilePath, AModule, Fix, DefaultOptions);
+end;
+
+class function TDelSafeLinter.LintModule(const FilePath: string; AModule: TASTModule; Fix: Boolean; const Options: TLintOptions): TLintResult;
 var
   AllModuleIdents: TStringList;
   BodyIdents: TStringList;
   UnusedImports: TStringList;
+  ScopeVarNames, ScopeVarTypes: TStringList;
   I, J, K: Integer;
-  ImpName, SubName: string;
-  IsImpUsed: Boolean;
+  ImpName, SubName, EffPtrStyle: string;
+  EffPtrSev: TLintSeverity;
+  ModuleAllowPtr, IsImpUsed: Boolean;
   Func: TASTFunction;
   ParamNode: TASTParam;
   VarNode: TASTVarDecl;
   TypeNode: TASTNode;
   BinExpr: TASTBinaryExpr;
+
+  procedure AddScopeVar(const AName, AType: string);
+  var
+    Idx: Integer;
+  begin
+    for Idx := ScopeVarNames.Count - 1 downto 0 do
+      if SameText(ScopeVarNames[Idx], AName) then
+      begin
+        ScopeVarTypes[Idx] := AType;
+        Exit;
+      end;
+    ScopeVarNames.Add(AName);
+    ScopeVarTypes.Add(AType);
+  end;
+
+  function LookupScopeVarType(const AName: string): string;
+  var
+    Idx: Integer;
+  begin
+    for Idx := ScopeVarNames.Count - 1 downto 0 do
+      if SameText(ScopeVarNames[Idx], AName) then
+        Exit(ScopeVarTypes[Idx]);
+    Result := '';
+  end;
+
+  function IsPointerTypeStr(const T: string): Boolean;
+  var
+    S: string;
+  begin
+    S := Trim(T);
+    Result := (S <> '') and ((S[1] = '^') or SameText(S, 'Pointer') or SameText(S, 'CStr') or SameText(S, 'String'));
+  end;
+
+  function IsPointerSourceExpr(Expr: TASTExpr): Boolean;
+  var
+    U: TASTUnaryExpr;
+    C: TASTCallExpr;
+  begin
+    Result := False;
+    if not Assigned(Expr) then Exit;
+    if Expr is TASTUnaryExpr then
+    begin
+      U := TASTUnaryExpr(Expr);
+      if U.Op = '@' then Exit(True);
+      Exit(False);
+    end
+    else if Expr is TASTLiteralExpr then
+      Exit(TASTLiteralExpr(Expr).Kind in [lkString, lkNil])
+    else if Expr is TASTIdentifierExpr then
+      Exit(TASTIdentifierExpr(Expr).IsFnValueRef or IsPointerTypeStr(LookupScopeVarType(TASTIdentifierExpr(Expr).Name)))
+    else if Expr is TASTCastExpr then
+      Exit(IsPointerTypeStr(TASTCastExpr(Expr).TargetType))
+    else if Expr is TASTCallExpr then
+    begin
+      C := TASTCallExpr(Expr);
+      Exit(SameText(C.Callee, 'PtrFromAddr') or SameText(C.Callee, 'Ptr'));
+    end;
+  end;
+
+  procedure CheckExprForPtrStyle(Expr: TASTExpr; AllowPtr: Boolean);
+  var
+    CastE: TASTCastExpr;
+    CallE: TASTCallExpr;
+    BinE: TASTBinaryExpr;
+    SubI: Integer;
+    BaseT: string;
+  begin
+    if (not Assigned(Expr)) or AllowPtr or (EffPtrStyle = 'both') then Exit;
+    if Expr is TASTCastExpr then
+    begin
+      CastE := TASTCastExpr(Expr);
+      if (EffPtrStyle = 'intrinsic') and
+         (Length(Trim(CastE.TargetType)) > 1) and
+         (Trim(CastE.TargetType)[1] = '^') and
+         (not IsPointerSourceExpr(CastE.Expr)) then
+      begin
+        BaseT := Copy(Trim(CastE.TargetType), 2, Length(Trim(CastE.TargetType)));
+        AddIssue(Result, 'ptr-from-addr-style', 'L007',
+          Format('Prefer "PtrFromAddr<%s>(...)" instead of integer-to-pointer cast "as ^%s" under active lint rules.', [BaseT, BaseT]),
+          FilePath, CastE.Line, CastE.Col, EffPtrSev, True, 'to-intrinsic');
+      end;
+      CheckExprForPtrStyle(CastE.Expr, AllowPtr);
+    end
+    else if Expr is TASTCallExpr then
+    begin
+      CallE := TASTCallExpr(Expr);
+      if (EffPtrStyle = 'cast') and
+         SameText(CallE.Callee, 'PtrFromAddr') and
+         (CallE.GenericArgs.Count = 1) and
+         (CallE.Args.Count = 1) then
+      begin
+        BaseT := Trim(CallE.GenericArgs[0]);
+        AddIssue(Result, 'ptr-from-addr-style', 'L007',
+          Format('Prefer "... as ^%s" cast instead of "PtrFromAddr<%s>(...)" under active lint rules.', [BaseT, BaseT]),
+          FilePath, CallE.Line, CallE.Col, EffPtrSev, True, 'to-cast');
+      end;
+      if Assigned(CallE.CalleeExpr) then
+        CheckExprForPtrStyle(CallE.CalleeExpr, AllowPtr);
+      for SubI := 0 to CallE.Args.Count - 1 do
+        CheckExprForPtrStyle(TASTCallArg(CallE.Args[SubI]).Expr, AllowPtr);
+    end
+    else if Expr is TASTBinaryExpr then
+    begin
+      BinE := TASTBinaryExpr(Expr);
+      CheckExprForPtrStyle(BinE.Left, AllowPtr);
+      CheckExprForPtrStyle(BinE.Right, AllowPtr);
+    end
+    else if Expr is TASTUnaryExpr then
+      CheckExprForPtrStyle(TASTUnaryExpr(Expr).Expr, AllowPtr)
+    else if Expr is TASTMemberAccessExpr then
+      CheckExprForPtrStyle(TASTMemberAccessExpr(Expr).Target, AllowPtr)
+    else if Expr is TASTIndexExpr then
+    begin
+      CheckExprForPtrStyle(TASTIndexExpr(Expr).Target, AllowPtr);
+      for SubI := 0 to TASTIndexExpr(Expr).Indices.Count - 1 do
+        CheckExprForPtrStyle(TASTExpr(TASTIndexExpr(Expr).Indices[SubI]), AllowPtr);
+    end
+    else if Expr is TASTIfExpr then
+    begin
+      CheckExprForPtrStyle(TASTIfExpr(Expr).Condition, AllowPtr);
+      CheckExprForPtrStyle(TASTIfExpr(Expr).ThenExpr, AllowPtr);
+      CheckExprForPtrStyle(TASTIfExpr(Expr).ElseExpr, AllowPtr);
+    end
+    else if Expr is TASTSetLiteralExpr then
+    begin
+      for SubI := 0 to TASTSetLiteralExpr(Expr).Elements.Count - 1 do
+        CheckExprForPtrStyle(TASTExpr(TASTSetLiteralExpr(Expr).Elements[SubI]), AllowPtr);
+    end
+    else if Expr is TASTTupleLiteralExpr then
+    begin
+      for SubI := 0 to TASTTupleLiteralExpr(Expr).Elements.Count - 1 do
+        CheckExprForPtrStyle(TASTExpr(TASTTupleLiteralExpr(Expr).Elements[SubI]), AllowPtr);
+    end;
+  end;
+
+  procedure CheckStmtListForPtrStyle(List: TASTNodeList; AllowPtr: Boolean);
+    procedure CheckSingleStmtForPtrStyle(St: TASTStmt);
+    var
+      KIdx: Integer;
+      VDNode: TASTVarDecl;
+    begin
+      if (not Assigned(St)) or AllowPtr or (EffPtrStyle = 'both') then Exit;
+      if St is TASTAssignStmt then
+      begin
+        CheckExprForPtrStyle(TASTAssignStmt(St).Target, AllowPtr);
+        CheckExprForPtrStyle(TASTAssignStmt(St).Expr, AllowPtr);
+      end
+      else if St is TASTCallStmt then
+        CheckExprForPtrStyle(TASTCallStmt(St).CallExpr, AllowPtr)
+      else if St is TASTExprStmt then
+        CheckExprForPtrStyle(TASTExprStmt(St).Expr, AllowPtr)
+      else if St is TASTReturnStmt then
+        CheckExprForPtrStyle(TASTReturnStmt(St).Expr, AllowPtr)
+      else if St is TASTVarDeclStmt then
+      begin
+        for KIdx := 0 to TASTVarDeclStmt(St).Decls.Count - 1 do
+        begin
+          VDNode := TASTVarDecl(TASTVarDeclStmt(St).Decls[KIdx]);
+          AddScopeVar(VDNode.Name, VDNode.TypeName);
+          CheckExprForPtrStyle(VDNode.InitialExpr, AllowPtr);
+        end;
+      end
+      else if St is TASTIfStmt then
+      begin
+        CheckExprForPtrStyle(TASTIfStmt(St).Condition, AllowPtr);
+        CheckStmtListForPtrStyle(TASTIfStmt(St).ThenBranch, AllowPtr);
+        CheckStmtListForPtrStyle(TASTIfStmt(St).ElseBranch, AllowPtr);
+      end
+      else if St is TASTWhileStmt then
+      begin
+        CheckExprForPtrStyle(TASTWhileStmt(St).Condition, AllowPtr);
+        CheckStmtListForPtrStyle(TASTWhileStmt(St).Body, AllowPtr);
+      end
+      else if St is TASTForStmt then
+      begin
+        CheckExprForPtrStyle(TASTForStmt(St).StartExpr, AllowPtr);
+        CheckExprForPtrStyle(TASTForStmt(St).EndExpr, AllowPtr);
+        CheckExprForPtrStyle(TASTForStmt(St).CollectionExpr, AllowPtr);
+        CheckStmtListForPtrStyle(TASTForStmt(St).Body, AllowPtr);
+      end
+      else if St is TASTRepeatStmt then
+      begin
+        CheckStmtListForPtrStyle(TASTRepeatStmt(St).Body, AllowPtr);
+        CheckExprForPtrStyle(TASTRepeatStmt(St).Condition, AllowPtr);
+      end
+      else if St is TASTUnsafeStmt then
+        CheckStmtListForPtrStyle(TASTUnsafeStmt(St).Body, AllowPtr)
+      else if St is TASTTryStmt then
+      begin
+        CheckStmtListForPtrStyle(TASTTryStmt(St).TryBody, AllowPtr);
+        CheckStmtListForPtrStyle(TASTTryStmt(St).ExceptBody, AllowPtr);
+      end
+      else if St is TASTDeferStmt then
+        CheckSingleStmtForPtrStyle(TASTDeferStmt(St).Stmt)
+      else if St is TASTMatchStmt then
+      begin
+        CheckExprForPtrStyle(TASTMatchStmt(St).Expr, AllowPtr);
+        for KIdx := 0 to TASTMatchStmt(St).Cases.Count - 1 do
+        begin
+          CheckExprForPtrStyle(TASTMatchCase(TASTMatchStmt(St).Cases[KIdx]).Guard, AllowPtr);
+          CheckStmtListForPtrStyle(TASTMatchCase(TASTMatchStmt(St).Cases[KIdx]).Body, AllowPtr);
+        end;
+      end;
+    end;
+  var
+    SIdx: Integer;
+  begin
+    if (not Assigned(List)) or AllowPtr or (EffPtrStyle = 'both') then Exit;
+    for SIdx := 0 to List.Count - 1 do
+      if List[SIdx] is TASTStmt then
+        CheckSingleStmtForPtrStyle(TASTStmt(List[SIdx]));
+  end;
 
   procedure CheckExprForRedundancies(Expr: TASTExpr);
   var
@@ -540,7 +1210,11 @@ begin
   AllModuleIdents := TStringList.Create;
   BodyIdents := TStringList.Create;
   UnusedImports := TStringList.Create;
+  ScopeVarNames := TStringList.Create;
+  ScopeVarTypes := TStringList.Create;
   try
+    ResolvePtrRuleForFile(FilePath, Options, EffPtrStyle, EffPtrSev);
+    ModuleAllowPtr := HasPtrAllow(AModule.LintAllows);
     AllModuleIdents.Duplicates := dupIgnore;
     AllModuleIdents.Sorted := True;
 
@@ -652,6 +1326,17 @@ begin
 
       // L003: Dead code and Redundancies
       CheckStmtListForDeadCode(Func.Body);
+
+      // L007: PtrFromAddr<T> vs as ^T style check
+      ScopeVarNames.Clear;
+      ScopeVarTypes.Clear;
+      for J := 0 to AModule.ModuleVars.Count - 1 do
+        AddScopeVar(TASTVarDecl(AModule.ModuleVars[J]).Name, TASTVarDecl(AModule.ModuleVars[J]).TypeName);
+      for J := 0 to Func.Params.Count - 1 do
+        AddScopeVar(TASTParam(Func.Params[J]).Name, TASTParam(Func.Params[J]).TypeName);
+      for J := 0 to Func.LocalVars.Count - 1 do
+        AddScopeVar(TASTVarDecl(Func.LocalVars[J]).Name, TASTVarDecl(Func.LocalVars[J]).TypeName);
+      CheckStmtListForPtrStyle(Func.Body, ModuleAllowPtr or HasPtrAllow(Func.LintAllows));
     end;
 
     // 5. Inspect ProgramBlock
@@ -674,15 +1359,27 @@ begin
       end;
 
       CheckStmtListForDeadCode(AModule.ProgramBlock.Body);
+
+      ScopeVarNames.Clear;
+      ScopeVarTypes.Clear;
+      for J := 0 to AModule.ModuleVars.Count - 1 do
+        AddScopeVar(TASTVarDecl(AModule.ModuleVars[J]).Name, TASTVarDecl(AModule.ModuleVars[J]).TypeName);
+      for J := 0 to AModule.ProgramBlock.LocalVars.Count - 1 do
+        AddScopeVar(TASTVarDecl(AModule.ProgramBlock.LocalVars[J]).Name, TASTVarDecl(AModule.ProgramBlock.LocalVars[J]).TypeName);
+      CheckStmtListForPtrStyle(AModule.ProgramBlock.Body, ModuleAllowPtr);
     end;
 
-    // If Fix flag was requested, apply safe fixes
-    if Fix and (UnusedImports.Count > 0) then
+    // If Fix flag was requested, apply safe fixes (ptr style first so line numbers remain exact)
+    if Fix then
     begin
-      Result.FixedCount := FixUnusedImports(FilePath, UnusedImports);
+      Result.FixedCount := FixPtrFromAddrStyle(FilePath, Result.Issues);
+      if UnusedImports.Count > 0 then
+        Inc(Result.FixedCount, FixUnusedImports(FilePath, UnusedImports));
     end;
 
   finally
+    ScopeVarNames.Free;
+    ScopeVarTypes.Free;
     AllModuleIdents.Free;
     BodyIdents.Free;
     UnusedImports.Free;
@@ -690,6 +1387,11 @@ begin
 end;
 
 class function TDelSafeLinter.LintSource(const Source, FileName: string; Fix: Boolean): TLintResult;
+begin
+  Result := LintSource(Source, FileName, Fix, DefaultOptions);
+end;
+
+class function TDelSafeLinter.LintSource(const Source, FileName: string; Fix: Boolean; const Options: TLintOptions): TLintResult;
 var
   Lexer: TDelSafeLexer;
   Parser: TDelSafeParser;
@@ -701,7 +1403,7 @@ begin
     try
       AModule := Parser.ParseModule;
       try
-        Result := LintModule(FileName, AModule, Fix);
+        Result := LintModule(FileName, AModule, Fix, Options);
       finally
         AModule.Free;
       end;
@@ -714,6 +1416,11 @@ begin
 end;
 
 class function TDelSafeLinter.LintFile(const FilePath: string; Fix: Boolean): TLintResult;
+begin
+  Result := LintFile(FilePath, Fix, DefaultOptions);
+end;
+
+class function TDelSafeLinter.LintFile(const FilePath: string; Fix: Boolean; const Options: TLintOptions): TLintResult;
 var
   Src: string;
   Lines: TStringList;
@@ -738,26 +1445,34 @@ begin
     Lines.Free;
   end;
 
-  Result := LintSource(Src, FilePath, Fix);
+  Result := LintSource(Src, FilePath, Fix, Options);
 end;
 
 class procedure TDelSafeLinter.LintDirectory(const DirPath: string; Fix: Boolean;
   var TotalFiles, CleanFiles, IssueFiles, TotalIssues, TotalFixed: Integer;
   var Results: TLintArrayResult);
+begin
+  LintDirectory(DirPath, Fix, DefaultOptions, TotalFiles, CleanFiles, IssueFiles, TotalIssues, TotalFixed, Results);
+end;
+
+class procedure TDelSafeLinter.LintDirectory(const DirPath: string; Fix: Boolean; const Options: TLintOptions;
+  var TotalFiles, CleanFiles, IssueFiles, TotalIssues, TotalFixed: Integer;
+  var Results: TLintArrayResult);
 var
   Rec: TSearchRec;
-  FullPath: string;
+  CleanDir, FullPath: string;
   CurRes: TLintResult;
   Idx: Integer;
 begin
-  if FindFirst(DirPath + PathDelim + '*.dels', faAnyFile, Rec) = 0 then
+  CleanDir := ExcludeTrailingPathDelimiter(DirPath);
+  if FindFirst(CleanDir + PathDelim + '*.dels', faAnyFile, Rec) = 0 then
   begin
     repeat
       if (Rec.Attr and faDirectory) = 0 then
       begin
-        FullPath := DirPath + PathDelim + Rec.Name;
+        FullPath := CleanDir + PathDelim + Rec.Name;
         Inc(TotalFiles);
-        CurRes := LintFile(FullPath, Fix);
+        CurRes := LintFile(FullPath, Fix, Options);
         Inc(TotalIssues, CurRes.IssueCount);
         Inc(TotalFixed, CurRes.FixedCount);
 
@@ -769,6 +1484,23 @@ begin
         Idx := Length(Results);
         SetLength(Results, Idx + 1);
         Results[Idx] := CurRes;
+      end;
+    until FindNext(Rec) <> 0;
+    FindClose(Rec);
+  end;
+
+  // Recurse into subdirectories (skipping build/generated/VCS folders)
+  if FindFirst(CleanDir + PathDelim + '*', faDirectory, Rec) = 0 then
+  begin
+    repeat
+      if ((Rec.Attr and faDirectory) <> 0) and (Rec.Name <> '.') and (Rec.Name <> '..') and
+         (not SameText(Rec.Name, '.git')) and (not SameText(Rec.Name, '.delsafe')) and
+         (not SameText(Rec.Name, 'build')) and (not SameText(Rec.Name, 'bin')) and
+         (not SameText(Rec.Name, 'generated')) and (not SameText(Rec.Name, 'generated_c')) and
+         (not SameText(Rec.Name, 'node_modules')) then
+      begin
+        LintDirectory(CleanDir + PathDelim + Rec.Name, Fix, Options,
+          TotalFiles, CleanFiles, IssueFiles, TotalIssues, TotalFixed, Results);
       end;
     until FindNext(Rec) <> 0;
     FindClose(Rec);

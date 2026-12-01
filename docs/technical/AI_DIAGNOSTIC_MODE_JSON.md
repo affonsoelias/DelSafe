@@ -67,7 +67,7 @@ When invoked with `--emit-json-diag` (or `--emit-json-diagnostics`), the compile
 - **`E0308`:** Type mismatch in assignment, comparison, or return expression.
 - **`E0309`:** Constant array index out of bounds.
 - **`E0310`:** Loop control statement (`break` / `continue`) used outside a loop.
-- **`E0312`:** Raw pointer dereference (`ptr^`) outside an `unsafe ... end unsafe;` block.
+- **`E0312`:** Unsafe low-level pointer operation (`ptr^`, `ptr[i]`, `PtrFromAddr<T>(addr)`, or integer/unrelated-pointer `as` cast) used outside an `unsafe ... end unsafe;` block.
 - **`E0369`:** Invalid binary or unary operation for the operand type.
 - **`E0382`:** Use of moved value (*Use-After-Move*).
 - **`E0384`:** Attempt to reassign an immutable `let` variable or `const`.
@@ -75,4 +75,6 @@ When invoked with `--emit-json-diag` (or `--emit-json-diagnostics`), the compile
 - **`E0425`:** Unresolved variable or function identifier in scope.
 - **`E0502`:** Mutable borrow conflict with active shared borrows.
 - **`E0603`:** Access to a private (`priv`) module/unit member from outside its module.
+- **`E0950`:** Hosted/heap/OS construct (`String`, dynamic `array of T`, `map`, `Box<T>`, `async`/`spawn`/`await`, `try`/`raise`, capturing closure, `initialization`/`finalization`, module initializer, dynamic FFI, or hosted built-in) used in `--freestanding` mode.
+- **`E0951`:** Unsupported instruction or wrong operand count in C99 freestanding inline `asm` (move complex assembly to `.s` via `extern asm`).
 - **`E9991` / `E9992`:** Release SHA-256 verification failure or missing release checksum during `delsafec upgrade`.

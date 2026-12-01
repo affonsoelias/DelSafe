@@ -40,8 +40,8 @@
 - **Integers:** Decimal (`42`, `100_000`), Hexadecimal (`$FF` or `0xFF`), Binary (`%1010` or `0b1010`).
 - **Floating-Point:** `3.14159`, `1.0e-5`.
 - **Boolean:** `true`, `false`.
-- **Character (`Char`):** Single-quoted: `'a'`, `'\n'`, `'\t'`, `'\\'`, `'\''`, `'\0'`.
-- **String (`String`):** Double-quoted: `"Hello, World!"` (with escapes `\n`, `\t`, `\"`, `\\`, `\r`) and interpolated strings `$"Score: {score}"`.
+- **Character (`Char`):** Single-quoted: `'a'`, `'\n'`, `'\t'`, `'\b'`, `'\\'`, `'\''`, `'\0'`.
+- **String (`String` / `CStr`):** Double-quoted: `"Hello, World!"` (with escapes `\n`, `\t`, `\b`, `\"`, `\\`, `\r`) and interpolated strings `$"Score: {score}"`.
 
 ### 2.3 Operators and Punctuation
 - **Assignment:** `:=` and compound `+=`, `-=`, `*=`, `/=`, `%=`, `mod=`, `&=`, `|=`, `^=`, `<<=`, `>>=`
@@ -85,7 +85,8 @@ TopLevelDecl  ::= ConstDecl | TypeDecl | VarSection | FuncDecl | ProcDecl | Trai
 TypeDecl      ::= "type" { [ DeriveAttr ] [ "pub" | "priv" ] Identifier [ "<" GenericParamList ">" ] "=" TypeDef ";" }
 TypeDef       ::= RecordDef | EnumDef | ArrayDef | MapDef | SetDef | SubrangeDef | PointerDef | TupleDef | FuncTypeDef | AliasDef
 
-RecordDef     ::= "record" { [ "pub" | "priv" ] Identifier ":" TypeRef ";" } "end" "record"
+RecordDef     ::= [ "packed" ] "record" { [ "pub" | "priv" ] Identifier ":" TypeRef ";" } "end" "record"
+(* Note: `@packed record ... end record;` is equivalent to `packed record ... end record;`. *)
 EnumDef       ::= "enum" EnumVariant { "," EnumVariant } "end" "enum"
                 | "(" EnumVariant { "," EnumVariant } ")"
 EnumVariant   ::= Identifier [ "(" FieldList ")" ]
@@ -340,33 +341,41 @@ When transpiled in unit mode:
 
 ---
 
-## 9. Low-Level Access & Intel Inline Assembly (`asm ... end asm;`)
+## 9. Low-Level Access, Freestanding Mode & Intel Inline Assembly
 
+DelSafe supports systems programming, drivers, and bare-metal kernels while preserving explicit safety boundaries.
+
+### 9.1 Low-Level Types, Intrinsics & Casts
+- **Pointer-Sized & C-String Types:** `USize`, `ISize`, and `CStr` (null-terminated 0-based C string / `PChar`).
+- **Packed Records:** `packed record ... end record;` or `@packed` (`packed record` in FPC, `__attribute__((packed))` in C99).
+- **Explicit Address/Type Conversion:**
+  - `PtrFromAddr<T>(addr)` and `AddrOf(ptr)` for hardware MMIO/descriptor tables and address inspection.
+  - `expr as TargetType` for explicit scalar, pointer, and `CStr` conversions.
+  - Dereferencing (`ptr^`), pointer indexing (`ptr[i]`), `PtrFromAddr<T>(addr)`, and integer/unrelated-pointer `as` casts to `^T`/`Pointer`/`CStr` are enforced inside `unsafe ... end unsafe;` (`E0312` outside).
+- **Direct Routine Pointers & External Assembly:** `@FuncName` yields a raw `Pointer` without closure thunk allocation, and `extern asm` (optionally `extern asm "symbol"`) imports symbols from external `.s` assembly objects.
+
+### 9.2 Freestanding / Bare-Metal Profile (`--freestanding`)
+- **Activation & Conditional Compilation:** Activated via `--freestanding` on the CLI or `"profile": "freestanding"` in `delsafe.json` (overridable via `--hosted` / `--no-freestanding`). Source blocks may query `@cfg(freestanding)`, `@cfg(hosted)`, or `@cfg(profile = "freestanding")`.
+- **Semantic Restrictions (`E0950`):** Forbids managed `String`, dynamic `array of T`, `map`, `Box<T>`, `Task<T>`, `Channel<T>`, `async`/`await`/`spawn`, `try`/`raise`, capturing lambdas, `initialization`/`finalization`, module variable initializers, dynamic FFI libraries, and hosted OS/stdlib built-ins.
+- **Contract & Panic Lowering:** Pre/post-conditions (`require`/`ensure`) and `Assert` route to `DelSafePanic(msg, fileName, line)`, implemented by the kernel (`export cdecl procedure DelSafePanic`).
+- **Modular Bare-Metal Emission (`--unit --freestanding`):**
+  - **Free Pascal:** Emits `{$mode fpc}{$modeswitch result}{$H-}{$asmmode intel}{$assertions off}{$implicitexceptions off}` with direct `uses` only (no `SysUtils`).
+  - **C99:** Emits paired `<module>.h` + `<module>.c` files using `<stdint.h>`, `<stdbool.h>`, `<stddef.h>` with `static` private isolation, zero `libc`, and no synthetic `int main`.
+
+### 9.3 Intel-Syntax Inline Assembly (`asm ... end asm;`)
 DelSafe supports hardware-level access via **Intel-Syntax Inline Assembly** blocks:
 
 ```delsafe
 asm
     mov eax, 42
     add eax, 8
-    rdtsc
     nop
 end asm;
 ```
 
-### 9.1 Dual-Backend Parity
 - **Free Pascal Backend:** Emits `{$ASMMODE INTEL}` with FPC's native `asm ... end;` block.
-- **C99 / GCC Backend:** Emits GNU `.intel_syntax noprefix` / `.att_syntax prefix` inline assembly:
-  ```c
-  __asm__ volatile (
-      ".intel_syntax noprefix\n\t"
-      "mov eax, 42\n\t"
-      "add eax, 8\n\t"
-      "rdtsc\n\t"
-      "nop\n\t"
-      ".att_syntax prefix"
-  );
-  ```
-- **Zero Mismatch:** The exact same assembly code compiles cleanly under both FPC and GCC.
+- **C99 Hosted Backend:** Emits GNU `.intel_syntax noprefix` / `.att_syntax prefix` inline assembly.
+- **C99 Freestanding Backend (`--freestanding`, `-masm=intel`):** Binds in-scope parameters, locals, and `result` to `%[var]` operands (`"r"`, `"=&r"`, `"+r"`), converts `$HEX` literals to `0xHEX`, and infers register/`"cc"`/`"memory"` clobbers across a safe allowlist of x86_64 system instructions. Any unsupported instruction triggers `E0951`, guiding developers to `extern asm` with `.s` files.
 
 ---
 

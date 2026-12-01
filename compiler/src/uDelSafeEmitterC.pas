@@ -39,6 +39,7 @@ type
     FChanElems: TStringList;
     FSpawns: TFPList;
     FFreestanding: Boolean;
+    FAsUnit: Boolean;
 
     procedure Emit(const Line: string = '');
     procedure IncIndent;
@@ -139,10 +140,13 @@ type
     procedure EmitTypeAliasDecl(AliasD: TASTTypeAliasDecl);
     procedure EmitFunction(Func: TASTFunction);
     procedure EmitProgramBlock(Prog: TASTProgramBlock);
+    procedure EmitFreestandingIntelAsm(AsmStmt: TASTAsmStmt);
+    function EmitFreestandingPanicCall(const MsgExpr, FileName: string; LineNum: Integer): string;
   public
     constructor Create;
     destructor Destroy; override;
-    function Generate(AModule: TASTModule; Freestanding: Boolean = False): string;
+    function GenerateHeader(AModule: TASTModule; Freestanding: Boolean = False): string;
+    function Generate(AModule: TASTModule; Freestanding: Boolean = False; AsUnit: Boolean = False): string;
   end;
 
 implementation
@@ -4677,7 +4681,16 @@ begin
 
     if Call.Callee = 'Assert' then
     begin
-      Result := 'assert(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
+      if FFreestanding then
+      begin
+        if Call.Args.Count >= 2 then
+          Result := EmitFreestandingPanicCall(EmitExpr(TASTCallArg(Call.Args[1]).Expr), FModule.Name, Call.Line)
+        else
+          Result := EmitFreestandingPanicCall('"Assertion failed"', FModule.Name, Call.Line);
+        Result := Format('do { if (!(%s)) { %s; } } while (0)', [EmitExpr(TASTCallArg(Call.Args[0]).Expr), Result]);
+      end
+      else
+        Result := 'assert(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
       Exit;
     end;
 
@@ -5613,7 +5626,7 @@ end;
 
 procedure TDelSafeEmitterC.EmitLocalVarDecl(VarDecl: TASTVarDecl; InTryBody: TASTNodeList);
 var
-  VolQual, KeyT, ValT: string;
+  VolQual, KeyT, ValT, ArrDecl: string;
 begin
   if IsMapType(VarDecl.TypeName, KeyT, ValT) then
   begin
@@ -5629,8 +5642,18 @@ begin
   end
   else if Pos('array[', VarDecl.TypeName) = 1 then
   begin
-    Emit(FormatCArrayVar(VarDecl.TypeName, VarDecl.Name));
-    Emit(Format('memset(&%s, 0, sizeof(%s));', [VarDecl.Name, VarDecl.Name]));
+    if FFreestanding then
+    begin
+      ArrDecl := Trim(FormatCArrayVar(VarDecl.TypeName, VarDecl.Name));
+      if (ArrDecl <> '') and (ArrDecl[Length(ArrDecl)] = ';') then
+        Delete(ArrDecl, Length(ArrDecl), 1);
+      Emit(ArrDecl + ' = {0};');
+    end
+    else
+    begin
+      Emit(FormatCArrayVar(VarDecl.TypeName, VarDecl.Name));
+      Emit(Format('memset(&%s, 0, sizeof(%s));', [VarDecl.Name, VarDecl.Name]));
+    end;
     if Assigned(VarDecl.InitialExpr) then
     begin
       if (VarDecl.InitialExpr is TASTSetLiteralExpr) and (not IsSetType(VarDecl.TypeName)) then
@@ -5899,7 +5922,12 @@ begin
             EmitActiveDefers(0);
           if Assigned(FCurrentFunc) then
             for J := 0 to FCurrentFunc.Ensures.Count - 1 do
-              Emit(Format('assert(%s);', [EmitExpr(TASTExpr(FCurrentFunc.Ensures[J]))]));
+              if FFreestanding then
+                Emit(Format('if (!(%s)) { %s; }', [
+                  EmitExpr(TASTExpr(FCurrentFunc.Ensures[J])),
+                  EmitFreestandingPanicCall(EscapeCString('Post-condition (ensure) violation in ' + FCurrentFunc.Name), FModule.Name, TASTExpr(FCurrentFunc.Ensures[J]).Line)]))
+              else
+                Emit(Format('assert(%s);', [EmitExpr(TASTExpr(FCurrentFunc.Ensures[J]))]));
           if FRaiiNames.Count > 0 then
             EmitActiveRaii(0);
           if FTryDepth > 0 then
@@ -5913,7 +5941,12 @@ begin
             EmitActiveDefers(0);
           if Assigned(FCurrentFunc) then
             for J := 0 to FCurrentFunc.Ensures.Count - 1 do
-              Emit(Format('assert(%s);', [EmitExpr(TASTExpr(FCurrentFunc.Ensures[J]))]));
+              if FFreestanding then
+                Emit(Format('if (!(%s)) { %s; }', [
+                  EmitExpr(TASTExpr(FCurrentFunc.Ensures[J])),
+                  EmitFreestandingPanicCall(EscapeCString('Post-condition (ensure) violation in ' + FCurrentFunc.Name), FModule.Name, TASTExpr(FCurrentFunc.Ensures[J]).Line)]))
+              else
+                Emit(Format('assert(%s);', [EmitExpr(TASTExpr(FCurrentFunc.Ensures[J]))]));
           if FRaiiNames.Count > 0 then
             EmitActiveRaii(0);
           if FTryDepth > 0 then
@@ -5927,7 +5960,12 @@ begin
           EmitActiveDefers(0);
         if Assigned(FCurrentFunc) then
           for J := 0 to FCurrentFunc.Ensures.Count - 1 do
-            Emit(Format('assert(%s);', [EmitExpr(TASTExpr(FCurrentFunc.Ensures[J]))]));
+            if FFreestanding then
+              Emit(Format('if (!(%s)) { %s; }', [
+                EmitExpr(TASTExpr(FCurrentFunc.Ensures[J])),
+                EmitFreestandingPanicCall(EscapeCString('Post-condition (ensure) violation in ' + FCurrentFunc.Name), FModule.Name, TASTExpr(FCurrentFunc.Ensures[J]).Line)]))
+            else
+              Emit(Format('assert(%s);', [EmitExpr(TASTExpr(FCurrentFunc.Ensures[J]))]));
         if FRaiiNames.Count > 0 then
           EmitActiveRaii(0);
         if FTryDepth > 0 then
@@ -5967,24 +6005,29 @@ begin
   end
   else if Stmt is TASTAsmStmt then
   begin
-    Emit('__asm__ volatile (');
-    IncIndent;
-    Emit('".intel_syntax noprefix\n\t"');
-    Lines := TStringList.Create;
-    try
-      Lines.Text := TASTAsmStmt(Stmt).AsmCode;
-      for J := 0 to Lines.Count - 1 do
-      begin
-        LineStr := Trim(Lines[J]);
-        if LineStr <> '' then
-          Emit('"' + LineStr + '\n\t"');
+    if FFreestanding then
+      EmitFreestandingIntelAsm(TASTAsmStmt(Stmt))
+    else
+    begin
+      Emit('__asm__ volatile (');
+      IncIndent;
+      Emit('".intel_syntax noprefix\n\t"');
+      Lines := TStringList.Create;
+      try
+        Lines.Text := TASTAsmStmt(Stmt).AsmCode;
+        for J := 0 to Lines.Count - 1 do
+        begin
+          LineStr := Trim(Lines[J]);
+          if LineStr <> '' then
+            Emit('"' + LineStr + '\n\t"');
+        end;
+      finally
+        Lines.Free;
       end;
-    finally
-      Lines.Free;
+      Emit('".att_syntax prefix"');
+      DecIndent;
+      Emit(');');
     end;
-    Emit('".att_syntax prefix"');
-    DecIndent;
-    Emit(');');
   end
   else if Stmt is TASTMatchStmt then
   begin
@@ -6265,6 +6308,404 @@ begin
   Emit('');
 end;
 
+function TDelSafeEmitterC.EmitFreestandingPanicCall(const MsgExpr, FileName: string; LineNum: Integer): string;
+begin
+  Result := Format('DelSafePanic(%s, %s, %d)', [MsgExpr, EscapeCString(FileName), LineNum]);
+end;
+
+procedure TDelSafeEmitterC.EmitFreestandingIntelAsm(AsmStmt: TASTAsmStmt);
+type
+  TOpRole = (orNone, orRead, orWrite, orReadWrite);
+var
+  Lines, ScopeVars, ScopeCNames, OpList, Clobbers, InstrLines: TStringList;
+  VarRead, VarWrite: array of Boolean;
+  I, J, K, BracketDepth, OpCount, VIdx: Integer;
+  RawLine, LineStr, Mnemonic, OpsPart, CurOp, NewOp, Tok, LowerOp, HexDigits: string;
+  Op0Role, Op1Role: TOpRole;
+  NeedMemClobber, NeedCcClobber, HasOutputs, HasInputs: Boolean;
+  OutParts, InParts, ClobParts: string;
+
+  procedure AddClobber(const CName: string);
+  begin
+    if Clobbers.IndexOf(CName) < 0 then
+      Clobbers.Add(CName);
+  end;
+
+  procedure CheckRegClobber(const RegTok: string; IsWrite: Boolean);
+  var
+    R: string;
+  begin
+    if not IsWrite then Exit;
+    R := LowerCase(RegTok);
+    if (R = 'al') or (R = 'ah') or (R = 'ax') or (R = 'eax') or (R = 'rax') then AddClobber('rax')
+    else if (R = 'bl') or (R = 'bh') or (R = 'bx') or (R = 'ebx') or (R = 'rbx') then AddClobber('rbx')
+    else if (R = 'cl') or (R = 'ch') or (R = 'cx') or (R = 'ecx') or (R = 'rcx') then AddClobber('rcx')
+    else if (R = 'dl') or (R = 'dh') or (R = 'dx') or (R = 'edx') or (R = 'rdx') then AddClobber('rdx')
+    else if (R = 'sil') or (R = 'si') or (R = 'esi') or (R = 'rsi') then AddClobber('rsi')
+    else if (R = 'dil') or (R = 'di') or (R = 'edi') or (R = 'rdi') then AddClobber('rdi')
+    else if (R = 'bpl') or (R = 'bp') or (R = 'ebp') or (R = 'rbp') then AddClobber('rbp')
+    else if (R = 'spl') or (R = 'sp') or (R = 'esp') or (R = 'rsp') then AddClobber('rsp')
+    else if (Length(R) >= 2) and (R[1] = 'r') and (R[2] in ['8', '9']) then
+    begin
+      if R[2] = '8' then AddClobber('r8') else AddClobber('r9');
+    end
+    else if (Length(R) >= 3) and (R[1] = 'r') and (R[2] = '1') and (R[3] in ['0'..'5']) then
+      AddClobber(Copy(R, 1, 3))
+    else if (R = 'cr0') or (R = 'cr2') or (R = 'cr3') or (R = 'cr4') or (R = 'cr8') or
+            (R = 'ds') or (R = 'es') or (R = 'fs') or (R = 'gs') or (R = 'ss') then
+      NeedMemClobber := True;
+  end;
+
+  function FindScopeVar(const Ident: string): Integer;
+  var
+    Idx: Integer;
+  begin
+    for Idx := 0 to ScopeVars.Count - 1 do
+      if SameText(ScopeVars[Idx], Ident) then Exit(Idx);
+    Result := -1;
+  end;
+
+  function ProcessOperand(const OpRaw: string; Role: TOpRole): string;
+  var
+    P, StartPos: Integer;
+    Ch: Char;
+    S, Ident, OutStr: string;
+    InMem, IsBareVar, IsWriteRole: Boolean;
+  begin
+    // Strip optional inline comment already handled at line level
+    S := Trim(OpRaw);
+    // Convert DelSafe $HEX to 0xHEX
+    OutStr := '';
+    P := 1;
+    while P <= Length(S) do
+    begin
+      if (S[P] = '$') and (P < Length(S)) and (S[P + 1] in ['0'..'9', 'a'..'f', 'A'..'F']) then
+      begin
+        Inc(P);
+        HexDigits := '';
+        while (P <= Length(S)) and (S[P] in ['0'..'9', 'a'..'f', 'A'..'F']) do
+        begin
+          HexDigits := HexDigits + S[P];
+          Inc(P);
+        end;
+        OutStr := OutStr + '0x' + HexDigits;
+      end
+      else
+      begin
+        OutStr := OutStr + S[P];
+        Inc(P);
+      end;
+    end;
+    S := OutStr;
+
+    IsWriteRole := (Role = orWrite) or (Role = orReadWrite);
+    InMem := (Pos('[', S) > 0);
+    if InMem and IsWriteRole then
+      NeedMemClobber := True;
+
+    OutStr := '';
+    P := 1;
+    while P <= Length(S) do
+    begin
+      Ch := S[P];
+      if Ch in ['A'..'Z', 'a'..'z', '_'] then
+      begin
+        // Do not treat 0x... hex digits as identifiers
+        StartPos := P;
+        while (P <= Length(S)) and (S[P] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) do
+          Inc(P);
+        Ident := Copy(S, StartPos, P - StartPos);
+        VIdx := FindScopeVar(Ident);
+        if VIdx >= 0 then
+        begin
+          IsBareVar := (not InMem) and SameText(Trim(S), Ident);
+          if IsBareVar then
+          begin
+            if (Role = orRead) or (Role = orReadWrite) then VarRead[VIdx] := True;
+            if (Role = orWrite) or (Role = orReadWrite) then VarWrite[VIdx] := True;
+          end
+          else
+            VarRead[VIdx] := True;
+          OutStr := OutStr + '%[' + ScopeCNames[VIdx] + ']';
+        end
+        else
+        begin
+          if (not InMem) and IsWriteRole and SameText(Trim(S), Ident) then
+            CheckRegClobber(Ident, True);
+          OutStr := OutStr + Ident;
+        end;
+      end
+      else if (Ch = '0') and (P < Length(S)) and ((S[P + 1] = 'x') or (S[P + 1] = 'X')) then
+      begin
+        StartPos := P;
+        Inc(P, 2);
+        while (P <= Length(S)) and (S[P] in ['0'..'9', 'a'..'f', 'A'..'F']) do
+          Inc(P);
+        OutStr := OutStr + Copy(S, StartPos, P - StartPos);
+      end
+      else
+      begin
+        OutStr := OutStr + Ch;
+        Inc(P);
+      end;
+    end;
+    Result := OutStr;
+  end;
+
+  function ClassifyMnemonic(const M: string; out R0, R1: TOpRole; out ExpOps: Integer): Boolean;
+  begin
+    R0 := orNone;
+    R1 := orNone;
+    ExpOps := 0;
+    Result := True;
+    if (M = 'cli') or (M = 'sti') or (M = 'hlt') or (M = 'nop') or (M = 'pause') or
+       (M = 'wbinvd') or (M = 'mfence') or (M = 'lfence') or (M = 'sfence') or
+       (M = 'cld') or (M = 'std') or (M = 'iretq') or (M = 'swapgs') then
+    begin
+      NeedMemClobber := True;
+      ExpOps := 0;
+    end
+    else if (M = 'lgdt') or (M = 'lidt') or (M = 'ltr') or (M = 'lldt') or
+            (M = 'invlpg') or (M = 'push') or (M = 'lmsw') or (M = 'verr') or (M = 'verw') then
+    begin
+      R0 := orRead;
+      NeedMemClobber := True;
+      ExpOps := 1;
+    end
+    else if (M = 'sgdt') or (M = 'sidt') or (M = 'str') or (M = 'pop') then
+    begin
+      R0 := orWrite;
+      NeedMemClobber := True;
+      ExpOps := 1;
+    end
+    else if (M = 'inc') or (M = 'dec') or (M = 'not') or (M = 'neg') then
+    begin
+      R0 := orReadWrite;
+      NeedCcClobber := True;
+      ExpOps := 1;
+    end
+    else if (M = 'mov') or (M = 'movzx') or (M = 'movsx') or (M = 'lea') then
+    begin
+      R0 := orWrite;
+      R1 := orRead;
+      ExpOps := 2;
+    end
+    else if M = 'in' then
+    begin
+      R0 := orWrite;
+      R1 := orRead;
+      NeedMemClobber := True;
+      ExpOps := 2;
+    end
+    else if M = 'out' then
+    begin
+      R0 := orRead;
+      R1 := orRead;
+      NeedMemClobber := True;
+      ExpOps := 2;
+    end
+    else if (M = 'add') or (M = 'sub') or (M = 'and') or (M = 'or') or (M = 'xor') or
+            (M = 'shl') or (M = 'shr') or (M = 'sar') or (M = 'rol') or (M = 'ror') then
+    begin
+      R0 := orReadWrite;
+      R1 := orRead;
+      NeedCcClobber := True;
+      ExpOps := 2;
+    end
+    else if (M = 'cmp') or (M = 'test') then
+    begin
+      R0 := orRead;
+      R1 := orRead;
+      NeedCcClobber := True;
+      ExpOps := 2;
+    end
+    else if M = 'xchg' then
+    begin
+      R0 := orReadWrite;
+      R1 := orReadWrite;
+      NeedMemClobber := True;
+      ExpOps := 2;
+    end
+    else
+      Result := False;
+  end;
+
+begin
+  Lines := TStringList.Create;
+  ScopeVars := TStringList.Create;
+  ScopeCNames := TStringList.Create;
+  OpList := TStringList.Create;
+  Clobbers := TStringList.Create;
+  InstrLines := TStringList.Create;
+  try
+    if Assigned(FCurrentFunc) then
+    begin
+      for I := 0 to FCurrentFunc.Params.Count - 1 do
+      begin
+        ScopeVars.Add(TASTParam(FCurrentFunc.Params[I]).Name);
+        ScopeCNames.Add(TASTParam(FCurrentFunc.Params[I]).Name);
+      end;
+      for I := 0 to FCurrentFunc.LocalVars.Count - 1 do
+      begin
+        ScopeVars.Add(TASTVarDecl(FCurrentFunc.LocalVars[I]).Name);
+        ScopeCNames.Add(TASTVarDecl(FCurrentFunc.LocalVars[I]).Name);
+      end;
+      if (FCurrentFunc.ReturnType <> 'Void') and (FCurrentFunc.ReturnType <> '') and (not FCurrentFunc.IsAsync) then
+      begin
+        ScopeVars.Add('Result');
+        ScopeCNames.Add('result');
+      end;
+    end;
+
+    SetLength(VarRead, ScopeVars.Count);
+    SetLength(VarWrite, ScopeVars.Count);
+    for I := 0 to ScopeVars.Count - 1 do
+    begin
+      VarRead[I] := False;
+      VarWrite[I] := False;
+    end;
+
+    NeedMemClobber := False;
+    NeedCcClobber := False;
+
+    Lines.Text := AsmStmt.AsmCode;
+    for I := 0 to Lines.Count - 1 do
+    begin
+      RawLine := Lines[I];
+      J := Pos(';', RawLine);
+      if J > 0 then RawLine := Copy(RawLine, 1, J - 1);
+      J := Pos('//', RawLine);
+      if J > 0 then RawLine := Copy(RawLine, 1, J - 1);
+      LineStr := Trim(RawLine);
+      if LineStr = '' then Continue;
+
+      if LineStr[Length(LineStr)] = ':' then
+      begin
+        InstrLines.Add(LineStr);
+        Continue;
+      end;
+
+      J := 1;
+      while (J <= Length(LineStr)) and not (LineStr[J] in [' ', #9]) do
+        Inc(J);
+      Mnemonic := LowerCase(Copy(LineStr, 1, J - 1));
+      OpsPart := Trim(Copy(LineStr, J, Length(LineStr)));
+
+      if not ClassifyMnemonic(Mnemonic, Op0Role, Op1Role, OpCount) then
+        raise Exception.CreateFmt(
+          '[Codegen Error E0951 at %d:%d]: Instruction "%s" is not in the C99 freestanding inline-asm safe allowlist. Move complex assembly to an external ".s" file using "extern asm".',
+          [AsmStmt.Line, AsmStmt.Col, Mnemonic]);
+
+      OpList.Clear;
+      if OpsPart <> '' then
+      begin
+        BracketDepth := 0;
+        CurOp := '';
+        for K := 1 to Length(OpsPart) do
+        begin
+          if OpsPart[K] = '[' then Inc(BracketDepth)
+          else if (OpsPart[K] = ']') and (BracketDepth > 0) then Dec(BracketDepth);
+          if (OpsPart[K] = ',') and (BracketDepth = 0) then
+          begin
+            OpList.Add(Trim(CurOp));
+            CurOp := '';
+          end
+          else
+            CurOp := CurOp + OpsPart[K];
+        end;
+        if Trim(CurOp) <> '' then
+          OpList.Add(Trim(CurOp));
+      end;
+
+      if OpList.Count <> OpCount then
+        raise Exception.CreateFmt(
+          '[Codegen Error E0951 at %d:%d]: Instruction "%s" expects %d operand(s) in C99 freestanding inline-asm, got %d.',
+          [AsmStmt.Line, AsmStmt.Col, Mnemonic, OpCount, OpList.Count]);
+
+      if OpCount = 0 then
+        InstrLines.Add(Mnemonic)
+      else if OpCount = 1 then
+      begin
+        NewOp := ProcessOperand(OpList[0], Op0Role);
+        InstrLines.Add(Mnemonic + ' ' + NewOp);
+      end
+      else
+      begin
+        NewOp := ProcessOperand(OpList[0], Op0Role) + ', ' + ProcessOperand(OpList[1], Op1Role);
+        InstrLines.Add(Mnemonic + ' ' + NewOp);
+      end;
+    end;
+
+    if NeedCcClobber then AddClobber('cc');
+    if NeedMemClobber then AddClobber('memory');
+
+    OutParts := '';
+    InParts := '';
+    HasOutputs := False;
+    HasInputs := False;
+    for I := 0 to ScopeVars.Count - 1 do
+    begin
+      if VarWrite[I] and VarRead[I] then
+      begin
+        if HasOutputs then OutParts := OutParts + ', ';
+        OutParts := OutParts + Format('[%s] "+r"(%s)', [ScopeCNames[I], ScopeCNames[I]]);
+        HasOutputs := True;
+      end
+      else if VarWrite[I] then
+      begin
+        if HasOutputs then OutParts := OutParts + ', ';
+        OutParts := OutParts + Format('[%s] "=&r"(%s)', [ScopeCNames[I], ScopeCNames[I]]);
+        HasOutputs := True;
+      end
+      else if VarRead[I] then
+      begin
+        if HasInputs then InParts := InParts + ', ';
+        InParts := InParts + Format('[%s] "r"(%s)', [ScopeCNames[I], ScopeCNames[I]]);
+        HasInputs := True;
+      end;
+    end;
+
+    ClobParts := '';
+    for I := 0 to Clobbers.Count - 1 do
+    begin
+      if I > 0 then ClobParts := ClobParts + ', ';
+      ClobParts := ClobParts + '"' + Clobbers[I] + '"';
+    end;
+
+    Emit('__asm__ volatile (');
+    IncIndent;
+    if InstrLines.Count = 0 then
+      Emit('""')
+    else
+      for I := 0 to InstrLines.Count - 1 do
+      begin
+        LineStr := EscapeCString(InstrLines[I]);
+        if (Length(LineStr) >= 2) and (LineStr[1] = '"') and (LineStr[Length(LineStr)] = '"') then
+          LineStr := Copy(LineStr, 2, Length(LineStr) - 2);
+        if I < InstrLines.Count - 1 then
+          Emit('"' + LineStr + '\n\t"')
+        else
+          Emit('"' + LineStr + '"');
+      end;
+    if HasOutputs or HasInputs or (ClobParts <> '') then
+    begin
+      Emit(': ' + OutParts);
+      Emit(': ' + InParts);
+      if ClobParts <> '' then
+        Emit(': ' + ClobParts);
+    end;
+    DecIndent;
+    Emit(');');
+  finally
+    InstrLines.Free;
+    Clobbers.Free;
+    OpList.Free;
+    ScopeCNames.Free;
+    ScopeVars.Free;
+    Lines.Free;
+  end;
+end;
+
 procedure TDelSafeEmitterC.EmitFunction(Func: TASTFunction);
 var
   ParamListStr, ExportPrefix: string;
@@ -6274,6 +6715,7 @@ var
   VarDecl: TASTVarDecl;
   SkipNames, AutoNames, AutoTypes: TStringList;
 begin
+  if Func.IsInterfaceDecl then Exit;
   if (Func.GenericParams.Count > 0) or (Func.GenericParam <> '') then Exit; // Generic template does not emit code directly
   if SameText(Func.Name, 'Abs') or SameText(Func.Name, 'Min') or SameText(Func.Name, 'Max') or SameText(Func.Name, 'Clamp') then Exit;
   if Func.IsExtern then
@@ -6346,10 +6788,12 @@ begin
   if ParamListStr = '' then ParamListStr := 'void';
 
   ExportPrefix := '';
+  if FFreestanding and FAsUnit and (not Func.IsPublic) and (not Func.IsExport) and (Func.InlineMode <> 'always') then
+    ExportPrefix := 'static ';
   if Func.InlineMode = 'always' then
-    ExportPrefix := 'static inline __attribute__((always_inline)) '
+    ExportPrefix := ExportPrefix + 'static inline __attribute__((always_inline)) '
   else if Func.InlineMode = 'never' then
-    ExportPrefix := '__attribute__((noinline)) ';
+    ExportPrefix := ExportPrefix + '__attribute__((noinline)) ';
 
   if Func.IsCold then
     ExportPrefix := ExportPrefix + '__attribute__((cold)) ';
@@ -6367,13 +6811,23 @@ begin
 
   // Pre-condition Asserts
   for I := 0 to Func.Requires.Count - 1 do
-    Emit(Format('assert(%s);', [EmitExpr(TASTExpr(Func.Requires[I]))]));
+    if FFreestanding then
+      Emit(Format('if (!(%s)) { %s; }', [
+        EmitExpr(TASTExpr(Func.Requires[I])),
+        EmitFreestandingPanicCall(EscapeCString('Pre-condition (require) violation in ' + Func.Name), FModule.Name, TASTExpr(Func.Requires[I]).Line)]))
+    else
+      Emit(Format('assert(%s);', [EmitExpr(TASTExpr(Func.Requires[I]))]));
 
   // Local Variables
   if (Func.ReturnType <> 'Void') and (Func.ReturnType <> '') and (not Func.IsAsync) then
   begin
-    Emit(Format('%s result;', [EmitTypeRef(Func.ReturnType)]));
-    Emit('memset(&result, 0, sizeof(result));');
+    if FFreestanding then
+      Emit(Format('%s result = {0};', [EmitTypeRef(Func.ReturnType)]))
+    else
+    begin
+      Emit(Format('%s result;', [EmitTypeRef(Func.ReturnType)]));
+      Emit('memset(&result, 0, sizeof(result));');
+    end;
   end;
 
   for I := 0 to Func.LocalVars.Count - 1 do
@@ -6412,7 +6866,12 @@ begin
   if (Func.Body.Count = 0) or not (Func.Body[Func.Body.Count - 1] is TASTReturnStmt) then
   begin
     for I := 0 to Func.Ensures.Count - 1 do
-      Emit(Format('assert(%s);', [EmitExpr(TASTExpr(Func.Ensures[I]))]));
+      if FFreestanding then
+        Emit(Format('if (!(%s)) { %s; }', [
+          EmitExpr(TASTExpr(Func.Ensures[I])),
+          EmitFreestandingPanicCall(EscapeCString('Post-condition (ensure) violation in ' + Func.Name), FModule.Name, TASTExpr(Func.Ensures[I]).Line)]))
+      else
+        Emit(Format('assert(%s);', [EmitExpr(TASTExpr(Func.Ensures[I]))]));
     if FRaiiNames.Count > 0 then
       EmitActiveRaii(0);
   end;
@@ -6532,15 +6991,212 @@ begin
   Emit('}');
 end;
 
-function TDelSafeEmitterC.Generate(AModule: TASTModule; Freestanding: Boolean): string;
+function TDelSafeEmitterC.GenerateHeader(AModule: TASTModule; Freestanding: Boolean): string;
+var
+  I, J: Integer;
+  ConstDecl: TASTConstDecl;
+  VarDecl: TASTVarDecl;
+  Func: TASTFunction;
+  Rec: TASTRecordDecl;
+  Param: TASTParam;
+  ImpName, GuardName, ParamListStr, ModStr, ExportPrefix: string;
+  HasPublicExports, HasPubConst, HasPubType, HasPubVar, HasPubFunc: Boolean;
+  ImpList: TStringList;
+  TypeUsed, OptUsed, ResUsed: array of Boolean;
+  EmptyList: TStringList;
+begin
+  FFreestanding := Freestanding;
+  FAsUnit := True;
+  FModule := AModule;
+  FOutput.Clear;
+  FIndent := 0;
+  FLoopCounter := 0;
+
+  GuardName := 'DELSAFE_' + UpperCase(AModule.Name) + '_H';
+  Emit('// Code automatically generated by the DelSafe Compiler (delsafec)');
+  if FFreestanding then
+    Emit('// Target: Bare-Metal C99 Header (--freestanding)')
+  else
+    Emit('// Target: C99 Header');
+  Emit('#ifndef ' + GuardName);
+  Emit('#define ' + GuardName);
+  Emit('');
+  Emit('#include <stdint.h>');
+  Emit('#include <stdbool.h>');
+  Emit('#include <stddef.h>');
+
+  ImpList := TStringList.Create;
+  EmptyList := TStringList.Create;
+  try
+    for I := 0 to AModule.Imports.Count - 1 do
+    begin
+      ImpName := Trim(AModule.Imports[I]);
+      if SameText(ImpName, 'system') or SameText(ImpName, 'sysutils') or SameText(ImpName, 'math') or
+         (Pos('std/', ImpName) = 1) or (Pos('std\', ImpName) = 1) then
+        Continue;
+      if Pos('.', ImpName) > 0 then
+        ImpName := Copy(ImpName, LastDelimiter('.', ImpName) + 1, Length(ImpName));
+      if Pos('/', ImpName) > 0 then
+        ImpName := Copy(ImpName, LastDelimiter('/', ImpName) + 1, Length(ImpName));
+      if Pos('\', ImpName) > 0 then
+        ImpName := Copy(ImpName, LastDelimiter('\', ImpName) + 1, Length(ImpName));
+      if (ImpName <> '') and (ImpList.IndexOf(ImpName) < 0) then
+        ImpList.Add(ImpName);
+    end;
+    for I := 0 to ImpList.Count - 1 do
+      Emit('#include "' + ImpList[I] + '.h"');
+
+    if Assigned(AModule.CImports) then
+    begin
+      for I := 0 to AModule.CImports.Count - 1 do
+      begin
+        if (Pos('<', AModule.CImports[I]) = 1) or (Pos('"', AModule.CImports[I]) = 1) then
+          Emit('#include ' + AModule.CImports[I])
+        else
+          Emit('#include "' + AModule.CImports[I] + '"');
+      end;
+    end;
+    Emit('');
+
+    HasPublicExports := False;
+    for I := 0 to AModule.Functions.Count - 1 do
+    begin
+      Func := TASTFunction(AModule.Functions[I]);
+      if (Func.SourceModule = '') and (not Func.IsInterfaceDecl) and Func.IsExport then
+      begin
+        HasPublicExports := True;
+        Break;
+      end;
+    end;
+
+    if HasPublicExports then
+    begin
+      Emit('#ifndef DELSAFE_EXPORT');
+      Emit('#if defined(__ELF__) || defined(__wasm__) || !defined(_WIN32)');
+      Emit('  #define DELSAFE_EXPORT __attribute__((visibility("default")))');
+      Emit('#else');
+      Emit('  #define DELSAFE_EXPORT __declspec(dllexport)');
+      Emit('#endif');
+      Emit('#endif');
+      Emit('');
+    end;
+
+    HasPubConst := False;
+    for I := 0 to AModule.Constants.Count - 1 do
+    begin
+      ConstDecl := TASTConstDecl(AModule.Constants[I]);
+      if (ConstDecl.SourceModule = '') and ConstDecl.IsPublic then
+      begin
+        if (ConstDecl.TypeName = 'String') or (ConstDecl.TypeName = 'CStr') or (GetExprTypeName(ConstDecl.ValueExpr) = 'String') then
+          Emit(Format('static const char* const %s = %s;', [ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)]))
+        else
+          Emit(Format('static const %s %s = %s;', [EmitTypeRef(ConstDecl.TypeName), ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)]));
+        HasPubConst := True;
+      end;
+    end;
+    if HasPubConst then Emit('');
+
+    HasPubType := False;
+    SetLength(TypeUsed, AModule.Types.Count);
+    for I := 0 to AModule.Types.Count - 1 do
+    begin
+      TypeUsed[I] := (TASTNode(AModule.Types[I]).SourceModule = '') and TASTNode(AModule.Types[I]).IsPublic;
+      if TypeUsed[I] then HasPubType := True;
+    end;
+    if HasPubType then
+    begin
+      for I := 0 to AModule.Types.Count - 1 do
+      begin
+        if TypeUsed[I] and (AModule.Types[I] is TASTRecordDecl) and (TASTRecordDecl(AModule.Types[I]).GenericParams.Count = 0) then
+        begin
+          Rec := TASTRecordDecl(AModule.Types[I]);
+          Emit(Format('typedef struct T%s T%s;', [Rec.Name, Rec.Name]));
+          Emit(Format('typedef T%s* PT%s;', [Rec.Name, Rec.Name]));
+        end
+        else if TypeUsed[I] and (AModule.Types[I] is TASTEnumDecl) and TASTEnumDecl(AModule.Types[I]).HasPayload then
+        begin
+          Emit(Format('typedef struct T%s T%s;', [TASTEnumDecl(AModule.Types[I]).Name, TASTEnumDecl(AModule.Types[I]).Name]));
+          Emit(Format('typedef T%s* PT%s;', [TASTEnumDecl(AModule.Types[I]).Name, TASTEnumDecl(AModule.Types[I]).Name]));
+        end;
+      end;
+      SetLength(OptUsed, 0);
+      SetLength(ResUsed, 0);
+      EmitTopologicalTypesAndMonads(TypeUsed, EmptyList, EmptyList, OptUsed, EmptyList, EmptyList, EmptyList, ResUsed);
+    end;
+
+    HasPubVar := False;
+    for I := 0 to AModule.ModuleVars.Count - 1 do
+    begin
+      VarDecl := TASTVarDecl(AModule.ModuleVars[I]);
+      if (VarDecl.SourceModule = '') and VarDecl.IsPublic then
+      begin
+        if Pos('array[', VarDecl.TypeName) = 1 then
+          Emit('extern ' + FormatCArrayVar(VarDecl.TypeName, VarDecl.Name))
+        else
+          Emit(Format('extern %s %s;', [EmitTypeRef(VarDecl.TypeName), VarDecl.Name]));
+        HasPubVar := True;
+      end;
+    end;
+    if HasPubVar then Emit('');
+
+    HasPubFunc := False;
+    for I := 0 to AModule.Functions.Count - 1 do
+    begin
+      Func := TASTFunction(AModule.Functions[I]);
+      if (Func.SourceModule <> '') or Func.IsInterfaceDecl then Continue;
+      if not (Func.IsPublic or Func.IsExport) then Continue;
+      if (Func.GenericParams.Count > 0) or (Func.GenericParam <> '') then Continue;
+      if SameText(Func.Name, 'Abs') or SameText(Func.Name, 'Min') or SameText(Func.Name, 'Max') or SameText(Func.Name, 'Clamp') then Continue;
+
+      ParamListStr := '';
+      for J := 0 to Func.Params.Count - 1 do
+      begin
+        Param := TASTParam(Func.Params[J]);
+        ModStr := '';
+        if Param.Ownership = owMutBorrow then ModStr := '*';
+        ParamListStr := ParamListStr + Format('%s %s%s', [EmitTypeRef(Param.TypeName), ModStr, Param.Name]);
+        if J < Func.Params.Count - 1 then ParamListStr := ParamListStr + ', ';
+      end;
+      if ParamListStr = '' then ParamListStr := 'void';
+
+      if Func.IsExtern then
+      begin
+        if (Func.ExternAbi = 'asm') and (Func.ExternLib <> '') then
+          Emit(Format('extern %s %s(%s) __asm__("%s");', [EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, Func.ExternLib]))
+        else
+          Emit(Format('extern %s %s(%s);', [EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr]));
+      end
+      else
+      begin
+        ExportPrefix := '';
+        if Func.IsExport then ExportPrefix := 'DELSAFE_EXPORT ';
+        if (Func.ReturnType = 'Void') or (Func.ReturnType = '') then
+          Emit(Format('%svoid %s(%s);', [ExportPrefix, Func.Name, ParamListStr]))
+        else
+          Emit(Format('%s%s %s(%s);', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr]));
+      end;
+      HasPubFunc := True;
+    end;
+    if HasPubFunc then Emit('');
+
+    Emit('#endif // ' + GuardName);
+    Result := FOutput.Text;
+  finally
+    EmptyList.Free;
+    ImpList.Free;
+  end;
+end;
+
+function TDelSafeEmitterC.Generate(AModule: TASTModule; Freestanding: Boolean; AsUnit: Boolean): string;
 var
   I, J, UsedConstCount, UsedTypeCount, UsedOptCount, UsedResCount: Integer;
   Func: TASTFunction;
   Rec: TASTRecordDecl;
   Param: TASTParam;
   ConstDecl: TASTConstDecl;
-  ParamListStr, ModStr, ExportPrefix, ReachText, ProgText, MapText, FnHelperText: string;
-  HasExports, KeepAll, Changed: Boolean;
+  VarDecl: TASTVarDecl;
+  ParamListStr, ModStr, ExportPrefix, ReachText, ProgText, MapText, FnHelperText, VarDeclStr: string;
+  HasExports, KeepAll, Changed, HasLocalPanic, NeedPanicExtern: Boolean;
   NeedSockets, NeedFileIO, NeedJson, NeedDyn, NeedRaise, NeedTime, NeedResult, NeedOption, NeedTask, NeedSync: Boolean;
   MapTags, MapKeys, MapVals: TStringList;
   OptTags, OptInners, ResTags, ResVals, ResErrs: TStringList;
@@ -6549,6 +7205,7 @@ var
   ConstBodies, TypeBodies, TypeNames, FuncBodies, FuncProtos: array of string;
 begin
   FFreestanding := Freestanding;
+  FAsUnit := AsUnit;
   FModule := AModule;
   FOutput.Clear;
   FIndent := 0;
@@ -6582,13 +7239,16 @@ begin
 
   HasExports := False;
   for I := 0 to AModule.Functions.Count - 1 do
-    if TASTFunction(AModule.Functions[I]).IsExport then
+  begin
+    Func := TASTFunction(AModule.Functions[I]);
+    if (not (FFreestanding and FAsUnit) or ((Func.SourceModule = '') and (not Func.IsInterfaceDecl))) and Func.IsExport then
     begin
       HasExports := True;
       Break;
     end;
+  end;
 
-  KeepAll := HasExports or AModule.IsUnit;
+  KeepAll := (HasExports or AModule.IsUnit or FAsUnit) and (not (FFreestanding and FAsUnit));
 
   // 1. Pre-render declarations for reachability analysis (Tree-Shaking)
   SetLength(ConstUsed, AModule.Constants.Count);
@@ -6596,11 +7256,14 @@ begin
   for I := 0 to AModule.Constants.Count - 1 do
   begin
     ConstDecl := TASTConstDecl(AModule.Constants[I]);
-    if (ConstDecl.TypeName = 'String') or (GetExprTypeName(ConstDecl.ValueExpr) = 'String') then
+    if (ConstDecl.TypeName = 'String') or (ConstDecl.TypeName = 'CStr') or (GetExprTypeName(ConstDecl.ValueExpr) = 'String') then
       ConstBodies[I] := Format('static const char* const %s = %s;', [ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)])
     else
       ConstBodies[I] := Format('static const %s %s = %s;', [EmitTypeRef(ConstDecl.TypeName), ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)]);
-    ConstUsed[I] := KeepAll or (ConstDecl.SourceModule = '');
+    if FFreestanding and FAsUnit then
+      ConstUsed[I] := (ConstDecl.SourceModule = '') and (not ConstDecl.IsPublic)
+    else
+      ConstUsed[I] := KeepAll or (ConstDecl.SourceModule = '');
   end;
 
   SetLength(TypeUsed, AModule.Types.Count);
@@ -6611,6 +7274,12 @@ begin
     FOutput.Clear;
     FIndent := 0;
     TypeNames[I] := '';
+    if FFreestanding and FAsUnit and ((TASTNode(AModule.Types[I]).SourceModule <> '') or TASTNode(AModule.Types[I]).IsPublic) then
+    begin
+      TypeBodies[I] := '';
+      TypeUsed[I] := False;
+      Continue;
+    end;
     if AModule.Types[I] is TASTRecordDecl then
     begin
       Rec := TASTRecordDecl(AModule.Types[I]);
@@ -6651,7 +7320,10 @@ begin
       EmitMapDecl(TASTMapDecl(AModule.Types[I]));
     end;
     TypeBodies[I] := FOutput.Text;
-    TypeUsed[I] := KeepAll or (TASTNode(AModule.Types[I]).SourceModule = '');
+    if FFreestanding and FAsUnit then
+      TypeUsed[I] := (TASTNode(AModule.Types[I]).SourceModule = '') and (not TASTNode(AModule.Types[I]).IsPublic)
+    else
+      TypeUsed[I] := KeepAll or (TASTNode(AModule.Types[I]).SourceModule = '');
   end;
 
   SetLength(FuncUsed, AModule.Functions.Count);
@@ -6661,6 +7333,12 @@ begin
   begin
     Func := TASTFunction(AModule.Functions[I]);
     FuncProtos[I] := '';
+    if Func.IsInterfaceDecl or (FFreestanding and FAsUnit and (Func.SourceModule <> '')) then
+    begin
+      FuncBodies[I] := '';
+      FuncUsed[I] := False;
+      Continue;
+    end;
     if not (SameText(Func.Name, 'Abs') or SameText(Func.Name, 'Min') or SameText(Func.Name, 'Max') or SameText(Func.Name, 'Clamp')) and
        (not Func.IsExtern) and (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
     begin
@@ -6673,9 +7351,12 @@ begin
         ParamListStr := ParamListStr + Format('%s %s%s', [EmitTypeRef(Param.TypeName), ModStr, Param.Name]);
         if J < Func.Params.Count - 1 then ParamListStr := ParamListStr + ', ';
       end;
+      if ParamListStr = '' then ParamListStr := 'void';
       ExportPrefix := '';
-      if Func.InlineMode = 'always' then ExportPrefix := 'static inline __attribute__((always_inline)) '
-      else if Func.InlineMode = 'never' then ExportPrefix := '__attribute__((noinline)) ';
+      if FFreestanding and FAsUnit and (not Func.IsPublic) and (not Func.IsExport) and (Func.InlineMode <> 'always') then
+        ExportPrefix := 'static ';
+      if Func.InlineMode = 'always' then ExportPrefix := ExportPrefix + 'static inline __attribute__((always_inline)) '
+      else if Func.InlineMode = 'never' then ExportPrefix := ExportPrefix + '__attribute__((noinline)) ';
       if Func.IsCold then ExportPrefix := ExportPrefix + '__attribute__((cold)) ';
       if Func.IsExport then ExportPrefix := ExportPrefix + 'DELSAFE_EXPORT ';
       if Func.IsAsync then
@@ -6687,9 +7368,13 @@ begin
     end;
     FOutput.Clear;
     FIndent := 0;
-    EmitFunction(Func);
+    if not (FFreestanding and FAsUnit and Func.IsExtern and Func.IsPublic) then
+      EmitFunction(Func);
     FuncBodies[I] := FOutput.Text;
-    FuncUsed[I] := KeepAll or (Func.SourceModule = '') or Func.IsExport;
+    if FFreestanding and FAsUnit then
+      FuncUsed[I] := (Func.SourceModule = '') and (not Func.IsInterfaceDecl) and (not (Func.IsExtern and Func.IsPublic))
+    else
+      FuncUsed[I] := KeepAll or (Func.SourceModule = '') or Func.IsExport;
   end;
 
   FOutput.Clear;
@@ -6745,7 +7430,7 @@ begin
     ResUsed[I] := KeepAll or (Pos('DelSafeRes_' + ResTags[I], ReachText) > 0) or
       (Pos('DelSafeOk_' + ResTags[I], ReachText) > 0) or (Pos('DelSafeErr_' + ResTags[I], ReachText) > 0);
 
-  if not KeepAll then
+  if (not KeepAll) and (not (FFreestanding and FAsUnit)) then
   begin
     repeat
       Changed := False;
@@ -6856,6 +7541,22 @@ begin
   FLoopCounter := 0;
 
   Emit('// Code automatically generated by the DelSafe Compiler (delsafec)');
+  if FFreestanding and FAsUnit then
+  begin
+    Emit('// Target: Bare-Metal C99 Unit (--freestanding)');
+    Emit('#include "' + AModule.Name + '.h"');
+    Emit('');
+  end
+  else if FFreestanding then
+  begin
+    Emit('// Target: Bare-Metal C99 (--freestanding)');
+    Emit('#include <stdint.h>');
+    Emit('#include <stdbool.h>');
+    Emit('#include <stddef.h>');
+    Emit('');
+  end
+  else
+  begin
   Emit('// Target: C99 / GCC (MSYS2)');
   Emit('#if defined(__wasm__)');
   Emit('// WebAssembly Standalone Environment');
@@ -7067,21 +7768,36 @@ begin
     Emit('}');
     Emit('');
   end;
+  end; // not FFreestanding
 
-  if HasExports or (Pos('DELSAFE_EXPORT', ReachText) > 0) then
+  if (not (FFreestanding and FAsUnit)) and (HasExports or (Pos('DELSAFE_EXPORT', ReachText) > 0)) then
   begin
-    Emit('#if defined(__wasm__)');
-    Emit('  #define DELSAFE_EXPORT __attribute__((visibility("default")))');
-    Emit('#elif defined(_WIN32) || defined(__CYGWIN__)');
-    Emit('  #define DELSAFE_EXPORT __declspec(dllexport)');
-    Emit('#else');
-    Emit('  #define DELSAFE_EXPORT __attribute__((visibility("default")))');
-    Emit('#endif');
-    Emit('');
+    if FFreestanding then
+    begin
+      Emit('#ifndef DELSAFE_EXPORT');
+      Emit('#if defined(__ELF__) || defined(__wasm__) || !defined(_WIN32)');
+      Emit('  #define DELSAFE_EXPORT __attribute__((visibility("default")))');
+      Emit('#else');
+      Emit('  #define DELSAFE_EXPORT __declspec(dllexport)');
+      Emit('#endif');
+      Emit('#endif');
+      Emit('');
+    end
+    else
+    begin
+      Emit('#if defined(__wasm__)');
+      Emit('  #define DELSAFE_EXPORT __attribute__((visibility("default")))');
+      Emit('#elif defined(_WIN32) || defined(__CYGWIN__)');
+      Emit('  #define DELSAFE_EXPORT __declspec(dllexport)');
+      Emit('#else');
+      Emit('  #define DELSAFE_EXPORT __attribute__((visibility("default")))');
+      Emit('#endif');
+      Emit('');
+    end;
   end;
 
   // Additional C headers (import c)
-  if Assigned(AModule.CImports) then
+  if (not (FFreestanding and FAsUnit)) and Assigned(AModule.CImports) then
   begin
     for I := 0 to AModule.CImports.Count - 1 do
     begin
@@ -7092,6 +7808,26 @@ begin
     end;
     if AModule.CImports.Count > 0 then
       Emit('');
+  end;
+
+  if FFreestanding then
+  begin
+    HasLocalPanic := False;
+    for I := 0 to AModule.Functions.Count - 1 do
+    begin
+      Func := TASTFunction(AModule.Functions[I]);
+      if (Func.SourceModule = '') and (not Func.IsExtern) and (not Func.IsInterfaceDecl) and SameText(Func.Name, 'DelSafePanic') then
+      begin
+        HasLocalPanic := True;
+        Break;
+      end;
+    end;
+    NeedPanicExtern := (not HasLocalPanic) and (Pos('DelSafePanic(', ReachText) > 0);
+    if NeedPanicExtern then
+    begin
+      Emit('extern void DelSafePanic(const char* msg, const char* fileName, int32_t line);');
+      Emit('');
+    end;
   end;
 
   // Pascal compatibility helpers in the C backend (on demand)
@@ -8351,26 +9087,48 @@ begin
   EmitChanRuntimeHelpers(UOptTags, UOptInners);
 
   // Module / Unit Variables
+  HasLocalPanic := False; // reuse flag to emit blank line only if any module var emitted
   for I := 0 to AModule.ModuleVars.Count - 1 do
   begin
-    if KeepAll or (TASTVarDecl(AModule.ModuleVars[I]).SourceModule = '') or
-       (Pos(TASTVarDecl(AModule.ModuleVars[I]).Name, ReachText) > 0) then
+    VarDecl := TASTVarDecl(AModule.ModuleVars[I]);
+    if FFreestanding and FAsUnit then
     begin
-      if Pos('array[', TASTVarDecl(AModule.ModuleVars[I]).TypeName) = 1 then
-        Emit(FormatCArrayVar(TASTVarDecl(AModule.ModuleVars[I]).TypeName, TASTVarDecl(AModule.ModuleVars[I]).Name))
+      if VarDecl.SourceModule <> '' then Continue;
+      VarDeclStr := '';
+      if not VarDecl.IsPublic then VarDeclStr := 'static ';
+      if Pos('array[', VarDecl.TypeName) = 1 then
+        Emit(VarDeclStr + FormatCArrayVar(VarDecl.TypeName, VarDecl.Name))
       else
-        Emit(Format('%s %s;', [EmitTypeRef(TASTVarDecl(AModule.ModuleVars[I]).TypeName), TASTVarDecl(AModule.ModuleVars[I]).Name]));
+        Emit(Format('%s%s %s;', [VarDeclStr, EmitTypeRef(VarDecl.TypeName), VarDecl.Name]));
+      HasLocalPanic := True;
+    end
+    else if KeepAll or (VarDecl.SourceModule = '') or (Pos(VarDecl.Name, ReachText) > 0) then
+    begin
+      if Pos('array[', VarDecl.TypeName) = 1 then
+        Emit(FormatCArrayVar(VarDecl.TypeName, VarDecl.Name))
+      else
+        Emit(Format('%s %s;', [EmitTypeRef(VarDecl.TypeName), VarDecl.Name]));
+      HasLocalPanic := True;
     end;
   end;
-  if AModule.ModuleVars.Count > 0 then Emit('');
+  if HasLocalPanic then Emit('');
 
   // Forward prototypes of all used functions
+  HasLocalPanic := False;
   for I := 0 to AModule.Functions.Count - 1 do
+  begin
+    Func := TASTFunction(AModule.Functions[I]);
     if FuncUsed[I] and (FuncProtos[I] <> '') then
+    begin
+      if FFreestanding and FAsUnit and ((Func.SourceModule <> '') or Func.IsPublic or Func.IsExport) then
+        Continue;
       Emit(FuncProtos[I]);
+      HasLocalPanic := True;
+    end;
+  end;
   EmitLambdaAndThunkDecls(True);
   EmitSpawnDecls(True);
-  Emit('');
+  if HasLocalPanic or (FLambdas.Count > 0) or (FSpawns.Count > 0) then Emit('');
 
   // Functions
   for I := 0 to AModule.Functions.Count - 1 do
@@ -8411,7 +9169,7 @@ begin
   // Program Block
   if Assigned(AModule.ProgramBlock) then
     EmitProgramBlock(AModule.ProgramBlock)
-  else if not HasExports then
+  else if (not HasExports) and (not FFreestanding) and (not FAsUnit) then
   begin
     Emit('#ifndef __wasm__');
     Emit('int main(int argc, char** argv) {');

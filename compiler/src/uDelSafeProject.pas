@@ -36,6 +36,18 @@ type
   end;
   TDelSafeTargetArray = array of TDelSafeTargetConfig;
 
+  TDelSafeLintOverride = record
+    Files: TStringArray;
+    PtrFromAddrStyle: string;    // '', 'both', 'intrinsic', 'cast'
+    PtrFromAddrSeverity: string; // '', 'hint', 'warning', 'error'
+  end;
+
+  TDelSafeLintConfig = record
+    PtrFromAddrStyle: string;    // 'both' (default), 'intrinsic', 'cast'
+    PtrFromAddrSeverity: string; // 'warning' (default), 'hint', 'error'
+    Overrides: array of TDelSafeLintOverride;
+  end;
+
   TDelSafeProjectConfig = record
     Name: string;
     Version: string;
@@ -60,6 +72,7 @@ type
     PascalPackages: TStringArray;
     BundleDlls: Boolean;
     Outputs: TDelSafeProjectOutputs;
+    Lint: TDelSafeLintConfig;
     Targets: TDelSafeTargetArray;
   end;
 
@@ -655,9 +668,9 @@ var
   RootDir, JsonStr: string;
   FileStream: TFileStream;
   StringStream: TStringStream;
-  JSON, DepsData, ItemData, PathsData, OutputsData, TargetsData: TJSONData;
-  Obj, DepsObj, ItemObj, PathsObj, OutputsObj: TJSONObject;
-  TargetsArr: TJSONArray;
+  JSON, DepsData, ItemData, PathsData, OutputsData, TargetsData, LintData, OverridesData: TJSONData;
+  Obj, DepsObj, ItemObj, PathsObj, OutputsObj, LintObj: TJSONObject;
+  TargetsArr, OverridesArr: TJSONArray;
   I: Integer;
 begin
   Result := False;
@@ -680,6 +693,9 @@ begin
   Config.Outputs.PascalUnitDir := '';
   Config.Outputs.CSrcDir := '';
   Config.Outputs.AsUnit := False;
+  Config.Lint.PtrFromAddrStyle := 'both';
+  Config.Lint.PtrFromAddrSeverity := 'warning';
+  SetLength(Config.Lint.Overrides, 0);
   if not FileExists(ConfigFilePath) then
     Exit(False);
 
@@ -778,6 +794,34 @@ begin
           Config.Outputs.AsUnit := OutputsObj.Get('as_unit', False);
         end;
 
+        LintData := Obj.Find('lint');
+        if Assigned(LintData) and (LintData is TJSONObject) then
+        begin
+          LintObj := TJSONObject(LintData);
+          Config.Lint.PtrFromAddrStyle := LowerCase(Trim(LintObj.Get('ptr_from_addr_style', 'both')));
+          Config.Lint.PtrFromAddrSeverity := LowerCase(Trim(LintObj.Get('ptr_from_addr_severity', 'warning')));
+          OverridesData := LintObj.Find('overrides');
+          if Assigned(OverridesData) and (OverridesData is TJSONArray) then
+          begin
+            OverridesArr := TJSONArray(OverridesData);
+            SetLength(Config.Lint.Overrides, OverridesArr.Count);
+            for I := 0 to OverridesArr.Count - 1 do
+            begin
+              SetLength(Config.Lint.Overrides[I].Files, 0);
+              Config.Lint.Overrides[I].PtrFromAddrStyle := '';
+              Config.Lint.Overrides[I].PtrFromAddrSeverity := '';
+              ItemData := OverridesArr.Items[I];
+              if ItemData is TJSONObject then
+              begin
+                ItemObj := TJSONObject(ItemData);
+                ReadJsonStringArray(ItemObj, 'files', Config.Lint.Overrides[I].Files);
+                Config.Lint.Overrides[I].PtrFromAddrStyle := LowerCase(Trim(ItemObj.Get('ptr_from_addr_style', '')));
+                Config.Lint.Overrides[I].PtrFromAddrSeverity := LowerCase(Trim(ItemObj.Get('ptr_from_addr_severity', '')));
+              end;
+            end;
+          end;
+        end;
+
         TargetsData := Obj.Find('targets');
         if Assigned(TargetsData) and (TargetsData is TJSONArray) then
         begin
@@ -814,6 +858,9 @@ function LoadProjectConfig(out Config: TDelSafeProjectConfig): Boolean;
 var
   RootDir, ConfigFile: string;
 begin
+  Config.Lint.PtrFromAddrStyle := 'both';
+  Config.Lint.PtrFromAddrSeverity := 'warning';
+  SetLength(Config.Lint.Overrides, 0);
   if not FindProjectRoot(RootDir, ConfigFile) then
   begin
     SetLength(Config.Dependencies, 0);

@@ -555,6 +555,7 @@ type
     InlineMode: string;        // 'always', 'never', ''
     IsCold: Boolean;
     CfgCondition: string;
+    LintAllows: TStringList;
     ExternAbi: string;
     ExternLib: string;
     ExportAbi: string;
@@ -605,6 +606,7 @@ type
     PascalImports: TStringList;
     CImports: TStringList;
     LinkDirectives: TStringList;
+    LintAllows: TStringList;
     Constants: TASTNodeList;   // TASTConstDecl
     ModuleVars: TASTNodeList;  // Module/unit-level TASTVarDecl
     Types: TASTNodeList;       // TASTRecordDecl, TASTEnumDecl
@@ -1970,6 +1972,7 @@ begin
   InlineMode := '';
   IsCold := False;
   CfgCondition := '';
+  LintAllows := TStringList.Create;
   ExternAbi := 'c';
   ExportAbi := 'cdecl';
   ExternLib := '';
@@ -1984,6 +1987,7 @@ begin
   Ensures.Free;
   LocalVars.Free;
   Body.Free;
+  LintAllows.Free;
   inherited Destroy;
 end;
 
@@ -2135,6 +2139,7 @@ begin
   PascalImports := TStringList.Create;
   CImports := TStringList.Create;
   LinkDirectives := TStringList.Create;
+  LintAllows := TStringList.Create;
   Constants := TASTNodeList.Create;
   ModuleVars := TASTNodeList.Create;
   Types := TASTNodeList.Create;
@@ -2155,6 +2160,7 @@ begin
   PascalImports.Free;
   CImports.Free;
   LinkDirectives.Free;
+  LintAllows.Free;
   Constants.Free;
   ModuleVars.Free;
   Types.Free;

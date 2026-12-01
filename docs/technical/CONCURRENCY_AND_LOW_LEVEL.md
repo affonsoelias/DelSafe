@@ -32,7 +32,11 @@ An `async` routine compiles to a task-returning wrapper (`specialize TDelSafeTas
 
 - Activate via `--freestanding` on the CLI or `"profile": "freestanding"` in `delsafe.json` (override with `--hosted` / `--no-freestanding`). Conditional blocks can query `@cfg(freestanding)`, `@cfg(hosted)`, or `@cfg(profile = "freestanding")`.
 - **Pascal Emission (`--unit --freestanding`)**: Emits `{$mode fpc}{$modeswitch result}{$H-}{$asmmode intel}{$assertions off}{$implicitexceptions off}` with no `SysUtils`/`Math`, maps `export cdecl` to `cdecl; public name '...'`, maps `CStr` to `PChar`, and routes contracts (`require`/`ensure`) and `Assert` to `DelSafePanic(msg, file_name, line)`.
-- **Compile-Time Guard (`E0950`)**: Rejects managed `String`, dynamic `array of T`, `map`, `Box<T>`, `async`/`spawn`/`await`, `try`/`except`, capturing closures, `initialization`/`finalization`, and hosted stdlib/OS built-ins.
+- **C99 Emission (`--unit --freestanding`)**: Emits paired `<module>.h` + `<module>.c` files using only freestanding standard headers (`<stdint.h>`, `<stdbool.h>`, `<stddef.h>`), with zero `libc` dependencies and no synthetic `int main`. Private constants, types, variables, and helper prototypes are isolated with `static` (strict `(void)` parameterless prototypes), local `result` and fixed arrays use C99 `= {0}` zero-initialization without external `memset`, `export cdecl` emits ELF-safe `DELSAFE_EXPORT`, and contracts (`require`/`ensure`) / `Assert` lower to `DelSafePanic(msg, fileName, line)`. Recommended cross-ELF flags (Clang default or optional `x86_64-elf-gcc`):
+  ```bash
+  clang --target=x86_64-none-elf -std=c99 -ffreestanding -masm=intel -mcmodel=small -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -fno-stack-protector -fno-pic -fno-pie -O1 -c
+  ```
+- **Compile-Time Guards (`E0950` / `E0951`)**: `E0950` rejects managed `String`, dynamic `array of T`, `map`, `Box<T>`, `async`/`spawn`/`await`, `try`/`except`, capturing closures, `initialization`/`finalization`, module variable initializers, external dynamic libraries, and hosted stdlib/OS built-ins. `E0951` rejects unsupported instructions or wrong operand counts in C99 freestanding inline `asm` blocks.
 
 ---
 
@@ -48,7 +52,7 @@ The lexer captures raw assembly lines inside `asm ... end asm;` via `ScanAsmBloc
     mov eax, 42
   end;
   ```
-- **C99 Emitter (`uDelSafeEmitterC.pas`):**
+- **C99 Hosted Emitter (`uDelSafeEmitterC.pas`):**
   ```c
   __asm__ volatile (
       ".intel_syntax noprefix\n\t"
@@ -57,6 +61,8 @@ The lexer captures raw assembly lines inside `asm ... end asm;` via `ScanAsmBloc
       ".att_syntax prefix"
   );
   ```
+- **C99 Freestanding Emitter (`--freestanding`, compiled with `-masm=intel`):**
+  Translates a conservative safe allowlist of x86_64 system instructions (`mov`, `movzx`, `movsx`, `lea`, `in`, `out`, `cli`, `sti`, `hlt`, `nop`, `pause`, `wbinvd`, `mfence`/`lfence`/`sfence`, `cld`/`std`, `iretq`, `swapgs`, `lgdt`, `lidt`, `ltr`, `lldt`, `invlpg`, `sgdt`, `sidt`, `str`, `push`, `pop`, `add`, `sub`, `and`, `or`, `xor`, `shl`, `shr`, `sar`, `rol`, `ror`, `inc`, `dec`, `not`, `neg`, `cmp`, `test`, `xchg`). In-scope parameters, local variables, and `result` are automatically bound to GCC/Clang named operands (`%[var]` with `"r"`, `"=&r"`, or `"+r"`), DelSafe `$HEX` literals convert to `0xHEX`, and canonical 64-bit register, `"cc"`, and `"memory"` clobbers are inferred automatically. Any unmapped instruction (such as `cpuid`, `rdtsc`, or `mul`) raises **`E0951`**, directing the author to move complex assembly into an external `.s` file linked via `extern asm`.
 
 Guard architecture-specific instructions (e.g., `rdtsc`, x86 registers) with `@cfg(target_arch = "x86_64")` when targeting ARM64 or WebAssembly.
 

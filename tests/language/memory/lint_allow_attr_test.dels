@@ -1,0 +1,27 @@
+@allow(ptr-from-addr-style)
+module lint_allow_attr_test;
+
+@allow(ptr-from-addr-style, L007)
+function ReadPairSum(addr: USize) return UInt16 is
+var
+    p: ^UInt16;
+    q: ^UInt16;
+begin
+    unsafe
+        p := PtrFromAddr<UInt16>(addr);
+        q := addr as ^UInt16;
+        return p[0] + q[1];
+    end unsafe;
+end ReadPairSum;
+
+program Main;
+var
+    arr: array[2] of UInt16;
+    sumVal: UInt16;
+begin
+    arr[0] := 17;
+    arr[1] := 25;
+    sumVal := ReadPairSum(AddrOf(@arr[0]));
+    Assert(sumVal = 42, "lint_allow_attr_test failed");
+    PrintLn("lint_allow_attr_test: OK");
+end lint_allow_attr_test.

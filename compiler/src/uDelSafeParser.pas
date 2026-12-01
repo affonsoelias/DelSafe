@@ -14,6 +14,7 @@ uses
 type
   TParsedAttributes = record
     Derives: TStringList;
+    LintAllows: TStringList;
     CfgCondition: string;
     InlineMode: string;
     IsCold: Boolean;
@@ -467,6 +468,7 @@ end;
 procedure InitAttributes(out Attrs: TParsedAttributes);
 begin
   Attrs.Derives := TStringList.Create;
+  Attrs.LintAllows := TStringList.Create;
   Attrs.CfgCondition := '';
   Attrs.InlineMode := '';
   Attrs.IsCold := False;
@@ -479,6 +481,8 @@ procedure ClearAttributes(var Attrs: TParsedAttributes);
 begin
   if Assigned(Attrs.Derives) then
     Attrs.Derives.Clear;
+  if Assigned(Attrs.LintAllows) then
+    Attrs.LintAllows.Clear;
   Attrs.CfgCondition := '';
   Attrs.InlineMode := '';
   Attrs.IsCold := False;
@@ -494,12 +498,19 @@ begin
     Attrs.Derives.Free;
     Attrs.Derives := nil;
   end;
+  if Assigned(Attrs.LintAllows) then
+  begin
+    Attrs.LintAllows.Free;
+    Attrs.LintAllows := nil;
+  end;
 end;
 
 procedure CopyAttributes(const Src: TParsedAttributes; var Dst: TParsedAttributes);
 begin
   if Assigned(Src.Derives) and Assigned(Dst.Derives) then
     Dst.Derives.AddStrings(Src.Derives);
+  if Assigned(Src.LintAllows) and Assigned(Dst.LintAllows) then
+    Dst.LintAllows.AddStrings(Src.LintAllows);
   if Src.CfgCondition <> '' then
     Dst.CfgCondition := Src.CfgCondition;
   if Src.InlineMode <> '' then
@@ -599,6 +610,25 @@ begin
   else if SameText(AttrId, 'packed') then
   begin
     Attrs.IsPacked := True;
+  end
+  else if SameText(AttrId, 'allow') then
+  begin
+    Expect(tokLParen, 'Expected "(" after allow');
+    while (not Check(tokRParen)) and (not Check(tokEOF)) do
+    begin
+      InlineVal := '';
+      while (not Check(tokComma)) and (not Check(tokRParen)) and (not Check(tokEOF)) do
+      begin
+        InlineVal := InlineVal + FCurTok.Value;
+        Advance;
+      end;
+      InlineVal := LowerCase(Trim(InlineVal));
+      if (InlineVal <> '') and Assigned(Attrs.LintAllows) and (Attrs.LintAllows.IndexOf(InlineVal) < 0) then
+        Attrs.LintAllows.Add(InlineVal);
+      if not Match(tokComma) then
+        Break;
+    end;
+    Expect(tokRParen, 'Expected ")" to close allow');
   end
   else
   begin
@@ -1370,6 +1400,8 @@ begin
   Result.InlineMode := Attrs.InlineMode;
   Result.IsCold := Attrs.IsCold;
   Result.CfgCondition := Attrs.CfgCondition;
+  if Assigned(Attrs.LintAllows) then
+    Result.LintAllows.AddStrings(Attrs.LintAllows);
   Result.HasExplicitVis := FHasVis;
   Result.IsPublic := FIsPub;
   ParamNames := TStringList.Create;
@@ -2803,17 +2835,24 @@ var
   ImplFunc, StubFunc: TASTFunction;
   TraitNode: TASTTraitDecl;
 begin
-  MLine := FCurTok.Line;
-  MCol := FCurTok.Col;
-  ModDoc := FCurTok.DocComment;
-  Expect(tokModule, 'Every DelSafe file must start with "module <Name>;"');
-  ModName := Expect(tokIdentifier, 'Expected module name').Value;
-  Expect(tokSemicolon, 'Expected ";" after module name');
-
-  Result := TASTModule.Create(MLine, MCol, ModName);
-  Result.DocComment := ModDoc;
   InitAttributes(PendingAttrs);
+  Result := nil;
   try
+    while Check(tokLBracket) or Check(tokAt) do
+      ParseAttribute(PendingAttrs);
+
+    MLine := FCurTok.Line;
+    MCol := FCurTok.Col;
+    ModDoc := FCurTok.DocComment;
+    Expect(tokModule, 'Every DelSafe file must start with "module <Name>;"');
+    ModName := Expect(tokIdentifier, 'Expected module name').Value;
+    Expect(tokSemicolon, 'Expected ";" after module name');
+
+    Result := TASTModule.Create(MLine, MCol, ModName);
+    Result.DocComment := ModDoc;
+    if Assigned(PendingAttrs.LintAllows) then
+      Result.LintAllows.AddStrings(PendingAttrs.LintAllows);
+    ClearAttributes(PendingAttrs);
     // Initial imports
     while Check(tokImport) do
       ParseImport(Result);
@@ -2996,6 +3035,9 @@ begin
             if ImplFunc.InlineMode = '' then ImplFunc.InlineMode := StubFunc.InlineMode;
             if StubFunc.IsCold then ImplFunc.IsCold := True;
             if ImplFunc.CfgCondition = '' then ImplFunc.CfgCondition := StubFunc.CfgCondition;
+            for J := 0 to StubFunc.LintAllows.Count - 1 do
+              if ImplFunc.LintAllows.IndexOf(StubFunc.LintAllows[J]) < 0 then
+                ImplFunc.LintAllows.Add(StubFunc.LintAllows[J]);
 
             ImplFunc.HasExplicitVis := True;
             ImplFunc.IsPublic := True;

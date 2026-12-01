@@ -60,7 +60,7 @@ Begin
   WriteLn('  test [filter]     Run unit tests (--target=pascal|c|all, --both)');
   WriteLn('  bench [filter]    Run benchmark suite (--compare to compare backends)');
   WriteLn('  profile <file>    Run profiling and memory audit (--runs=N, --json)');
-  WriteLn('  lint [path]       Run static code quality analysis (--fix for auto-fix)');
+  WriteLn('  lint [path]       Run static code quality analysis (--fix, --json, --ptr-style=both|intrinsic|cast)');
   WriteLn('  fmt [path]        Format DelSafe code according to canonical rules (--check for CI/CD)');
   WriteLn('  doc [path]        Generate canonical project documentation (HTML, Markdown, and Doctests)');
   WriteLn('  emit-header <file> Generate ANSI C/C++-compatible C header (.h)');
@@ -1716,8 +1716,8 @@ Var
   TypeChecker: TDelSafeTypeChecker;
   BorrowChecker: TDelSafeBorrowChecker;
   ModuleNode: TASTModule;
-  BaseProjDir, Dummy, TargetDir, FinalTargetFile: string;
-  GeneratedCode: string;
+  BaseProjDir, Dummy, TargetDir, FinalTargetFile, FinalHeaderFile: string;
+  GeneratedCode, HeaderCode: string;
   EmitterPas: TDelSafeEmitterPascal;
   EmitterC: TDelSafeEmitterC;
   CodeFile: TStringList;
@@ -1773,6 +1773,7 @@ Begin
       TypeChecker.Free;
     End;
 
+    HeaderCode := '';
     If TargetPascal Then
     Begin
       EmitterPas := TDelSafeEmitterPascal.Create;
@@ -1786,7 +1787,9 @@ Begin
     Begin
       EmitterC := TDelSafeEmitterC.Create;
       Try
-        GeneratedCode := EmitterC.Generate(ModuleNode, Freestanding);
+        GeneratedCode := EmitterC.Generate(ModuleNode, Freestanding, AsUnit);
+        If AsUnit And Freestanding And (Not ToStdout) Then
+          HeaderCode := EmitterC.GenerateHeader(ModuleNode, Freestanding);
       Finally
         EmitterC.Free;
       End;
@@ -1808,7 +1811,10 @@ Begin
     End
     Else
     Begin
-      FinalBaseName := ExtractFileName(SourceFile);
+      If AsUnit Then
+        FinalBaseName := ModuleNode.Name
+      Else
+        FinalBaseName := ExtractFileName(SourceFile);
       TargetExt := '.c';
     End;
 
@@ -1840,6 +1846,12 @@ Begin
     Try
       CodeFile.Text := GeneratedCode;
       CodeFile.SaveToFile(FinalTargetFile);
+      If (Not TargetPascal) And AsUnit And Freestanding And (HeaderCode <> '') Then
+      Begin
+        FinalHeaderFile := ChangeFileExt(FinalTargetFile, '.h');
+        CodeFile.Text := HeaderCode;
+        CodeFile.SaveToFile(FinalHeaderFile);
+      End;
     Finally
       CodeFile.Free;
     End;
@@ -2319,16 +2331,19 @@ End;
 
 Procedure HandleLintCommand;
 Var
-  I, J: Integer;
-  Arg, TargetPath: string;
+  I, J, K: Integer;
+  Arg, TargetPath, CliPtrStyle: string;
   OptionFix, OptionJSON: Boolean;
   TotalFiles, CleanFiles, IssueFiles, TotalIssues, TotalFixed: Integer;
   SingleRes: TLintResult;
   ResArray: TLintArrayResult;
+  ProjConfig: TDelSafeProjectConfig;
+  LintOpts: TLintOptions;
 Begin
   TargetPath := '.';
   OptionFix := False;
   OptionJSON := False;
+  CliPtrStyle := '';
   I := 2;
   While I <= ParamCount Do
   Begin
@@ -2337,10 +2352,47 @@ Begin
       OptionFix := True
     Else If (Arg = '--json') Or (Arg = '--format=json') Then
       OptionJSON := True
+    Else If Pos('--ptr-style=', LowerCase(Arg)) = 1 Then
+    Begin
+      CliPtrStyle := LowerCase(Trim(Copy(Arg, 13, Length(Arg))));
+      If (CliPtrStyle <> 'both') And (CliPtrStyle <> 'intrinsic') And (CliPtrStyle <> 'cast') Then
+      Begin
+        WriteLn(ErrOutput, Format('Error: Invalid --ptr-style="%s". Expected "both", "intrinsic", or "cast".', [CliPtrStyle]));
+        Halt(1);
+      End;
+    End
+    Else If (Arg = '--ptr-style') And (I < ParamCount) Then
+    Begin
+      Inc(I);
+      CliPtrStyle := LowerCase(Trim(ParamStr(I)));
+      If (CliPtrStyle <> 'both') And (CliPtrStyle <> 'intrinsic') And (CliPtrStyle <> 'cast') Then
+      Begin
+        WriteLn(ErrOutput, Format('Error: Invalid --ptr-style="%s". Expected "both", "intrinsic", or "cast".', [CliPtrStyle]));
+        Halt(1);
+      End;
+    End
     Else If (Length(Arg) > 0) And (Arg[1] <> '-') Then
       TargetPath := Arg;
     Inc(I);
   End;
+
+  LintOpts := TDelSafeLinter.DefaultOptions;
+  If LoadProjectConfig(ProjConfig) Then
+  Begin
+    LintOpts.ProjectRoot := ProjConfig.RootDir;
+    LintOpts.PtrFromAddrStyle := ProjConfig.Lint.PtrFromAddrStyle;
+    LintOpts.PtrFromAddrSeverity := ProjConfig.Lint.PtrFromAddrSeverity;
+    SetLength(LintOpts.Overrides, Length(ProjConfig.Lint.Overrides));
+    For I := 0 To High(ProjConfig.Lint.Overrides) Do
+    Begin
+      SetLength(LintOpts.Overrides[I].Files, Length(ProjConfig.Lint.Overrides[I].Files));
+      For K := 0 To High(ProjConfig.Lint.Overrides[I].Files) Do
+        LintOpts.Overrides[I].Files[K] := ProjConfig.Lint.Overrides[I].Files[K];
+      LintOpts.Overrides[I].PtrFromAddrStyle := ProjConfig.Lint.Overrides[I].PtrFromAddrStyle;
+      LintOpts.Overrides[I].PtrFromAddrSeverity := ProjConfig.Lint.Overrides[I].PtrFromAddrSeverity;
+    End;
+  End;
+  LintOpts.CliPtrFromAddrStyle := CliPtrStyle;
 
   If Not OptionJSON Then
   Begin
@@ -2363,7 +2415,7 @@ Begin
   If FileExists(TargetPath) Then
   Begin
     TotalFiles := 1;
-    SingleRes := TDelSafeLinter.LintFile(TargetPath, OptionFix);
+    SingleRes := TDelSafeLinter.LintFile(TargetPath, OptionFix, LintOpts);
     SetLength(ResArray, 1);
     ResArray[0] := SingleRes;
     TotalIssues := SingleRes.IssueCount;
@@ -2372,7 +2424,7 @@ Begin
   End
   Else If DirectoryExists(TargetPath) Then
   Begin
-    TDelSafeLinter.LintDirectory(TargetPath, OptionFix, TotalFiles, CleanFiles, IssueFiles, TotalIssues, TotalFixed, ResArray);
+    TDelSafeLinter.LintDirectory(TargetPath, OptionFix, LintOpts, TotalFiles, CleanFiles, IssueFiles, TotalIssues, TotalFixed, ResArray);
   End
   Else
   Begin

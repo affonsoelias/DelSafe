@@ -127,7 +127,7 @@ end SumPoints;
 ## 4. Types, Literals & Collections
 
 - **Integers:** `Int8`, `Int16`, `Int32`, `Int64`, `UInt8` (`Byte`), `UInt16` (`Word`), `UInt32`, `UInt64`, `USize`, `ISize`
-- **Floats / Bool / Text:** `Float32`, `Float64`, `Bool`, `Char`, `String` (`s[i]` is 0-based `Char`), `CStr` (null-terminated C string / `PChar`)
+- **Floats / Bool / Text:** `Float32`, `Float64`, `Bool`, `Char` (`'\b'`, `'\n'`, `'\0'`, ...), `String` (`s[i]` is 0-based `Char`), `CStr` (null-terminated C string / `PChar`, 0-based indexing)
 - **Numeric Literals:** `42`, `100_000`, `$FF` / `0xFF`, `%1010` / `0b1010`, `3.14`
 - **Arrays & Slices:** `array[5] of Int32`, `array[3, 3] of Float64`, `array of T`, `[10, 20, 30]`
 - **Records & Layout:** `Name = record ... end record;`, `Name = packed record ... end record;` (or `@packed`)
@@ -135,7 +135,8 @@ end SumPoints;
 - **Sets & Subranges:** `set of Digit`, `1..31`, `[Read, Write]`, `x in mySet`
 - **Tuples & Destructuring:** `(Int32, String)`, `pair.0`, `let (id, name) := pair;`
 - **Monads & Error Propagation:** `Option<T>` (`Some(v)` / `None`), `Result<T, E>` (`Ok(v)` / `Err(e)`), `expr?`, `try expr`
-- **Heap, Pointers & Casts:** `Box<T>` (`Box(v)`), `^T`, `@var`, `nil`, `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `expr as Type` (pointer deref `ptr^`, `ptr[i]`, `PtrFromAddr`, and integer-to-pointer `as` require `unsafe ... end unsafe;`)
+- **Heap, Pointers & Casts:** `Box<T>` (`Box(v)`), `^T`, `@var`, `@func`, `nil`, `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `expr as Type`, `extern asm` (pointer deref `ptr^`, `ptr[i]`, `PtrFromAddr`, and integer-to-pointer `as` require `unsafe ... end unsafe;`)
+- **Conditional Attributes (`@cfg`):** `@cfg(freestanding)`, `@cfg(hosted)`, `@cfg(profile = "freestanding")`, `@cfg(target_os = "windows")`, `@cfg(target_arch = "x86_64")`
 - **Inline `if` Expression:** `let tag := if x > 0 then "pos" else "neg";`
 - **Operators:** `div`, `mod`, `shl`, `shr`, `and`, `or`, `xor`, `not`, `implies`, `in`, `+=`, `-=`, `*=`, `/=`, `mod=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `Inc(x)`, `Dec(x)`
 
@@ -160,11 +161,31 @@ end Work;
 // var t: Task<Int32> := spawn Work(6);
 // var res: Int32 := await t;
 
-// 3. Intel-Syntax Inline Assembly (identical on FPC & GCC/Clang)
-asm
-    nop
-    rdtsc
-    mov eax, 42
-    add eax, 8
-end asm;
+// 3. Intel-Syntax Inline Assembly (identical on FPC & Clang/GCC -masm=intel)
+procedure OutPortB(port: UInt16; val: UInt8) is
+begin
+    asm
+        mov dx, port
+        mov al, val
+        out dx, al
+    end asm;
+end OutPortB;
+
+// 4. Bare-Metal Systems & Kernel Primitives (--freestanding)
+type
+    IdtEntry = packed record
+        offsetLow: UInt16;
+        selector: UInt16;
+    end record;
+
+@cfg(freestanding)
+export cdecl procedure WriteVgaCell(cell: UInt16) is
+var
+    vgaPtr: ^UInt16;
+begin
+    unsafe
+        vgaPtr := PtrFromAddr<UInt16>($000B8000); // or ($000B8000 as ^UInt16)
+        vgaPtr[0] := cell;
+    end unsafe;
+end WriteVgaCell;
 ```
