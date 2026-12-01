@@ -400,3 +400,14 @@ This document tracks the official development status of the compiler toolchain a
   - Configurable via global `lint` + path-matched `lint.overrides` in `delsafe.json`, `@allow(ptr-from-addr-style)` / `@allow(L007)` attributes, and `--ptr-style=both|intrinsic|cast` on `delsafec lint`, with recursive directory linting and `--fix` auto-conversion.
 - [x] **61.4 Dedicated `tests/freestanding/` Unit Test Suite & Frontend Fixes**:
   - Integrated cross-platform in-memory `--unit --freestanding` verification for Pascal and C99 into `delsafec test` (`tests/freestanding/`, `tests/fixtures/freestanding_ports_helper.dels`; `FPC 35/35 | C99 36/36`), and resolved `extern asm` lexing (`uDelSafeLexer.pas`) plus trailing attribute forwarding after `const` sections (`uDelSafeParser.pas`).
+
+---
+
+### 🗺️ Phase 62: Advanced Bare-Metal & Systems Programming Extensions (Planned)
+
+- [ ] **62.1 Volatile MMIO Primitives**: `VolatileRead<T>` / `VolatileWrite<T>` (and/or `volatile ^T`) preserving memory-mapped I/O reads and writes under `-O2`/`-O3` optimization across Free Pascal and Clang/GCC.
+- [ ] **62.2 Explicit Alignment & Linker Sections**: `@align(N)` and `@section("...")` attributes for 4 KB page tables (`@align(4096)`), DMA buffers, TSS/GDT/IDT tables, and custom boot/kernel sections.
+- [ ] **62.3 Low-Level Routine Attributes & Typed C-ABI Function Pointers**: `@noreturn` (e.g., `DelSafePanic`, halt loops), `@naked`, and typed C-ABI function pointers inside `packed record` for driver, ISR, syscall, and VFS dispatch tables.
+- [ ] **62.4 Freestanding Atomics & Memory Fences**: Intrinsics (`AtomicLoad`, `AtomicStore`, `AtomicFetchAdd`, `AtomicCompareExchange`, and memory barriers) available under `--freestanding` without hosted OS threading headers for spinlocks, IRQ-safe queues, and SMP.
+- [ ] **62.5 Zero-Allocation Views & Layout Introspection**: Non-owning `Span<T>` / `Slice<T>` (pointer + length with bounds checks) and `comptime` `AlignOf(T)` / `OffsetOf(T, field)` for Multiboot, ACPI, and wire-format parsing without heap allocation.
+- [ ] **62.6 Unions & Hardware Descriptor Ergonomics**: `union` records and optional bitfield/bit-layout helpers for PTEs, GDT/IDT descriptors, and PCI/network headers.
