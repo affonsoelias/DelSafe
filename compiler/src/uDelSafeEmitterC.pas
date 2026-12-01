@@ -3236,6 +3236,10 @@ begin
       Exit('^' + Call.GenericArgs[0]);
     if SameText(Call.Callee, 'AddrOf') then
       Exit('USize');
+    if SameText(Call.Callee, 'VolatileRead') and (Call.GenericArgs.Count = 1) then
+      Exit(Call.GenericArgs[0]);
+    if SameText(Call.Callee, 'VolatileWrite') then
+      Exit('Void');
     if IsTypeIdentifier(Call.Callee) then Exit(Call.Callee);
     if Assigned(FModule) then
     begin
@@ -3281,6 +3285,29 @@ var
 begin
   T := ResolveAliasType(GetExprTypeName(Expr));
   Result := (Pos('Box<', T) > 0) or (Pos('Pointer', T) > 0) or (T = 'Box') or (Pos('^', T) = 1);
+end;
+
+function BuildCAttributes(IsPacked: Boolean; AlignBytes: Integer; const SectionName: string): string;
+var
+  Parts: string;
+  procedure AppendPart(const S: string);
+  begin
+    if Parts <> '' then
+      Parts := Parts + ', ';
+    Parts := Parts + S;
+  end;
+begin
+  Parts := '';
+  if IsPacked then
+    AppendPart('packed');
+  if AlignBytes > 0 then
+    AppendPart(Format('aligned(%d)', [AlignBytes]));
+  if SectionName <> '' then
+    AppendPart(Format('section("%s")', [SectionName]));
+  if Parts <> '' then
+    Result := '__attribute__((' + Parts + '))'
+  else
+    Result := '';
 end;
 
 function TDelSafeEmitterC.FormatCArrayVar(const AType, AName: string): string;
@@ -4106,6 +4133,18 @@ begin
     if SameText(Call.Callee, 'AddrOf') then
     begin
       Result := Format('((uintptr_t)(%s))', [EmitExpr(TASTCallArg(Call.Args[0]).Expr)]);
+      Exit;
+    end;
+
+    if SameText(Call.Callee, 'VolatileRead') and (Call.GenericArgs.Count = 1) then
+    begin
+      Result := Format('(*(volatile %s*)(%s))', [EmitTypeRef(Call.GenericArgs[0]), EmitExpr(TASTCallArg(Call.Args[0]).Expr)]);
+      Exit;
+    end;
+
+    if SameText(Call.Callee, 'VolatileWrite') and (Call.GenericArgs.Count = 1) then
+    begin
+      Result := Format('((*(volatile %s*)(%s)) = (%s))', [EmitTypeRef(Call.GenericArgs[0]), EmitExpr(TASTCallArg(Call.Args[0]).Expr), EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
       Exit;
     end;
 
@@ -6080,11 +6119,12 @@ procedure TDelSafeEmitterC.EmitRecordDecl(Rec: TASTRecordDecl);
 var
   I: Integer;
   Field: TASTRecordField;
-  CtorParams, CtorInit: string;
+  CtorParams, CtorInit, RecAttr: string;
   HasFixedArr: Boolean;
 begin
-  if Rec.IsPacked then
-    Emit(Format('struct __attribute__((packed)) T%s {', [Rec.Name]))
+  RecAttr := BuildCAttributes(Rec.IsPacked, Rec.AlignBytes, '');
+  if RecAttr <> '' then
+    Emit(Format('struct %s T%s {', [RecAttr, Rec.Name]))
   else
     Emit(Format('struct T%s {', [Rec.Name]));
   IncIndent;
@@ -6798,6 +6838,10 @@ begin
   if Func.IsCold then
     ExportPrefix := ExportPrefix + '__attribute__((cold)) ';
 
+  ModStr := BuildCAttributes(False, Func.AlignBytes, Func.SectionName);
+  if ModStr <> '' then
+    ExportPrefix := ExportPrefix + ModStr + ' ';
+
   if Func.IsExport then
     ExportPrefix := ExportPrefix + 'DELSAFE_EXPORT ';
 
@@ -7358,6 +7402,8 @@ begin
       if Func.InlineMode = 'always' then ExportPrefix := ExportPrefix + 'static inline __attribute__((always_inline)) '
       else if Func.InlineMode = 'never' then ExportPrefix := ExportPrefix + '__attribute__((noinline)) ';
       if Func.IsCold then ExportPrefix := ExportPrefix + '__attribute__((cold)) ';
+      ModStr := BuildCAttributes(False, Func.AlignBytes, Func.SectionName);
+      if ModStr <> '' then ExportPrefix := ExportPrefix + ModStr + ' ';
       if Func.IsExport then ExportPrefix := ExportPrefix + 'DELSAFE_EXPORT ';
       if Func.IsAsync then
         FuncProtos[I] := Format('%s%s %s(%s);', [ExportPrefix, EmitTypeRef('Task<' + Func.ReturnType + '>'), Func.Name, ParamListStr])
@@ -9097,17 +9143,33 @@ begin
       VarDeclStr := '';
       if not VarDecl.IsPublic then VarDeclStr := 'static ';
       if Pos('array[', VarDecl.TypeName) = 1 then
-        Emit(VarDeclStr + FormatCArrayVar(VarDecl.TypeName, VarDecl.Name))
+        VarDeclStr := VarDeclStr + Trim(FormatCArrayVar(VarDecl.TypeName, VarDecl.Name))
       else
-        Emit(Format('%s%s %s;', [VarDeclStr, EmitTypeRef(VarDecl.TypeName), VarDecl.Name]));
+        VarDeclStr := Format('%s%s %s;', [VarDeclStr, EmitTypeRef(VarDecl.TypeName), VarDecl.Name]);
+      ModStr := BuildCAttributes(False, VarDecl.AlignBytes, VarDecl.SectionName);
+      if ModStr <> '' then
+      begin
+        if (VarDeclStr <> '') and (VarDeclStr[Length(VarDeclStr)] = ';') then
+          Delete(VarDeclStr, Length(VarDeclStr), 1);
+        VarDeclStr := VarDeclStr + ' ' + ModStr + ';';
+      end;
+      Emit(VarDeclStr);
       HasLocalPanic := True;
     end
     else if KeepAll or (VarDecl.SourceModule = '') or (Pos(VarDecl.Name, ReachText) > 0) then
     begin
       if Pos('array[', VarDecl.TypeName) = 1 then
-        Emit(FormatCArrayVar(VarDecl.TypeName, VarDecl.Name))
+        VarDeclStr := Trim(FormatCArrayVar(VarDecl.TypeName, VarDecl.Name))
       else
-        Emit(Format('%s %s;', [EmitTypeRef(VarDecl.TypeName), VarDecl.Name]));
+        VarDeclStr := Format('%s %s;', [EmitTypeRef(VarDecl.TypeName), VarDecl.Name]);
+      ModStr := BuildCAttributes(False, VarDecl.AlignBytes, VarDecl.SectionName);
+      if ModStr <> '' then
+      begin
+        if (VarDeclStr <> '') and (VarDeclStr[Length(VarDeclStr)] = ';') then
+          Delete(VarDeclStr, Length(VarDeclStr), 1);
+        VarDeclStr := VarDeclStr + ' ' + ModStr + ';';
+      end;
+      Emit(VarDeclStr);
       HasLocalPanic := True;
     end;
   end;

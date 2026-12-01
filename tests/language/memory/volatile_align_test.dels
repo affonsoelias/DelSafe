@@ -1,0 +1,71 @@
+module volatile_align_test;
+
+@align(16)
+type
+    AlignedPair = record
+        lo: UInt64;
+        hi: UInt64;
+    end record;
+
+var
+    @align(16)
+    AlignedSlot32: UInt32;
+    @align(16)
+    AlignedSlot16: UInt16;
+    @align(16)
+    PairSlot: AlignedPair;
+
+@align(16)
+procedure WriteMmio32(p: ^UInt32; val: UInt32) is
+begin
+    unsafe
+        VolatileWrite<UInt32>(p, val);
+    end unsafe;
+end WriteMmio32;
+
+@align(16)
+function ReadMmio32(p: ^UInt32) return UInt32 is
+var
+    res: UInt32;
+begin
+    unsafe
+        res := VolatileRead<UInt32>(p);
+    end unsafe;
+    return res;
+end ReadMmio32;
+
+procedure RunVolatileAlignSuite is
+var
+    p32: ^UInt32;
+    p16: ^UInt16;
+    v32: UInt32;
+    v16: UInt16;
+begin
+    AlignedSlot32 := 0;
+    AlignedSlot16 := 0;
+    PairSlot := AlignedPair(11, 22);
+    Assert(PairSlot.lo + PairSlot.hi = 33);
+    Assert((AddrOf(@AlignedSlot32) mod 16) = 0);
+    Assert((AddrOf(@PairSlot) mod 16) = 0);
+
+    unsafe
+        p32 := PtrFromAddr<UInt32>(AddrOf(@AlignedSlot32));
+        p16 := PtrFromAddr<UInt16>(AddrOf(@AlignedSlot16));
+    end unsafe;
+
+    WriteMmio32(p32, $1234ABCD);
+    v32 := ReadMmio32(p32);
+    Assert(v32 = $1234ABCD);
+
+    unsafe
+        VolatileWrite<UInt16>(p16, $4A5C);
+        v16 := VolatileRead<UInt16>(p16);
+    end unsafe;
+    Assert(v16 = $4A5C);
+end RunVolatileAlignSuite;
+
+program Main;
+begin
+    RunVolatileAlignSuite();
+    PrintLn("volatile_align_test: OK");
+end volatile_align_test.

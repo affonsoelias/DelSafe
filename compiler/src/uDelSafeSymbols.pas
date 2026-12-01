@@ -241,6 +241,8 @@ begin
   FGlobalScope.Define(TSymbol.Create('SizeOf', skFunction, 'Int32', 0, 0));
   FGlobalScope.Define(TSymbol.Create('PtrFromAddr', skFunction, 'Pointer', 0, 0));
   FGlobalScope.Define(TSymbol.Create('AddrOf', skFunction, 'USize', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('VolatileRead', skFunction, 'Any', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('VolatileWrite', skFunction, 'Void', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Inc', skFunction, 'Void', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Dec', skFunction, 'Void', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Trim', skFunction, 'String', 0, 0));

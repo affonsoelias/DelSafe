@@ -192,6 +192,7 @@ begin
             SameText(AName, 'Inc') or SameText(AName, 'Dec') or SameText(AName, 'Abs') or
             SameText(AName, 'Min') or SameText(AName, 'Max') or SameText(AName, 'Clamp') or
             SameText(AName, 'Assert') or SameText(AName, 'PtrFromAddr') or SameText(AName, 'AddrOf') or
+            SameText(AName, 'VolatileRead') or SameText(AName, 'VolatileWrite') or
             SameText(AName, 'Length') or SameText(AName, 'Count') or SameText(AName, 'Default');
 end;
 
@@ -3228,6 +3229,45 @@ begin
       if (Pos('^', ArgType) <> 1) and (ArgType <> 'Pointer') and (ArgType <> 'CStr') and (ArgType <> 'NilLiteral') then
         Error('E0308', Format('Argument to "AddrOf" must be a pointer or CStr, got: "%s"', [ArgType]), Call.Line, Call.Col);
       Exit('USize');
+    end;
+
+    if SameText(Call.Callee, 'VolatileRead') then
+    begin
+      if FUnsafeDepth <= 0 then
+        Error('E0312', 'VolatileRead<T>(ptr) requires an "unsafe ... end unsafe;" block', Call.Line, Call.Col);
+      if Call.GenericArgs.Count <> 1 then
+        Error('E0061', 'VolatileRead requires 1 generic type argument, e.g. VolatileRead<UInt16>(ptr)', Call.Line, Call.Col);
+      if Call.Args.Count <> 1 then
+        Error('E0061', 'VolatileRead expects 1 pointer argument', Call.Line, Call.Col);
+      ExpectedType := NormalizeTypeName(Call.GenericArgs[0]);
+      if not FSymbols.ResolveType(ExpectedType) then
+        Error('E0412', Format('Unknown target type "%s" in VolatileRead', [ExpectedType]), Call.Line, Call.Col);
+      CheckFreestandingType(ExpectedType, Call.Line, Call.Col);
+      ArgType := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
+      if (ArgType <> '^' + ExpectedType) and (ArgType <> '^' + NormalizeTypeName(ResolveAliasType(ExpectedType))) then
+        Error('E0308', Format('Pointer argument to "VolatileRead<%s>" must have type "^%s", got: "%s"', [ExpectedType, ExpectedType, ArgType]), Call.Line, Call.Col);
+      Exit(ExpectedType);
+    end;
+
+    if SameText(Call.Callee, 'VolatileWrite') then
+    begin
+      if FUnsafeDepth <= 0 then
+        Error('E0312', 'VolatileWrite<T>(ptr, val) requires an "unsafe ... end unsafe;" block', Call.Line, Call.Col);
+      if Call.GenericArgs.Count <> 1 then
+        Error('E0061', 'VolatileWrite requires 1 generic type argument, e.g. VolatileWrite<UInt16>(ptr, val)', Call.Line, Call.Col);
+      if Call.Args.Count <> 2 then
+        Error('E0061', 'VolatileWrite expects 2 arguments (ptr, value)', Call.Line, Call.Col);
+      ExpectedType := NormalizeTypeName(Call.GenericArgs[0]);
+      if not FSymbols.ResolveType(ExpectedType) then
+        Error('E0412', Format('Unknown target type "%s" in VolatileWrite', [ExpectedType]), Call.Line, Call.Col);
+      CheckFreestandingType(ExpectedType, Call.Line, Call.Col);
+      ArgType := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
+      if (ArgType <> '^' + ExpectedType) and (ArgType <> '^' + NormalizeTypeName(ResolveAliasType(ExpectedType))) then
+        Error('E0308', Format('Pointer argument to "VolatileWrite<%s>" must have type "^%s", got: "%s"', [ExpectedType, ExpectedType, ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
+      if not TypesAreCompatible(ExpectedType, ArgType) then
+        Error('E0308', Format('Value argument to "VolatileWrite<%s>" must be compatible with "%s", got: "%s"', [ExpectedType, ExpectedType, ArgType]), Call.Line, Call.Col);
+      Exit('Void');
     end;
 
     if Call.Callee = 'CharAt' then

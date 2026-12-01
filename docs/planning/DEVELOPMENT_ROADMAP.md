@@ -403,10 +403,10 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 🗺️ Phase 62: Advanced Bare-Metal & Systems Programming Extensions (Planned)
+### 🚧 Phase 62: Advanced Bare-Metal & Systems Programming Extensions (In Progress)
 
-- [ ] **62.1 Volatile MMIO Primitives**: `VolatileRead<T>` / `VolatileWrite<T>` (and/or `volatile ^T`) preserving memory-mapped I/O reads and writes under `-O2`/`-O3` optimization across Free Pascal and Clang/GCC.
-- [ ] **62.2 Explicit Alignment & Linker Sections**: `@align(N)` and `@section("...")` attributes for 4 KB page tables (`@align(4096)`), DMA buffers, TSS/GDT/IDT tables, and custom boot/kernel sections.
+- [x] **62.1 Volatile MMIO Primitives**: `VolatileRead<T>(ptr)` / `VolatileWrite<T>(ptr, val)` (`E0312` outside `unsafe`, `*(volatile T*)` in C99 and `{$PUSH}{$OPTIMIZATION OFF}` typed helpers in Free Pascal) preserving memory-mapped I/O reads and writes across optimization levels (`tests/language/memory/volatile_align_test.dels`, `tests/compile_fail/unsafe_volatile_*_fail.dels`, `tests/freestanding/baremetal_unit_test.dels`).
+- [x] **62.2 Explicit Alignment & Linker Sections**: Power-of-two `@align(N)` and `@section("...")` attributes on records, module variables, and routines (`__attribute__((aligned(N), section("...")))` in C99, `{$CODEALIGN ...}` in Free Pascal) for 4 KB page tables, GDT/IDT tables, DMA buffers, and custom boot/kernel sections.
 - [ ] **62.3 Low-Level Routine Attributes & Typed C-ABI Function Pointers**: `@noreturn` (e.g., `DelSafePanic`, halt loops), `@naked`, and typed C-ABI function pointers inside `packed record` for driver, ISR, syscall, and VFS dispatch tables.
 - [ ] **62.4 Freestanding Atomics & Memory Fences**: Intrinsics (`AtomicLoad`, `AtomicStore`, `AtomicFetchAdd`, `AtomicCompareExchange`, and memory barriers) available under `--freestanding` without hosted OS threading headers for spinlocks, IRQ-safe queues, and SMP.
 - [ ] **62.5 Zero-Allocation Views & Layout Introspection**: Non-owning `Span<T>` / `Slice<T>` (pointer + length with bounds checks) and `comptime` `AlignOf(T)` / `OffsetOf(T, field)` for Multiboot, ACPI, and wire-format parsing without heap allocation.

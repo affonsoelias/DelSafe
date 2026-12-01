@@ -19,6 +19,8 @@ type
     InlineMode: string;
     IsCold: Boolean;
     IsPacked: Boolean;
+    AlignBytes: Integer;
+    SectionName: string;
     HasVis: Boolean;
     IsPublic: Boolean;
   end;
@@ -73,7 +75,8 @@ type
     function ParseFunction(IsSignatureOnly: Boolean; const Attrs: TParsedAttributes; AllowInterfaceContracts: Boolean = False): TASTFunction; overload;
     function ParseFunction(IsSignatureOnly: Boolean = False; AllowInterfaceContracts: Boolean = False): TASTFunction; overload;
     function ParseProgramBlock(const AModuleName: string): TASTProgramBlock;
-    procedure ParseVarSection(ALocalVars: TASTNodeList; ForcePublic: Boolean = True; HasExplicitVis: Boolean = False);
+    procedure ParseVarSection(ALocalVars: TASTNodeList; var SectionAttrs: TParsedAttributes; ForcePublic: Boolean = True; HasExplicitVis: Boolean = False); overload;
+    procedure ParseVarSection(ALocalVars: TASTNodeList; ForcePublic: Boolean = True; HasExplicitVis: Boolean = False); overload;
 
     function IsShorthandMatchCaseStart(AllowBareLet: Boolean = False): Boolean;
     function ParseSingleMatchPatternItem: string;
@@ -473,6 +476,8 @@ begin
   Attrs.InlineMode := '';
   Attrs.IsCold := False;
   Attrs.IsPacked := False;
+  Attrs.AlignBytes := 0;
+  Attrs.SectionName := '';
   Attrs.HasVis := False;
   Attrs.IsPublic := True;
 end;
@@ -487,6 +492,8 @@ begin
   Attrs.InlineMode := '';
   Attrs.IsCold := False;
   Attrs.IsPacked := False;
+  Attrs.AlignBytes := 0;
+  Attrs.SectionName := '';
   Attrs.HasVis := False;
   Attrs.IsPublic := True;
 end;
@@ -519,6 +526,10 @@ begin
     Dst.IsCold := True;
   if Src.IsPacked then
     Dst.IsPacked := True;
+  if Src.AlignBytes > 0 then
+    Dst.AlignBytes := Src.AlignBytes;
+  if Src.SectionName <> '' then
+    Dst.SectionName := Src.SectionName;
   if Src.HasVis then
   begin
     Dst.HasVis := True;
@@ -610,6 +621,28 @@ begin
   else if SameText(AttrId, 'packed') then
   begin
     Attrs.IsPacked := True;
+  end
+  else if SameText(AttrId, 'align') then
+  begin
+    Expect(tokLParen, 'Expected "(" after align');
+    CondStr := Trim(Expect(tokIntLiteral, 'Expected positive power-of-two alignment in @align(...)').Value);
+    CondStr := StringReplace(CondStr, '_', '', [rfReplaceAll]);
+    if (Copy(LowerCase(CondStr), 1, 2) = '0x') then
+      CondStr := '$' + Copy(CondStr, 3, Length(CondStr));
+    ParenDepth := StrToIntDef(CondStr, 0);
+    if (ParenDepth <= 0) or ((ParenDepth and (ParenDepth - 1)) <> 0) then
+      raise EDelSafeParserError.Create(Format('Alignment in @align(%s) must be a positive power of two (e.g. 4, 16, 4096)', [CondStr]), FCurTok.Line, FCurTok.Col);
+    Expect(tokRParen, 'Expected ")" to close align');
+    Attrs.AlignBytes := ParenDepth;
+  end
+  else if SameText(AttrId, 'section') then
+  begin
+    Expect(tokLParen, 'Expected "(" after section');
+    CondStr := Trim(Expect(tokStringLiteral, 'Expected section name string in @section("...")').Value);
+    if CondStr = '' then
+      raise EDelSafeParserError.Create('Section name in @section("...") cannot be empty', FCurTok.Line, FCurTok.Col);
+    Expect(tokRParen, 'Expected ")" to close section');
+    Attrs.SectionName := CondStr;
   end
   else if SameText(AttrId, 'allow') then
   begin
@@ -887,6 +920,10 @@ begin
           end;
           RecDecl := ParseRecordDecl(TypeName, TLine, TCol);
           RecDecl.IsPacked := RecIsPacked;
+          if CurrentAttrs.AlignBytes > 0 then
+            RecDecl.AlignBytes := CurrentAttrs.AlignBytes
+          else
+            RecDecl.AlignBytes := SectionAttrs.AlignBytes;
           RecDecl.DocComment := TypeDoc;
           RecDecl.Derives.AddStrings(CurrentAttrs.Derives);
           RecDecl.Derives.AddStrings(SectionAttrs.Derives);
@@ -1217,26 +1254,72 @@ begin
   end;
 end;
 
-procedure TDelSafeParser.ParseVarSection(ALocalVars: TASTNodeList; ForcePublic: Boolean; HasExplicitVis: Boolean);
+procedure TDelSafeParser.ParseVarSection(ALocalVars: TASTNodeList; var SectionAttrs: TParsedAttributes; ForcePublic: Boolean; HasExplicitVis: Boolean);
 var
   VarNames: TStringList;
   VarType: string;
   InitExpr, ClonedInit: TASTExpr;
-  VLine, VCol, I: Integer;
-  IsMut: Boolean;
+  VLine, VCol, I, EffAlign: Integer;
+  IsMut, SecHasVis, SecIsPub, ItemHasVis, ItemIsPub, MatchedItemVis: Boolean;
+  EffSection: string;
   VD: TASTVarDecl;
+  CurrentAttrs: TParsedAttributes;
 begin
   IsMut := Check(tokVar);
   Advance; // consume 'var' or 'let'
 
+  SecHasVis := HasExplicitVis or SectionAttrs.HasVis;
+  if HasExplicitVis then
+    SecIsPub := ForcePublic
+  else if SectionAttrs.HasVis then
+    SecIsPub := SectionAttrs.IsPublic
+  else
+    SecIsPub := ForcePublic;
+
   VarNames := TStringList.Create;
+  InitAttributes(CurrentAttrs);
   try
-    while Check(tokIdentifier) or Check(tokLParen) do
+    while not Check(tokEOF) do
     begin
+      ClearAttributes(CurrentAttrs);
+      while Check(tokLBracket) or Check(tokAt) do
+        ParseAttribute(CurrentAttrs);
+
+      ItemHasVis := SecHasVis;
+      ItemIsPub := SecIsPub;
+      MatchedItemVis := False;
+      if (Check(tokPub) or Check(tokPriv)) and (FPeekTok.Kind in [tokIdentifier, tokLParen, tokLBracket, tokAt]) then
+      begin
+        if Match(tokPub) then
+        begin
+          ItemHasVis := True;
+          ItemIsPub := True;
+          MatchedItemVis := True;
+        end
+        else if Match(tokPriv) then
+        begin
+          ItemHasVis := True;
+          ItemIsPub := False;
+          MatchedItemVis := True;
+        end;
+      end;
+
+      if not (Check(tokIdentifier) or Check(tokLParen)) then
+      begin
+        if MatchedItemVis then
+        begin
+          SectionAttrs.HasVis := ItemHasVis;
+          SectionAttrs.IsPublic := ItemIsPub;
+        end;
+        CopyAttributes(CurrentAttrs, SectionAttrs);
+        Break;
+      end;
+
       if Check(tokLParen) then
       begin
-        ParseTupleDestruct(IsMut, ALocalVars, ForcePublic, HasExplicitVis);
+        ParseTupleDestruct(IsMut, ALocalVars, ItemIsPub, ItemHasVis);
         Expect(tokSemicolon, 'Expected ";" after tuple destructuring');
+        ClearAttributes(SectionAttrs);
         Continue;
       end;
 
@@ -1259,6 +1342,12 @@ begin
         raise EDelSafeParserError.Create('Expected ": <Type>" or ":= <Value>" in variable declaration', FCurTok.Line, FCurTok.Col);
 
       Expect(tokSemicolon, 'Expected ";" after variable declaration');
+
+      EffAlign := CurrentAttrs.AlignBytes;
+      if EffAlign = 0 then EffAlign := SectionAttrs.AlignBytes;
+      EffSection := CurrentAttrs.SectionName;
+      if EffSection = '' then EffSection := SectionAttrs.SectionName;
+
       for I := 0 to VarNames.Count - 1 do
       begin
         if I = 0 then
@@ -1268,13 +1357,29 @@ begin
         else
           ClonedInit := nil;
         VD := TASTVarDecl.Create(VLine, VCol, VarNames[I], VarType, ClonedInit, IsMut);
-        VD.HasExplicitVis := HasExplicitVis;
-        VD.IsPublic := ForcePublic;
+        VD.HasExplicitVis := ItemHasVis;
+        VD.IsPublic := ItemIsPub;
+        VD.AlignBytes := EffAlign;
+        VD.SectionName := EffSection;
         ALocalVars.Add(VD);
       end;
+      ClearAttributes(SectionAttrs);
     end;
   finally
+    FreeAttributes(CurrentAttrs);
     VarNames.Free;
+  end;
+end;
+
+procedure TDelSafeParser.ParseVarSection(ALocalVars: TASTNodeList; ForcePublic: Boolean; HasExplicitVis: Boolean);
+var
+  EmptyAttrs: TParsedAttributes;
+begin
+  InitAttributes(EmptyAttrs);
+  try
+    ParseVarSection(ALocalVars, EmptyAttrs, ForcePublic, HasExplicitVis);
+  finally
+    FreeAttributes(EmptyAttrs);
   end;
 end;
 
@@ -1410,6 +1515,8 @@ begin
   Result.ExportAbi := ExportAbi;
   Result.InlineMode := Attrs.InlineMode;
   Result.IsCold := Attrs.IsCold;
+  Result.AlignBytes := Attrs.AlignBytes;
+  Result.SectionName := Attrs.SectionName;
   Result.CfgCondition := Attrs.CfgCondition;
   if Assigned(Attrs.LintAllows) then
     Result.LintAllows.AddStrings(Attrs.LintAllows);
@@ -2907,8 +3014,7 @@ begin
         end
         else if Check(tokVar) or Check(tokLet) then
         begin
-          ParseVarSection(Result.ModuleVars, True, True);
-          ClearAttributes(PendingAttrs);
+          ParseVarSection(Result.ModuleVars, PendingAttrs, True, True);
         end
         else if Check(tokTrait) then
         begin
@@ -2975,8 +3081,7 @@ begin
         end
         else if Check(tokVar) or Check(tokLet) then
         begin
-          ParseVarSection(Result.ModuleVars, PendingAttrs.HasVis and PendingAttrs.IsPublic, True);
-          ClearAttributes(PendingAttrs);
+          ParseVarSection(Result.ModuleVars, PendingAttrs, PendingAttrs.HasVis and PendingAttrs.IsPublic, True);
         end
         else if Check(tokTrait) then
         begin
@@ -3045,6 +3150,8 @@ begin
             if StubFunc.IsExport then ImplFunc.IsExport := True;
             if ImplFunc.InlineMode = '' then ImplFunc.InlineMode := StubFunc.InlineMode;
             if StubFunc.IsCold then ImplFunc.IsCold := True;
+            if ImplFunc.AlignBytes = 0 then ImplFunc.AlignBytes := StubFunc.AlignBytes;
+            if ImplFunc.SectionName = '' then ImplFunc.SectionName := StubFunc.SectionName;
             if ImplFunc.CfgCondition = '' then ImplFunc.CfgCondition := StubFunc.CfgCondition;
             for J := 0 to StubFunc.LintAllows.Count - 1 do
               if ImplFunc.LintAllows.IndexOf(StubFunc.LintAllows[J]) < 0 then
@@ -3135,8 +3242,7 @@ begin
         end
         else if Check(tokVar) or Check(tokLet) then
         begin
-          ParseVarSection(Result.ModuleVars, not (PendingAttrs.HasVis and (not PendingAttrs.IsPublic)), PendingAttrs.HasVis);
-          ClearAttributes(PendingAttrs);
+          ParseVarSection(Result.ModuleVars, PendingAttrs, not (PendingAttrs.HasVis and (not PendingAttrs.IsPublic)), PendingAttrs.HasVis);
         end
         else if Check(tokTrait) then
         begin

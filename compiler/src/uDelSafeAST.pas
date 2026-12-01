@@ -412,6 +412,8 @@ type
     InitialExpr: TASTExpr;
     IsMutable: Boolean;
     ExpectedTupleArity: Integer;
+    AlignBytes: Integer;
+    SectionName: string;
     constructor Create(ALine, ACol: Integer; const AName, ATypeName: string; AInit: TASTExpr = nil; AMut: Boolean = True);
     destructor Destroy; override;
     function Dump(Indent: Integer = 0): string; override;
@@ -437,6 +439,7 @@ type
     ConcreteGenericArgs: TStringList;
     CfgCondition: string;
     IsPacked: Boolean;
+    AlignBytes: Integer;
     constructor Create(ALine, ACol: Integer; const AName: string);
     destructor Destroy; override;
     function HasDerive(const ADerive: string): Boolean;
@@ -554,6 +557,8 @@ type
     IsExport: Boolean;
     InlineMode: string;        // 'always', 'never', ''
     IsCold: Boolean;
+    AlignBytes: Integer;
+    SectionName: string;
     CfgCondition: string;
     LintAllows: TStringList;
     ExternAbi: string;
@@ -1678,6 +1683,8 @@ begin
   InitialExpr := AInit;
   IsMutable := AMut;
   ExpectedTupleArity := 0;
+  AlignBytes := 0;
+  SectionName := '';
 end;
 
 destructor TASTVarDecl.Destroy;
@@ -1723,6 +1730,7 @@ begin
   ConcreteGenericArgs := TStringList.Create;
   CfgCondition := '';
   IsPacked := False;
+  AlignBytes := 0;
 end;
 
 destructor TASTRecordDecl.Destroy;
@@ -1971,6 +1979,8 @@ begin
   IsExport := False;
   InlineMode := '';
   IsCold := False;
+  AlignBytes := 0;
+  SectionName := '';
   CfgCondition := '';
   LintAllows := TStringList.Create;
   ExternAbi := 'c';

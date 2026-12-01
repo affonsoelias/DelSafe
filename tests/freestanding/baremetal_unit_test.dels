@@ -3,6 +3,11 @@
 // expect-emit-pascal:   freestanding_ports_helper;
 // expect-emit-pascal: array[0..1] of TIdtGate
 // expect-emit-pascal: external name 'priv_nop';
+// expect-emit-pascal: {$OPTIMIZATION OFF}
+// expect-emit-pascal: DelSafeVolatileRead_
+// expect-emit-pascal: DelSafeVolatileWrite_
+// expect-emit-pascal: {$CODEALIGN VARMIN=4096}
+// expect-emit-pascal: {$CODEALIGN PROC=16}
 // expect-emit-pascal: HEX_CHARS: PChar = '0123456789ABCDEF';
 // expect-emit-pascal: Exit(PChar('freestanding'#0));
 // expect-emit-pascal: cdecl; external name 'boot_halt';
@@ -13,6 +18,11 @@
 // forbid-emit-pascal: 'hosted'
 // expect-emit-c: #include "baremetal_unit_test.h"
 // expect-emit-c: static TIdtGate Gates[2];
+// expect-emit-c: aligned(4096)
+// expect-emit-c: section(".bss.pages")
+// expect-emit-c: aligned(16)
+// expect-emit-c: section(".text.boot")
+// expect-emit-c: *(volatile uint16_t*)
 // expect-emit-c: extern void PrivNop(void) __asm__("priv_nop");
 // expect-emit-c: __asm__ volatile (
 // expect-emit-c: static const char* const HEX_CHARS = "0123456789ABCDEF";
@@ -59,6 +69,9 @@ extern asm "priv_nop" procedure PrivNop;
 
 var
     Gates: array[2] of IdtGate;
+    @align(4096)
+    @section(".bss.pages")
+    PageBuf: array[4] of UInt64;
 
 @cfg(freestanding)
 function ProfileTag return CStr is
@@ -103,6 +116,8 @@ begin
     BootHalt();
 end DelSafePanic;
 
+@align(16)
+@section(".text.boot")
 export cdecl procedure KernelEntry(port: UInt16; magic: UInt32) is
 var
     vgaPtr: ^UInt16;
@@ -111,6 +126,7 @@ var
     addr: USize;
     tag: CStr;
     status: UInt8;
+    cell: UInt16;
     ch: Char;
 begin
     gate.offsetLow := $1234;
@@ -123,12 +139,14 @@ begin
     unsafe
         vgaPtr := PtrFromAddr<UInt16>(addr);
         altPtr := (addr + 2) as ^UInt16;
-        vgaPtr^ := $0F41;
+        VolatileWrite<UInt16>(vgaPtr, $0F41);
+        cell := VolatileRead<UInt16>(vgaPtr);
         altPtr^ := gate.offsetLow;
     end unsafe;
 
     CheckedStage(magic as Int32);
     Gates[0].selector := $0008;
+    PageBuf[0] := (cell as UInt64);
     PrivNop();
     HelperOutB(port, (magic and $FF) as UInt8);
     HelperOutB(IO_BASE, (AddrOf(vgaPtr) and $FF) as UInt8);

@@ -44,6 +44,12 @@ Type
       FToolchain: TToolchainInfo;
       FToolchainLoaded: Boolean;
       FFreestanding: Boolean;
+      FVolatileReadTypes: TStringList;
+      FVolatileWriteTypes: TStringList;
+
+      Procedure RegisterVolatileType(List: TStringList; Const ElemType: String);
+      Procedure EmitVolatileHelpers;
+      Procedure EmitModuleVarDecl(VarDecl: TASTVarDecl);
 
       Function ResolvePascalExternLib(Const LibName: String): string;
 
@@ -245,6 +251,8 @@ Type
         FSpawnRefNames := TStringList.Create;
         FSpawnRefTargets := TStringList.Create;
         FToolchainLoaded := False;
+        FVolatileReadTypes := TStringList.Create;
+        FVolatileWriteTypes := TStringList.Create;
       End;
 
       Function TDelSafeEmitterPascal.ResolvePascalExternLib(Const LibName: String
@@ -260,6 +268,8 @@ Type
 
       destructor TDelSafeEmitterPascal.Destroy;
       Begin
+        FVolatileWriteTypes.Free;
+        FVolatileReadTypes.Free;
         FSpawnRefTargets.Free;
         FSpawnRefNames.Free;
         FSpawns.Free;
@@ -3196,6 +3206,10 @@ Begin
     Exit('^' + Call.GenericArgs[0]);
   If SameText(Call.Callee, 'AddrOf') Then
     Exit('USize');
+  If SameText(Call.Callee, 'VolatileRead') And (Call.GenericArgs.Count = 1) Then
+    Exit(Call.GenericArgs[0]);
+  If SameText(Call.Callee, 'VolatileWrite') Then
+    Exit('Void');
   If IsTypeIdentifier(Call.Callee) Then Exit(Call.Callee);
   If Assigned(FModule) Then
     Begin
@@ -4436,6 +4450,25 @@ Begin
       If SameText(Call.Callee, 'AddrOf') Then
         Begin
           Result := 'PtrUInt(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'VolatileRead') And (Call.GenericArgs.Count = 1) Then
+        Begin
+          RegisterVolatileType(FVolatileReadTypes, Call.GenericArgs[0]);
+          Result := Format('DelSafeVolatileRead_%s(%s)', [
+            MangleTypeTag(Call.GenericArgs[0]),
+            EmitExpr(TASTCallArg(Call.Args[0]).Expr)]);
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'VolatileWrite') And (Call.GenericArgs.Count = 1) Then
+        Begin
+          RegisterVolatileType(FVolatileWriteTypes, Call.GenericArgs[0]);
+          Result := Format('DelSafeVolatileWrite_%s(%s, %s)', [
+            MangleTypeTag(Call.GenericArgs[0]),
+            EmitExpr(TASTCallArg(Call.Args[0]).Expr),
+            EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
           Exit;
         End;
 
@@ -6227,12 +6260,61 @@ Else If Stmt is TASTMatchStmt Then
 End;
 End;
 
+Procedure TDelSafeEmitterPascal.RegisterVolatileType(List: TStringList; Const ElemType: String);
+Var
+  I: Integer;
+Begin
+  For I := 0 To List.Count - 1 Do
+    If SameText(List[I], ElemType) Then Exit;
+  List.Add(ElemType);
+End;
+
+Procedure TDelSafeEmitterPascal.EmitVolatileHelpers;
+Var
+  I: Integer;
+  ElemT, PtrT, ValT, Tag: string;
+Begin
+  If (FVolatileReadTypes.Count = 0) And (FVolatileWriteTypes.Count = 0) Then Exit;
+  Emit('{$PUSH}{$OPTIMIZATION OFF}');
+  For I := 0 To FVolatileReadTypes.Count - 1 Do
+    Begin
+      ElemT := FVolatileReadTypes[I];
+      Tag := MangleTypeTag(ElemT);
+      PtrT := EmitTypeRef('^' + ElemT);
+      ValT := EmitTypeRef(ElemT);
+      Emit(Format('function DelSafeVolatileRead_%s(const P: %s): %s; begin Result := P^; end;', [Tag, PtrT, ValT]));
+    End;
+  For I := 0 To FVolatileWriteTypes.Count - 1 Do
+    Begin
+      ElemT := FVolatileWriteTypes[I];
+      Tag := MangleTypeTag(ElemT);
+      PtrT := EmitTypeRef('^' + ElemT);
+      ValT := EmitTypeRef(ElemT);
+      Emit(Format('procedure DelSafeVolatileWrite_%s(const P: %s; const V: %s); begin P^ := V; end;', [Tag, PtrT, ValT]));
+    End;
+  Emit('{$POP}');
+  Emit('');
+End;
+
+Procedure TDelSafeEmitterPascal.EmitModuleVarDecl(VarDecl: TASTVarDecl);
+Begin
+  If VarDecl.SectionName <> '' Then
+    Emit(Format('// @section(%s) (honored natively by C99 backend)', [VarDecl.SectionName]));
+  If VarDecl.AlignBytes > 0 Then
+    Emit(Format('{$PUSH}{$CODEALIGN VARMIN=%d}{$CODEALIGN VARMAX=%d}', [VarDecl.AlignBytes, VarDecl.AlignBytes]));
+  Emit(Format('%s: %s;', [VarDecl.Name, EmitTypeRef(VarDecl.TypeName)]));
+  If VarDecl.AlignBytes > 0 Then
+    Emit('{$POP}');
+End;
+
 Procedure TDelSafeEmitterPascal.EmitRecordType(Rec: TASTRecordDecl);
 
 Var 
   I: Integer;
   Field: TASTRecordField;
 Begin
+  If Rec.AlignBytes > 0 Then
+    Emit(Format('{$PUSH}{$CODEALIGN RECORDMIN=%d}', [Rec.AlignBytes]));
   If Rec.IsPacked Then
     Emit(Format('T%s = packed record', [Rec.Name]))
   Else
@@ -6245,6 +6327,8 @@ Begin
     End;
   DecIndent;
   Emit('end;');
+  If Rec.AlignBytes > 0 Then
+    Emit('{$POP}');
   Emit('');
 End;
 
@@ -6542,6 +6626,11 @@ Begin
   If Func.InlineMode = 'always' Then
     ExportClause := ExportClause + ' inline;';
 
+  If Func.AlignBytes > 0 Then
+    Emit(Format('{$PUSH}{$CODEALIGN PROC=%d}', [Func.AlignBytes]));
+  If Func.SectionName <> '' Then
+    Emit(Format('// @section(%s) (honored natively by C99 backend)', [Func.SectionName]));
+
   If Func.IsAsync Then
     Emit(Format('function %s(%s): %s;%s', [Func.Name, ParamListStr, EmitTypeRef(
          'Task<' + Func.ReturnType + '>'), ExportClause]))
@@ -6677,6 +6766,8 @@ FCurrentScopeList := Nil;
 
 DecIndent;
 Emit('end;');
+If Func.AlignBytes > 0 Then
+  Emit('{$POP}');
 Emit('');
 End;
 
@@ -6956,7 +7047,8 @@ Var
 Begin
   NeedFloat64 := (Not SkipCoreRuntime) And (Pos('Float64', RefText) > 0);
   NeedFloat32 := (Not SkipCoreRuntime) And (Pos('Float32', RefText) > 0);
-  NeedPtr := (Not SkipCoreRuntime) And (Pos('PDelSafePtr_', RefText) > 0);
+  NeedPtr := (Not SkipCoreRuntime) And ((Pos('PDelSafePtr_', RefText) > 0) Or
+             (FVolatileReadTypes.Count > 0) Or (FVolatileWriteTypes.Count > 0));
   NeedDyn := (Not SkipCoreRuntime) And ((Pos('TDelSafeDyn_', RefText) > 0) Or (
              Pos('DelSafeDynPop_', RefText) > 0) Or
              (Pos('DelSafeStrSplit', RefText) > 0) Or (Pos('DelSafeStrJoin',
@@ -10102,6 +10194,8 @@ Begin
     FSpawns.Clear;
     FSpawnRefNames.Clear;
     FSpawnRefTargets.Clear;
+    FVolatileReadTypes.Clear;
+    FVolatileWriteTypes.Clear;
     CollectMapsFromModule(AModule, MapTags, MapKeys, MapVals);
     CollectTypedMonadsFromModule(AModule, OptTags, OptInners, ResTags, ResVals,
                                  ResErrs);
@@ -10547,7 +10641,7 @@ Begin
               Begin
                 VarDecl := TASTVarDecl(AModule.ModuleVars[I]);
                 If (VarDecl.SourceModule = '') And VarDecl.IsPublic Then
-                  Emit(Format('%s: %s;', [VarDecl.Name, EmitTypeRef(VarDecl.TypeName)]));
+                  EmitModuleVarDecl(VarDecl);
               End;
             DecIndent;
             Emit('');
@@ -10622,7 +10716,7 @@ Begin
               Begin
                 VarDecl := TASTVarDecl(AModule.ModuleVars[I]);
                 If (VarDecl.SourceModule = '') And (Not VarDecl.IsPublic) Then
-                  Emit(Format('%s: %s;', [VarDecl.Name, EmitTypeRef(VarDecl.TypeName)]));
+                  EmitModuleVarDecl(VarDecl);
               End;
             DecIndent;
             Emit('');
@@ -10670,6 +10764,8 @@ Begin
             Else If TypeUsed[I] And (AModule.Types[I] is TASTEnumDecl) Then
               EmitPayloadEnumConstructors(TASTEnumDecl(AModule.Types[I]), False);
           End;
+
+        EmitVolatileHelpers;
 
         For I := 0 To AModule.Functions.Count - 1 Do
           If FuncUsed[I] And (Not TASTFunction(AModule.Functions[I]).IsExtern) Then
@@ -10791,8 +10887,7 @@ Begin
               Begin
                 VarDecl := TASTVarDecl(AModule.ModuleVars[I]);
                 If VarDecl.IsPublic Then
-                  Emit(Format('%s: %s;', [VarDecl.Name, EmitTypeRef(VarDecl.
-                       TypeName)]));
+                  EmitModuleVarDecl(VarDecl);
               End;
             DecIndent;
             Emit('');
@@ -10889,8 +10984,7 @@ Begin
               Begin
                 VarDecl := TASTVarDecl(AModule.ModuleVars[I]);
                 If Not VarDecl.IsPublic Then
-                  Emit(Format('%s: %s;', [VarDecl.Name, EmitTypeRef(VarDecl.
-                       TypeName)]));
+                  EmitModuleVarDecl(VarDecl);
               End;
             DecIndent;
             Emit('');
@@ -10934,6 +11028,7 @@ Begin
         EmitChanRuntimeHelpers(UOptTags, UOptInners, False);
         EmitLambdaAndThunkDecls(True);
         EmitSpawnDecls(True);
+        EmitVolatileHelpers;
 
         For I := 0 To AModule.Functions.Count - 1 Do
           If FuncUsed[I] Then
@@ -11168,8 +11263,7 @@ Begin
                 VarDecl := TASTVarDecl(AModule.ModuleVars[I]);
                 If KeepAll Or (VarDecl.SourceModule = '') Or (Pos(VarDecl.Name,
                    ReachText) > 0) Then
-                  Emit(Format('%s: %s;', [VarDecl.Name, EmitTypeRef(VarDecl.
-                       TypeName)]));
+                  EmitModuleVarDecl(VarDecl);
               End;
             DecIndent;
             Emit('');
@@ -11190,6 +11284,7 @@ Begin
         EmitLambdaAndThunkDecls(True);
         EmitSpawnDecls(True);
         Emit('');
+        EmitVolatileHelpers;
 
         For I := 0 To AModule.Functions.Count - 1 Do
           If FuncUsed[I] Then

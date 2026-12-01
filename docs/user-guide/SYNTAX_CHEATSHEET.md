@@ -130,12 +130,12 @@ end SumPoints;
 - **Floats / Bool / Text:** `Float32`, `Float64`, `Bool`, `Char` (`'\b'`, `'\n'`, `'\0'`, ...), `String` (`s[i]` is 0-based `Char`), `CStr` (null-terminated C string / `PChar`, 0-based indexing)
 - **Numeric Literals:** `42`, `100_000`, `$FF` / `0xFF`, `%1010` / `0b1010`, `3.14`
 - **Arrays & Slices:** `array[5] of Int32`, `array[3, 3] of Float64`, `array of T`, `[10, 20, 30]`
-- **Records & Layout:** `Name = record ... end record;`, `Name = packed record ... end record;` (or `@packed`)
+- **Records & Layout:** `Name = record ... end record;`, `Name = packed record ... end record;` (or `@packed`), `@align(N)` (power of two on records/vars/routines), `@section("...")`
 - **Maps:** `map[String]Int32`, `["alice": 100, "bob": 85]`, empty `[:]`
 - **Sets & Subranges:** `set of Digit`, `1..31`, `[Read, Write]`, `x in mySet`
 - **Tuples & Destructuring:** `(Int32, String)`, `pair.0`, `let (id, name) := pair;`
 - **Monads & Error Propagation:** `Option<T>` (`Some(v)` / `None`), `Result<T, E>` (`Ok(v)` / `Err(e)`), `expr?`, `try expr`
-- **Heap, Pointers & Casts:** `Box<T>` (`Box(v)`), `^T`, `@var`, `@func`, `nil`, `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `expr as Type`, `extern asm` (pointer deref `ptr^`, `ptr[i]`, `PtrFromAddr`, and integer-to-pointer `as` require `unsafe ... end unsafe;`)
+- **Heap, Pointers & Casts:** `Box<T>` (`Box(v)`), `^T`, `@var`, `@func`, `nil`, `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `VolatileRead<T>(ptr)`, `VolatileWrite<T>(ptr, val)`, `expr as Type`, `extern asm` (`ptr^`, `ptr[i]`, `PtrFromAddr`, `VolatileRead`/`VolatileWrite`, and integer-to-pointer `as` require `unsafe ... end unsafe;`)
 - **Conditional Attributes (`@cfg`):** `@cfg(freestanding)`, `@cfg(hosted)`, `@cfg(profile = "freestanding")`, `@cfg(target_os = "windows")`, `@cfg(target_arch = "x86_64")`
 - **Linter Suppression (`@allow`):** `@allow(ptr-from-addr-style)` or `@allow(L007)` (or `@allow(all)`) on modules, functions, or procedures
 - **Inline `if` Expression:** `let tag := if x > 0 then "pos" else "neg";`

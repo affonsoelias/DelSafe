@@ -1,0 +1,16 @@
+// expect-error: E0312
+module unsafe_volatile_read_fail;
+
+program Main;
+var
+    x: UInt32;
+    p: ^UInt32;
+    v: UInt32;
+begin
+    x := 42;
+    unsafe
+        p := PtrFromAddr<UInt32>(AddrOf(@x));
+    end unsafe;
+    v := VolatileRead<UInt32>(p);
+    PrintLn("unreachable");
+end unsafe_volatile_read_fail.

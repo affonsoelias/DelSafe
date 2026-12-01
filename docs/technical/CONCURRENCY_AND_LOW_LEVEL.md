@@ -22,8 +22,8 @@ An `async` routine compiles to a task-returning wrapper (`specialize TDelSafeTas
 
 ## 3. Raw Pointers (`^T`), Address Casts, Packed Records & `unsafe` Blocks
 
-- Pointer types (`^T`), address-of (`@var`), `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `expr as TargetType`, `USize`/`ISize`, `CStr`, `packed record`, and `nil` are available for systems programming, kernels, and FFI.
-- Dereferencing (`ptr^`), pointer indexing (`ptr[i]`), `PtrFromAddr<T>(addr)`, and casting integers or unrelated pointers to `^T`/`Pointer`/`CStr` via `as` outside `unsafe ... end unsafe;` are rejected at compile time with Error `E0312`.
+- Pointer types (`^T`), address-of (`@var`), `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `VolatileRead<T>(ptr)`, `VolatileWrite<T>(ptr, val)`, `expr as TargetType`, `USize`/`ISize`, `CStr`, `packed record`, `@align(N)`, `@section("...")`, and `nil` are available for systems programming, kernels, and FFI.
+- Dereferencing (`ptr^`), pointer indexing (`ptr[i]`), `PtrFromAddr<T>(addr)`, `VolatileRead<T>(ptr)`, `VolatileWrite<T>(ptr, val)`, and casting integers or unrelated pointers to `^T`/`Pointer`/`CStr` via `as` outside `unsafe ... end unsafe;` are rejected at compile time with Error `E0312`. `VolatileRead`/`VolatileWrite` lower to `*(volatile T*)` in C99 and `{$PUSH}{$OPTIMIZATION OFF}` typed accessors in Free Pascal; `@align(N)` (power-of-two) and `@section("...")` emit `__attribute__((aligned(N), section("...")))` in C99 and `{$CODEALIGN ...}` directives in Free Pascal.
 - Use `extern asm` (optionally `extern asm "sym_name"`) to link assembly-defined symbols (`cdecl; external name '...'` in Pascal, `__asm__` in C99).
 
 ---
