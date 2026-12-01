@@ -17,6 +17,7 @@ type
     CfgCondition: string;
     InlineMode: string;
     IsCold: Boolean;
+    IsPacked: Boolean;
     HasVis: Boolean;
     IsPublic: Boolean;
   end;
@@ -98,6 +99,7 @@ type
     function ParseRelationalExpr: TASTExpr;
     function ParseAdditiveExpr: TASTExpr;
     function ParseMultiplicativeExpr: TASTExpr;
+    function ParseCastExpr: TASTExpr;
     function ParseUnaryExpr: TASTExpr;
     function ParsePrimaryExpr: TASTExpr;
     function ParseInterpolatedString(const RawStr: string; ALine, ACol: Integer): TASTExpr;
@@ -468,6 +470,7 @@ begin
   Attrs.CfgCondition := '';
   Attrs.InlineMode := '';
   Attrs.IsCold := False;
+  Attrs.IsPacked := False;
   Attrs.HasVis := False;
   Attrs.IsPublic := True;
 end;
@@ -479,6 +482,7 @@ begin
   Attrs.CfgCondition := '';
   Attrs.InlineMode := '';
   Attrs.IsCold := False;
+  Attrs.IsPacked := False;
   Attrs.HasVis := False;
   Attrs.IsPublic := True;
 end;
@@ -502,6 +506,8 @@ begin
     Dst.InlineMode := Src.InlineMode;
   if Src.IsCold then
     Dst.IsCold := True;
+  if Src.IsPacked then
+    Dst.IsPacked := True;
   if Src.HasVis then
   begin
     Dst.HasVis := True;
@@ -589,6 +595,10 @@ begin
         Advance;
       Expect(tokRParen, 'Expected ")" to close cold');
     end;
+  end
+  else if SameText(AttrId, 'packed') then
+  begin
+    Attrs.IsPacked := True;
   end
   else
   begin
@@ -773,7 +783,7 @@ var
   MapDecl: TASTMapDecl;
   AliasDecl: TASTTypeAliasDecl;
   CurrentAttrs: TParsedAttributes;
-  SecHasVis, SecIsPub, ItemHasVis, ItemIsPub: Boolean;
+  SecHasVis, SecIsPub, ItemHasVis, ItemIsPub, RecIsPacked: Boolean;
   GenParams: TStringList;
 begin
   Expect(tokType);
@@ -826,9 +836,16 @@ begin
         if EffectiveCfg = '' then
           EffectiveCfg := SectionAttrs.CfgCondition;
 
-        if Check(tokRecord) then
+        if (Check(tokIdentifier) and SameText(FCurTok.Value, 'packed') and (FPeekTok.Kind = tokRecord)) or Check(tokRecord) then
         begin
+          RecIsPacked := CurrentAttrs.IsPacked or SectionAttrs.IsPacked;
+          if Check(tokIdentifier) and SameText(FCurTok.Value, 'packed') then
+          begin
+            RecIsPacked := True;
+            Advance;
+          end;
           RecDecl := ParseRecordDecl(TypeName, TLine, TCol);
+          RecDecl.IsPacked := RecIsPacked;
           RecDecl.DocComment := TypeDoc;
           RecDecl.Derives.AddStrings(CurrentAttrs.Derives);
           RecDecl.Derives.AddStrings(SectionAttrs.Derives);
@@ -1320,6 +1337,8 @@ begin
         FDoc := FCurTok.DocComment;
       if Match(tokPascal) then
         ExtAbi := 'pascal'
+      else if Match(tokAsm) then
+        ExtAbi := 'asm'
       else if Check(tokIdentifier) and SameText(FCurTok.Value, 'c') then
       begin
         Advance;
@@ -2680,20 +2699,38 @@ begin
     Result := ParsePrimaryExpr();
 end;
 
+function TDelSafeParser.ParseCastExpr: TASTExpr;
+var
+  Left: TASTExpr;
+  Line, Col: Integer;
+  TargetT: string;
+begin
+  Left := ParseUnaryExpr;
+  while Check(tokAs) do
+  begin
+    Line := FCurTok.Line;
+    Col := FCurTok.Col;
+    Advance; // consume 'as'
+    TargetT := ParseTypeRef;
+    Left := TASTCastExpr.Create(Line, Col, Left, TargetT);
+  end;
+  Result := Left;
+end;
+
 function TDelSafeParser.ParseMultiplicativeExpr: TASTExpr;
 var
   Left: TASTExpr;
   Op: string;
   Line, Col: Integer;
 begin
-  Left := ParseUnaryExpr;
+  Left := ParseCastExpr;
   while Check(tokStar) or Check(tokSlash) or Check(tokDiv) or Check(tokMod) or Check(tokShl) or Check(tokShr) do
   begin
     Line := FCurTok.Line;
     Col := FCurTok.Col;
     Op := FCurTok.Value;
     Advance;
-    Left := TASTBinaryExpr.Create(Line, Col, Left, Op, ParseUnaryExpr);
+    Left := TASTBinaryExpr.Create(Line, Col, Left, Op, ParseCastExpr);
   end;
   Result := Left;
 end;

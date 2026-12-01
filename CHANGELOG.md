@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Freestanding / Bare-Metal Profile**: Added `--freestanding` (with `--hosted` / `--no-freestanding` overrides) on the CLI, `"profile": "freestanding"` in `delsafe.json`, and `@cfg(freestanding)` / `@cfg(hosted)` / `@cfg(profile = "...")` conditional compilation.
+- **Freestanding Semantic Enforcement (`E0950`)**: Blocked heap, OS, and hosted-RTL constructs in freestanding mode (`String`, dynamic `array of`, `map`, `Box<T>`, `Task<T>`, `Channel<T>`, `async`/`await`/`spawn`, `try`/`raise`, capturing lambdas, `initialization`/`finalization`, module variable initializers, hosted built-ins, and external dynamic libraries).
+- **Low-Level Types, Intrinsics & Casts**: Added `USize`, `ISize`, `CStr`, `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, and explicit `expr as TargetType` casts, integrated with `unsafe ... end unsafe;` (`E0312` outside `unsafe`) and the Borrow Checker, plus 0-based indexing on `CStr` and raw pointers `^T`.
+- **Systems Primitives & Lexer Escape**: Added `packed record` / `@packed`, `extern asm` declarations, direct `@func` pointer references without closure thunks, and `\b` escape support in string/char literals.
+- **Bare-Metal Free Pascal Unit Emission (`--unit --freestanding`)**: Emits freestanding FPC units (`{$mode fpc}{$modeswitch result}{$H-}{$asmmode intel}{$assertions off}{$implicitexceptions off}`) without `SysUtils`, lowers `require`/`ensure` contracts and `Assert` to `DelSafePanic`, and resolves cross-module dependencies via interface-only mode.
+- **C99 Backend & Tests**: Added C99 codegen support for the new low-level constructs (`USize`/`uintptr_t`, `ISize`/`intptr_t`, `CStr`/`const char*`, `__attribute__((packed))`, `as` casts, `PtrFromAddr`, `AddrOf`, `extern asm`, and `@func`), along with passing and compile-fail tests (`low_level_cast_packed_test.dels` and `unsafe_ptr_*_fail.dels`).
 - Automatically generate a starter `CHANGELOG.md` (`v0.1.0`) during `delsafec init`.
 
 ### Changed

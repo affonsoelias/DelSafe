@@ -38,6 +38,7 @@ type
     FChanTags: TStringList;
     FChanElems: TStringList;
     FSpawns: TFPList;
+    FFreestanding: Boolean;
 
     procedure Emit(const Line: string = '');
     procedure IncIndent;
@@ -141,7 +142,7 @@ type
   public
     constructor Create;
     destructor Destroy; override;
-    function Generate(AModule: TASTModule): string;
+    function Generate(AModule: TASTModule; Freestanding: Boolean = False): string;
   end;
 
 implementation
@@ -921,6 +922,8 @@ begin
       CollectTypedMonadsFromType(GetExprTypeName(TASTUnaryExpr(Expr).Expr), OptTags, OptInners, ResTags, ResVals, ResErrs);
     CollectTypedMonadsFromExpr(TASTUnaryExpr(Expr).Expr, OptTags, OptInners, ResTags, ResVals, ResErrs);
   end
+  else if Expr is TASTCastExpr then
+    CollectTypedMonadsFromExpr(TASTCastExpr(Expr).Expr, OptTags, OptInners, ResTags, ResVals, ResErrs)
   else if Expr is TASTAwaitExpr then
   begin
     CollectTypedMonadsFromExpr(TASTAwaitExpr(Expr).Expr, OptTags, OptInners, ResTags, ResVals, ResErrs);
@@ -2146,8 +2149,9 @@ begin
   end;
   if (AName = 'Int8') or (AName = 'Int16') or (AName = 'Int32') or (AName = 'Int64') or
      (AName = 'UInt8') or (AName = 'UInt16') or (AName = 'UInt32') or (AName = 'UInt64') or
+     (AName = 'USize') or (AName = 'ISize') or
      (AName = 'Float32') or (AName = 'Float64') or (AName = 'Bool') or (AName = 'Char') or
-     (AName = 'String') or (AName = 'Pointer') then
+     (AName = 'String') or (AName = 'CStr') or (AName = 'Pointer') then
     Exit(True);
   if Assigned(FModule) then
   begin
@@ -2402,6 +2406,7 @@ begin
   T := ResolveAliasType(AType);
   Result := (T = 'Int8') or (T = 'Int16') or (T = 'Int32') or (T = 'Int64') or
             (T = 'UInt8') or (T = 'UInt16') or (T = 'UInt32') or (T = 'UInt64') or
+            (T = 'USize') or (T = 'ISize') or
             (T = 'IntLiteral');
   if (not Result) and Assigned(FModule) then
   begin
@@ -2621,6 +2626,8 @@ begin
   end
   else if Expr is TASTUnaryExpr then
     CollectMapsFromExpr(TASTUnaryExpr(Expr).Expr, Tags, Keys, Vals)
+  else if Expr is TASTCastExpr then
+    CollectMapsFromExpr(TASTCastExpr(Expr).Expr, Tags, Keys, Vals)
   else if Expr is TASTMemberAccessExpr then
     CollectMapsFromExpr(TASTMemberAccessExpr(Expr).Target, Tags, Keys, Vals)
   else if Expr is TASTCallExpr then
@@ -3044,7 +3051,11 @@ begin
         Exit(Trim(Copy(TargetType, 8, Length(TargetType) - 8)));
     end
     else if TASTUnaryExpr(Expr).Op = '@' then
-      Exit('^' + TargetType)
+    begin
+      if (TASTUnaryExpr(Expr).Expr is TASTIdentifierExpr) and Assigned(FindFunction(TASTIdentifierExpr(TASTUnaryExpr(Expr).Expr).Name)) then
+        Exit('Pointer');
+      Exit('^' + TargetType);
+    end
     else if (TASTUnaryExpr(Expr).Op = '^') and (Pos('^', TargetType) = 1) then
       Exit(Copy(TargetType, 2, Length(TargetType)))
     else if SameText(TASTUnaryExpr(Expr).Op, 'not') or (TASTUnaryExpr(Expr).Op = '-') then
@@ -3068,6 +3079,8 @@ begin
       if LeftType <> '' then Exit(LeftType);
     end;
   end
+  else if Expr is TASTCastExpr then
+    Exit(TASTCastExpr(Expr).TargetType)
   else if Expr is TASTIfExpr then
   begin
     LeftType := ResolveAliasType(GetExprTypeName(TASTIfExpr(Expr).ThenExpr));
@@ -3076,6 +3089,8 @@ begin
     if (LeftType = 'Float32') or (CleanTarget = 'Float32') then Exit('Float32');
     if (LeftType = 'Int64') or (CleanTarget = 'Int64') then Exit('Int64');
     if (LeftType = 'UInt64') or (CleanTarget = 'UInt64') then Exit('UInt64');
+    if (LeftType = 'USize') or (CleanTarget = 'USize') then Exit('USize');
+    if (LeftType = 'ISize') or (CleanTarget = 'ISize') then Exit('ISize');
     if LeftType <> '' then Exit(LeftType);
     Exit(CleanTarget);
   end
@@ -3213,6 +3228,10 @@ begin
     if SameText(Call.Callee, 'Clear') or SameText(Call.Callee, 'Delete') or SameText(Call.Callee, 'Insert') or
        SameText(Call.Callee, 'Inc') or SameText(Call.Callee, 'Dec') or SameText(Call.Callee, 'Remove') or
        SameText(Call.Callee, 'Print') or (Call.Callee = 'SocketClose') or (Call.Callee = 'Assert') or (Call.Callee = 'SleepMs') then Exit('Void');
+    if SameText(Call.Callee, 'PtrFromAddr') and (Call.GenericArgs.Count = 1) then
+      Exit('^' + Call.GenericArgs[0]);
+    if SameText(Call.Callee, 'AddrOf') then
+      Exit('USize');
     if IsTypeIdentifier(Call.Callee) then Exit(Call.Callee);
     if Assigned(FModule) then
     begin
@@ -3300,10 +3319,12 @@ begin
   else if AType = 'UInt16' then Result := 'uint16_t'
   else if AType = 'UInt32' then Result := 'uint32_t'
   else if AType = 'UInt64' then Result := 'uint64_t'
+  else if AType = 'USize' then Result := 'uintptr_t'
+  else if AType = 'ISize' then Result := 'intptr_t'
   else if AType = 'Float32' then Result := 'float'
   else if AType = 'Float64' then Result := 'double'
   else if AType = 'Char' then Result := 'char'
-  else if AType = 'String' then Result := 'const char*'
+  else if (AType = 'String') or (AType = 'CStr') then Result := 'const char*'
   else if AType = 'Void' then Result := 'void'
   else if AType = 'Pointer' then Result := 'void*'
   else if Pos('^', AType) = 1 then Result := EmitTypeRef(Copy(AType, 2, Length(AType))) + '*'
@@ -3710,7 +3731,10 @@ begin
     end
     else if OpStr = '@' then
     begin
-      Result := '(&(' + EmitExpr(Un.Expr) + '))';
+      if (Un.Expr is TASTIdentifierExpr) and Assigned(FindFunction(TASTIdentifierExpr(Un.Expr).Name)) then
+        Result := '((void*)&' + TASTIdentifierExpr(Un.Expr).Name + ')'
+      else
+        Result := '(&(' + EmitExpr(Un.Expr) + '))';
       Exit;
     end
     else if OpStr = '^' then
@@ -3726,6 +3750,20 @@ begin
         OpStr := '!';
     end;
     Result := Format('(%s%s)', [OpStr, EmitExpr(Un.Expr)]);
+    Exit;
+  end;
+
+  if Expr is TASTCastExpr then
+  begin
+    LType := ResolveAliasType(GetExprTypeName(TASTCastExpr(Expr).Expr));
+    RType := ResolveAliasType(TASTCastExpr(Expr).TargetType);
+    TargetStr := EmitExpr(TASTCastExpr(Expr).Expr);
+    if ((Pos('^', RType) = 1) or (RType = 'Pointer') or (RType = 'CStr')) and IsIntCType(LType) then
+      Result := Format('((%s)(uintptr_t)(%s))', [EmitTypeRef(RType), TargetStr])
+    else if IsIntCType(RType) and ((Pos('^', LType) = 1) or (LType = 'Pointer') or (LType = 'CStr')) then
+      Result := Format('((%s)(uintptr_t)(%s))', [EmitTypeRef(RType), TargetStr])
+    else
+      Result := Format('((%s)(%s))', [EmitTypeRef(RType), TargetStr]);
     Exit;
   end;
 
@@ -4052,6 +4090,18 @@ begin
         Result := '((int32_t)sizeof(' + EmitTypeRef(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name) + '))'
       else
         Result := '((int32_t)sizeof(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + '))';
+      Exit;
+    end;
+
+    if SameText(Call.Callee, 'PtrFromAddr') and (Call.GenericArgs.Count = 1) then
+    begin
+      Result := Format('((%s)(uintptr_t)(%s))', [EmitTypeRef('^' + Call.GenericArgs[0]), EmitExpr(TASTCallArg(Call.Args[0]).Expr)]);
+      Exit;
+    end;
+
+    if SameText(Call.Callee, 'AddrOf') then
+    begin
+      Result := Format('((uintptr_t)(%s))', [EmitExpr(TASTCallArg(Call.Args[0]).Expr)]);
       Exit;
     end;
 
@@ -4964,6 +5014,8 @@ begin
     Exit(SameText(TASTIdentifierExpr(Expr).Name, AVarName));
   if Expr is TASTUnaryExpr then
     Exit(RaiiExprUsesVar(TASTUnaryExpr(Expr).Expr, AVarName));
+  if Expr is TASTCastExpr then
+    Exit(RaiiExprUsesVar(TASTCastExpr(Expr).Expr, AVarName));
   if Expr is TASTBinaryExpr then
     Exit(RaiiExprUsesVar(TASTBinaryExpr(Expr).Left, AVarName) or RaiiExprUsesVar(TASTBinaryExpr(Expr).Right, AVarName));
   if Expr is TASTMemberAccessExpr then
@@ -5080,6 +5132,8 @@ function TDelSafeEmitterC.IsVarEscapedInStmts(const AVarName: string; Stmts: TAS
       if (U.Op = '@') and RaiiExprUsesVar(U.Expr, AVarName) then Exit(True);
       Exit(CheckExprEscape(U.Expr));
     end;
+    if Expr is TASTCastExpr then
+      Exit(CheckExprEscape(TASTCastExpr(Expr).Expr));
     if Expr is TASTBinaryExpr then
       Exit(CheckExprEscape(TASTBinaryExpr(Expr).Left) or CheckExprEscape(TASTBinaryExpr(Expr).Right));
     if Expr is TASTMemberAccessExpr then
@@ -5986,7 +6040,10 @@ var
   CtorParams, CtorInit: string;
   HasFixedArr: Boolean;
 begin
-  Emit(Format('struct T%s {', [Rec.Name]));
+  if Rec.IsPacked then
+    Emit(Format('struct __attribute__((packed)) T%s {', [Rec.Name]))
+  else
+    Emit(Format('struct T%s {', [Rec.Name]));
   IncIndent;
   for I := 0 to Rec.Fields.Count - 1 do
   begin
@@ -6262,7 +6319,10 @@ begin
         ParamListStr := ParamListStr + ', ';
     end;
     if ParamListStr = '' then ParamListStr := 'void';
-    Emit(Format('extern %s %s(%s);', [EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr]));
+    if (Func.ExternAbi = 'asm') and (Func.ExternLib <> '') then
+      Emit(Format('extern %s %s(%s) __asm__("%s");', [EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, Func.ExternLib]))
+    else
+      Emit(Format('extern %s %s(%s);', [EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr]));
     Emit('');
     Exit;
   end;
@@ -6472,7 +6532,7 @@ begin
   Emit('}');
 end;
 
-function TDelSafeEmitterC.Generate(AModule: TASTModule): string;
+function TDelSafeEmitterC.Generate(AModule: TASTModule; Freestanding: Boolean): string;
 var
   I, J, UsedConstCount, UsedTypeCount, UsedOptCount, UsedResCount: Integer;
   Func: TASTFunction;
@@ -6488,6 +6548,7 @@ var
   ConstUsed, TypeUsed, FuncUsed, OptUsed, ResUsed: array of Boolean;
   ConstBodies, TypeBodies, TypeNames, FuncBodies, FuncProtos: array of string;
 begin
+  FFreestanding := Freestanding;
   FModule := AModule;
   FOutput.Clear;
   FIndent := 0;

@@ -92,6 +92,15 @@ type
     function Dump(Indent: Integer = 0): string; override;
   end;
 
+  TASTCastExpr = class(TASTExpr)
+  public
+    Expr: TASTExpr;
+    TargetType: string;
+    constructor Create(ALine, ACol: Integer; AExpr: TASTExpr; const ATargetType: string);
+    destructor Destroy; override;
+    function Dump(Indent: Integer = 0): string; override;
+  end;
+
   TASTAwaitExpr = class(TASTExpr)
   public
     Expr: TASTExpr;
@@ -427,6 +436,7 @@ type
     TemplateName: string;
     ConcreteGenericArgs: TStringList;
     CfgCondition: string;
+    IsPacked: Boolean;
     constructor Create(ALine, ACol: Integer; const AName: string);
     destructor Destroy; override;
     function HasDerive(const ADerive: string): Boolean;
@@ -820,6 +830,27 @@ end;
 function TASTUnaryExpr.Dump(Indent: Integer): string;
 begin
   Result := MakeIndent(Indent) + Format('Unary Operation (%s):' + LineEnding, [Op]) +
+            Expr.Dump(Indent + 1);
+end;
+
+{ TASTCastExpr }
+
+constructor TASTCastExpr.Create(ALine, ACol: Integer; AExpr: TASTExpr; const ATargetType: string);
+begin
+  inherited Create(ALine, ACol);
+  Expr := AExpr;
+  TargetType := ATargetType;
+end;
+
+destructor TASTCastExpr.Destroy;
+begin
+  Expr.Free;
+  inherited Destroy;
+end;
+
+function TASTCastExpr.Dump(Indent: Integer): string;
+begin
+  Result := MakeIndent(Indent) + Format('Cast (as %s):' + LineEnding, [TargetType]) +
             Expr.Dump(Indent + 1);
 end;
 
@@ -1689,6 +1720,7 @@ begin
   TemplateName := '';
   ConcreteGenericArgs := TStringList.Create;
   CfgCondition := '';
+  IsPacked := False;
 end;
 
 destructor TASTRecordDecl.Destroy;
@@ -1713,11 +1745,13 @@ end;
 function TASTRecordDecl.Dump(Indent: Integer): string;
 var
   I: Integer;
+  PackedTag: string;
 begin
+  if IsPacked then PackedTag := ' [packed]' else PackedTag := '';
   if Derives.Count > 0 then
-    Result := MakeIndent(Indent) + Format('Record Type: %s [derive(%s)]', [Name, Derives.CommaText])
+    Result := MakeIndent(Indent) + Format('Record Type: %s%s [derive(%s)]', [Name, PackedTag, Derives.CommaText])
   else
-    Result := MakeIndent(Indent) + Format('Record Type: %s', [Name]);
+    Result := MakeIndent(Indent) + Format('Record Type: %s%s', [Name, PackedTag]);
   for I := 0 to Fields.Count - 1 do
     Result := Result + LineEnding + Fields[I].Dump(Indent + 1);
 end;
@@ -2232,6 +2266,8 @@ begin
     Exit(TASTBinaryExpr.Create(Node.Line, Node.Col, TASTExpr(CloneASTNode(TASTBinaryExpr(Node).Left)), TASTBinaryExpr(Node).Op, TASTExpr(CloneASTNode(TASTBinaryExpr(Node).Right))))
   else if Node is TASTUnaryExpr then
     Exit(TASTUnaryExpr.Create(Node.Line, Node.Col, TASTUnaryExpr(Node).Op, TASTExpr(CloneASTNode(TASTUnaryExpr(Node).Expr))))
+  else if Node is TASTCastExpr then
+    Exit(TASTCastExpr.Create(Node.Line, Node.Col, TASTExpr(CloneASTNode(TASTCastExpr(Node).Expr)), TASTCastExpr(Node).TargetType))
   else if Node is TASTAwaitExpr then
   begin
     Result := TASTAwaitExpr.Create(Node.Line, Node.Col, TASTExpr(CloneASTNode(TASTAwaitExpr(Node).Expr)));

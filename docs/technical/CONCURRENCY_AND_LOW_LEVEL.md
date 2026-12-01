@@ -20,10 +20,19 @@ An `async` routine compiles to a task-returning wrapper (`specialize TDelSafeTas
 
 ---
 
-## 3. Raw Pointers (`^T`) & Explicit `unsafe` Blocks
+## 3. Raw Pointers (`^T`), Address Casts, Packed Records & `unsafe` Blocks
 
-- Pointer types (`^T`), address-of (`@var`), and `nil` are available for systems programming and FFI.
-- Dereferencing (`ptr^`) or calling `Free`/`Dispose` on a raw pointer outside `unsafe ... end unsafe;` is rejected at compile time with Error `E0312`.
+- Pointer types (`^T`), address-of (`@var`), `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `expr as TargetType`, `USize`/`ISize`, `CStr`, `packed record`, and `nil` are available for systems programming, kernels, and FFI.
+- Dereferencing (`ptr^`), pointer indexing (`ptr[i]`), `PtrFromAddr<T>(addr)`, and casting integers or unrelated pointers to `^T`/`Pointer`/`CStr` via `as` outside `unsafe ... end unsafe;` are rejected at compile time with Error `E0312`.
+- Use `extern asm` (optionally `extern asm "sym_name"`) to link assembly-defined symbols (`cdecl; external name '...'` in Pascal, `__asm__` in C99).
+
+---
+
+## 3.5. Freestanding / Bare-Metal Profile (`--freestanding`)
+
+- Activate via `--freestanding` on the CLI or `"profile": "freestanding"` in `delsafe.json` (override with `--hosted` / `--no-freestanding`). Conditional blocks can query `@cfg(freestanding)`, `@cfg(hosted)`, or `@cfg(profile = "freestanding")`.
+- **Pascal Emission (`--unit --freestanding`)**: Emits `{$mode fpc}{$modeswitch result}{$H-}{$asmmode intel}{$assertions off}{$implicitexceptions off}` with no `SysUtils`/`Math`, maps `export cdecl` to `cdecl; public name '...'`, maps `CStr` to `PChar`, and routes contracts (`require`/`ensure`) and `Assert` to `DelSafePanic(msg, file_name, line)`.
+- **Compile-Time Guard (`E0950`)**: Rejects managed `String`, dynamic `array of T`, `map`, `Box<T>`, `async`/`spawn`/`await`, `try`/`except`, capturing closures, `initialization`/`finalization`, and hosted stdlib/OS built-ins.
 
 ---
 

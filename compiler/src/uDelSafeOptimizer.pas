@@ -52,6 +52,8 @@ begin
     Exit(IsPureExpr(TASTMemberAccessExpr(Expr).Target));
   if Expr is TASTUnaryExpr then
     Exit(IsPureExpr(TASTUnaryExpr(Expr).Expr));
+  if Expr is TASTCastExpr then
+    Exit(IsPureExpr(TASTCastExpr(Expr).Expr));
   if Expr is TASTBinaryExpr then
     Exit(IsPureExpr(TASTBinaryExpr(Expr).Left) and IsPureExpr(TASTBinaryExpr(Expr).Right));
   Result := False; // Function calls or other expressions may have side effects
@@ -481,6 +483,11 @@ begin
   else if Expr is TASTMemberAccessExpr then
   begin
     OptimizeExpr(TASTMemberAccessExpr(Expr).Target);
+  end
+  else if Expr is TASTCastExpr then
+  begin
+    if OptimizeExpr(TASTCastExpr(Expr).Expr) then
+      Result := True;
   end
   else if Expr is TASTCallExpr then
   begin

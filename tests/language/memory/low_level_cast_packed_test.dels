@@ -1,0 +1,79 @@
+module low_level_cast_packed_test;
+
+type
+    IdtEntry = packed record
+        offsetLow: UInt16;
+        selector: UInt16;
+        ist: UInt8;
+        flags: UInt8;
+        offsetMid: UInt16;
+        offsetHigh: UInt32;
+        reserved: UInt32;
+    end record;
+
+@cfg(not(freestanding))
+function HostedFlag return Int32 is
+begin
+    return 1;
+end HostedFlag;
+
+@cfg(freestanding)
+function HostedFlag return Int32 is
+begin
+    return 0;
+end HostedFlag;
+
+function ReadCStrLen(s: CStr) return Int32 is
+var
+    i: Int32;
+begin
+    i := 0;
+    while s[i] <> '\0' do
+        Inc(i);
+    end while;
+    return i;
+end ReadCStrLen;
+
+program Main;
+var
+    buf: array[4] of UInt16;
+    p: ^UInt16;
+    p2: ^UInt16;
+    addr: USize;
+    entrySize: Int32;
+    sLen: Int32;
+    ch: Char;
+    b: UInt8;
+begin
+    buf[0] := 11;
+    buf[1] := 22;
+    buf[2] := 33;
+    buf[3] := 44;
+
+    addr := AddrOf(@buf[0]);
+    Assert(addr <> 0, "AddrOf must be non-zero");
+
+    unsafe
+        p := PtrFromAddr<UInt16>(addr);
+        p2 := addr as ^UInt16;
+        Assert(p[1] = 22, "PtrFromAddr indexing failed");
+        Assert(p2[2] = 33, "as ^UInt16 indexing failed");
+        p[3] := 99;
+    end unsafe;
+
+    Assert(buf[3] = 99, "Write via PtrFromAddr failed");
+    Assert(AddrOf(p) = (p as USize), "AddrOf and as USize mismatch");
+
+    entrySize := SizeOf(IdtEntry);
+    Assert(entrySize = 16, "packed record size must be 16");
+
+    sLen := ReadCStrLen("Safira" as CStr);
+    Assert(sLen = 6, "CStr length must be 6");
+
+    ch := 'A';
+    b := ch as UInt8;
+    Assert(b = 65, "Char as UInt8 failed");
+    Assert(HostedFlag() = 1, "Hosted cfg flag failed");
+
+    PrintLn("low_level_cast_packed_test: OK");
+end low_level_cast_packed_test.

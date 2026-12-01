@@ -125,6 +125,10 @@ begin
     UnExpr := TASTUnaryExpr(Expr);
     CollectIdentifiersInExpr(UnExpr.Expr, IdentList);
   end
+  else if Expr is TASTCastExpr then
+  begin
+    CollectIdentifiersInExpr(TASTCastExpr(Expr).Expr, IdentList);
+  end
   else if Expr is TASTMemberAccessExpr then
   begin
     MemExpr := TASTMemberAccessExpr(Expr);
@@ -400,6 +404,8 @@ var
     end
     else if Expr is TASTUnaryExpr then
       CheckExprForRedundancies(TASTUnaryExpr(Expr).Expr)
+    else if Expr is TASTCastExpr then
+      CheckExprForRedundancies(TASTCastExpr(Expr).Expr)
     else if Expr is TASTCallExpr then
     begin
       CallNode := TASTCallExpr(Expr);

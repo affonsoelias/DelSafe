@@ -42,6 +42,7 @@ type
     Description: string;
     ProjectType: string; // 'bin' (default), 'lib', 'cdylib'
     Backend: string;
+    Profile: string;   // 'hosted' (default) or 'freestanding'
     CCompiler: string; // 'gcc' or 'clang'
     Entry: string;
     Output: string;
@@ -672,6 +673,7 @@ begin
   SetLength(Config.PascalPackages, 0);
   Config.BundleDlls := True;
   SetLength(Config.Targets, 0);
+  Config.Profile := 'hosted';
   Config.CCompiler := 'gcc';
   Config.Outputs.BinDir := '';
   Config.Outputs.PascalSrcDir := '';
@@ -707,6 +709,7 @@ begin
         Config.Description := Obj.Get('description', '');
         Config.ProjectType := LowerCase(Obj.Get('type', 'bin'));
         Config.Backend := LowerCase(Obj.Get('backend', 'pascal'));
+        Config.Profile := LowerCase(Obj.Get('profile', 'hosted'));
         Config.CCompiler := LowerCase(Obj.Get('c_compiler', 'gcc'));
         Config.Entry := Obj.Get('entry', 'src' + PathDelim + 'main.dels');
         if (Config.ProjectType = 'cdylib') or (Config.ProjectType = 'lib') then

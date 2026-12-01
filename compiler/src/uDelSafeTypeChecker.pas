@@ -37,8 +37,11 @@ type
     FUnsafeDepth: Integer;
     FLambdaCounter: Integer;
     FSpawnCounter: Integer;
+    FFreestanding: Boolean;
 
     procedure Error(const ACode, AMsg: string; ALine, ACol: Integer);
+    procedure CheckFreestandingType(const AType: string; ALine, ACol: Integer);
+    function IsFreestandingAllowedBuiltin(const AName: string): Boolean;
     function ResolveAliasType(const AType: string): string;
     function IsNumericType(const AType: string): Boolean;
     function IsIntegerType(const AType: string): Boolean;
@@ -70,6 +73,7 @@ type
     function CheckMemberAccess(Acc: TASTMemberAccessExpr): string;
     function CheckBinary(Bin: TASTBinaryExpr): string;
     function CheckUnary(Un: TASTUnaryExpr): string;
+    function CheckCast(Cast: TASTCastExpr): string;
     function CheckAwait(AwaitExpr: TASTAwaitExpr): string;
     function CheckSpawn(SpawnExpr: TASTSpawnExpr): string;
     procedure CollectSpawnCaptures(SpawnExpr: TASTSpawnExpr);
@@ -118,6 +122,7 @@ type
     destructor Destroy; override;
     procedure CheckModule(AModule: TASTModule);
     property Symbols: TSymbolTable read FSymbols;
+    property Freestanding: Boolean read FFreestanding write FFreestanding;
   end;
 
 implementation
@@ -143,6 +148,7 @@ begin
   FUnsafeDepth := 0;
   FLambdaCounter := 0;
   FSpawnCounter := 0;
+  FFreestanding := False;
 end;
 
 destructor TDelSafeTypeChecker.Destroy;
@@ -159,6 +165,34 @@ end;
 procedure TDelSafeTypeChecker.Error(const ACode, AMsg: string; ALine, ACol: Integer);
 begin
   raise EDelSafeTypeError.Create(ACode, AMsg, ALine, ACol);
+end;
+
+procedure TDelSafeTypeChecker.CheckFreestandingType(const AType: string; ALine, ACol: Integer);
+var
+  T: string;
+begin
+  if not FFreestanding then Exit;
+  T := NormalizeTypeName(ResolveAliasType(AType));
+  if T = '' then Exit;
+  if T = 'String' then
+    Error('E0950', 'Managed "String" requires heap/RTL and is forbidden in --freestanding mode (use "CStr" or fixed "array[N] of Char")', ALine, ACol);
+  if Pos('array of ', T) = 1 then
+    Error('E0950', Format('Dynamic array "%s" requires heap/RTL and is forbidden in --freestanding mode (use fixed "array[N] of T")', [T]), ALine, ACol);
+  if Pos('map[', T) = 1 then
+    Error('E0950', Format('Associative map "%s" requires heap/RTL and is forbidden in --freestanding mode', [T]), ALine, ACol);
+  if Pos('Box<', T) = 1 then
+    Error('E0950', Format('Heap-allocated "%s" requires heap/RTL and is forbidden in --freestanding mode', [T]), ALine, ACol);
+  if (Pos('Task<', T) = 1) or (Pos('Channel<', T) = 1) then
+    Error('E0950', Format('OS concurrency type "%s" is forbidden in --freestanding mode', [T]), ALine, ACol);
+end;
+
+function TDelSafeTypeChecker.IsFreestandingAllowedBuiltin(const AName: string): Boolean;
+begin
+  Result := SameText(AName, 'Ord') or SameText(AName, 'Chr') or SameText(AName, 'SizeOf') or
+            SameText(AName, 'Inc') or SameText(AName, 'Dec') or SameText(AName, 'Abs') or
+            SameText(AName, 'Min') or SameText(AName, 'Max') or SameText(AName, 'Clamp') or
+            SameText(AName, 'Assert') or SameText(AName, 'PtrFromAddr') or SameText(AName, 'AddrOf') or
+            SameText(AName, 'Length') or SameText(AName, 'Count') or SameText(AName, 'Default');
 end;
 
 function TDelSafeTypeChecker.ResolveAliasType(const AType: string): string;
@@ -190,6 +224,7 @@ begin
   T := ResolveAliasType(AType);
   Result := (T = 'Int8') or (T = 'Int16') or (T = 'Int32') or (T = 'Int64') or
             (T = 'UInt8') or (T = 'UInt16') or (T = 'UInt32') or (T = 'UInt64') or
+            (T = 'USize') or (T = 'ISize') or
             (T = 'Float32') or (T = 'Float64');
 end;
 
@@ -200,6 +235,7 @@ begin
   T := ResolveAliasType(AType);
   Result := (T = 'Int8') or (T = 'Int16') or (T = 'Int32') or (T = 'Int64') or
             (T = 'UInt8') or (T = 'UInt16') or (T = 'UInt32') or (T = 'UInt64') or
+            (T = 'USize') or (T = 'ISize') or
             (T = 'IntLiteral');
 end;
 
@@ -1294,17 +1330,18 @@ begin
   // Associative maps
   if IsMapType(T, TargetKey, TargetVal) and IsMapType(S, SourceKey, SourceVal) then
     Exit(TypesAreCompatible(TargetKey, SourceKey) and TypesAreCompatible(TargetVal, SourceVal));
-  // Pointers and nil
-  if (S = 'NilLiteral') and ((Pos('^', T) = 1) or (T = 'Pointer')) then Exit(True);
-  if (T = 'NilLiteral') and ((Pos('^', S) = 1) or (S = 'Pointer')) then Exit(True);
-  if ((T = 'Pointer') and (Pos('^', S) = 1)) or ((S = 'Pointer') and (Pos('^', T) = 1)) then Exit(True);
+  // Pointers, CStr and nil
+  if (S = 'NilLiteral') and ((Pos('^', T) = 1) or (T = 'Pointer') or (T = 'CStr')) then Exit(True);
+  if (T = 'NilLiteral') and ((Pos('^', S) = 1) or (S = 'Pointer') or (S = 'CStr')) then Exit(True);
+  if (T = 'CStr') and ((S = 'CStr') or (S = '^Char') or (S = 'String')) then Exit(True);
+  if ((T = 'Pointer') and ((Pos('^', S) = 1) or (S = 'CStr'))) or ((S = 'Pointer') and ((Pos('^', T) = 1) or (T = 'CStr'))) then Exit(True);
   if (Pos('^', T) = 1) and (Pos('^', S) = 1) then
     Exit(TypesAreCompatible(Copy(T, 2, Length(T)), Copy(S, 2, Length(S))));
   // Dynamic arrays
   if IsDynamicArrayType(T, TargetElem) and IsDynamicArrayType(S, SourceElem) then
     Exit(TypesAreCompatible(TargetElem, SourceElem));
   // Generic integer literals are compatible with any integer type
-  if (S = 'IntLiteral') and (Pos('Int', T) > 0) then Exit(True);
+  if (S = 'IntLiteral') and IsIntegerType(T) then Exit(True);
   // Compatibility between integer types (Int32, UInt32, etc.)
   if IsIntegerType(T) and IsIntegerType(S) then Exit(True);
   // Generic float literals are compatible with Float32 or Float64
@@ -1384,7 +1421,7 @@ begin
   case Lit.Kind of
     lkInt:    Result := 'IntLiteral';
     lkFloat:  Result := 'FloatLiteral';
-    lkString: Result := 'String';
+    lkString: if FFreestanding then Result := 'CStr' else Result := 'String';
     lkChar:   Result := 'Char';
     lkBool:   Result := 'Bool';
     lkNil:    Result := 'NilLiteral';
@@ -1708,6 +1745,7 @@ end;
 function TDelSafeTypeChecker.CheckUnary(Un: TASTUnaryExpr): string;
 var
   OperandType, FuncRet, ValType, ErrType, FuncValType, FuncErrType: string;
+  Sym: TSymbol;
 begin
   if Un.Op = '?' then
   begin
@@ -1741,6 +1779,17 @@ begin
 
   if Un.Op = '@' then
   begin
+    if Un.Expr is TASTIdentifierExpr then
+    begin
+      Sym := FSymbols.Resolve(TASTIdentifierExpr(Un.Expr).Name);
+      if Assigned(Sym) and (Sym.Kind = skFunction) then
+      begin
+        CheckVisibility(Sym.IsPublic, Sym.SourceModule, Sym.Name, Un.Line, Un.Col);
+        TASTIdentifierExpr(Un.Expr).IsFnValueRef := False;
+        TASTIdentifierExpr(Un.Expr).ResolvedFnType := '';
+        Exit('Pointer');
+      end;
+    end;
     OperandType := CheckExpr(Un.Expr);
     Exit('^' + OperandType);
   end
@@ -1775,10 +1824,72 @@ begin
   Result := OperandType;
 end;
 
+function TDelSafeTypeChecker.CheckCast(Cast: TASTCastExpr): string;
+var
+  SrcType, TgtType: string;
+  IsSrcPtr, IsTgtPtr, IsSrcScalar, IsTgtScalar: Boolean;
+  SrcSym: TSymbol;
+begin
+  SrcType := NormalizeTypeName(ResolveAliasType(CheckExpr(Cast.Expr)));
+  TgtType := NormalizeTypeName(ResolveAliasType(Cast.TargetType));
+  if not FSymbols.ResolveType(Cast.TargetType) then
+    Error('E0412', Format('Target type "%s" in "as" cast not found', [Cast.TargetType]), Cast.Line, Cast.Col);
+  CheckFreestandingType(TgtType, Cast.Line, Cast.Col);
+
+  if SrcType = TgtType then
+    Exit(TgtType);
+
+  IsSrcPtr := (Pos('^', SrcType) = 1) or (SrcType = 'Pointer') or (SrcType = 'CStr');
+  IsTgtPtr := (Pos('^', TgtType) = 1) or (TgtType = 'Pointer') or (TgtType = 'CStr');
+
+  SrcSym := FSymbols.ResolveTypeSymbol(SrcType);
+  IsSrcScalar := IsNumericType(SrcType) or (SrcType = 'IntLiteral') or (SrcType = 'FloatLiteral') or
+                 (SrcType = 'Char') or (SrcType = 'Bool') or
+                 (Assigned(SrcSym) and ((SrcSym.Node is TASTEnumDecl) or (SrcSym.Node is TASTSubrangeDecl)));
+  IsTgtScalar := IsNumericType(TgtType) or (TgtType = 'Char') or (TgtType = 'Bool');
+
+  // Scalar numeric / char / bool / enum -> scalar
+  if IsSrcScalar and IsTgtScalar then
+    Exit(TgtType);
+
+  // Pointer / CStr -> integer address (safe, e.g., @kmain as USize)
+  if IsSrcPtr and IsIntegerType(TgtType) then
+    Exit(TgtType);
+
+  // Safe pointer widenings (^T -> Pointer, ^Char -> CStr, String -> CStr, CStr -> Pointer, nil -> ptr)
+  if ((SrcType = '^Char') and (TgtType = 'CStr')) or
+     ((SrcType = 'String') and (TgtType = 'CStr')) or
+     ((Pos('^', SrcType) = 1) and (TgtType = 'Pointer')) or
+     ((SrcType = 'CStr') and (TgtType = 'Pointer')) or
+     ((SrcType = 'NilLiteral') and IsTgtPtr) then
+    Exit(TgtType);
+
+  // Integer -> Pointer / ^T / CStr (requires unsafe!)
+  if (IsIntegerType(SrcType) or (SrcType = 'IntLiteral')) and IsTgtPtr then
+  begin
+    if FUnsafeDepth <= 0 then
+      Error('E0312', 'Raw pointer cast ("as") from integer requires an "unsafe ... end unsafe;" block', Cast.Line, Cast.Col);
+    Exit(TgtType);
+  end;
+
+  // Cross-pointer / Pointer -> ^T / CStr -> ^T (requires unsafe!)
+  if IsSrcPtr and IsTgtPtr then
+  begin
+    if FUnsafeDepth <= 0 then
+      Error('E0312', 'Raw pointer cast ("as") requires an "unsafe ... end unsafe;" block', Cast.Line, Cast.Col);
+    Exit(TgtType);
+  end;
+
+  Error('E0308', Format('Cannot cast type "%s" to "%s"', [SrcType, TgtType]), Cast.Line, Cast.Col);
+  Result := TgtType;
+end;
+
 function TDelSafeTypeChecker.CheckAwait(AwaitExpr: TASTAwaitExpr): string;
 var
   InnerType: string;
 begin
+  if FFreestanding then
+    Error('E0950', '"await" requires OS threading/runtime and is forbidden in --freestanding mode', AwaitExpr.Line, AwaitExpr.Col);
   InnerType := ResolveAliasType(CheckExpr(AwaitExpr.Expr));
   if (Copy(InnerType, 1, 5) <> 'Task<') or (InnerType[Length(InnerType)] <> '>') then
     Error('E0308', Format('Cannot await non-Task type "%s"', [InnerType]), AwaitExpr.Line, AwaitExpr.Col);
@@ -1838,6 +1949,8 @@ procedure TDelSafeTypeChecker.CollectSpawnCaptures(SpawnExpr: TASTSpawnExpr);
     end
     else if E is TASTUnaryExpr then
       WalkExpr(TASTUnaryExpr(E).Expr)
+    else if E is TASTCastExpr then
+      WalkExpr(TASTCastExpr(E).Expr)
     else if E is TASTAwaitExpr then
       WalkExpr(TASTAwaitExpr(E).Expr)
     else if E is TASTSpawnExpr then
@@ -1918,6 +2031,8 @@ function TDelSafeTypeChecker.CheckSpawn(SpawnExpr: TASTSpawnExpr): string;
 var
   CallType, InnerT: string;
 begin
+  if FFreestanding then
+    Error('E0950', '"spawn" requires OS threading/runtime and is forbidden in --freestanding mode', SpawnExpr.Line, SpawnExpr.Col);
   CallType := NormalizeTypeName(CheckExpr(SpawnExpr.CallExpr));
   if (Copy(CallType, 1, 5) = 'Task<') and (CallType[Length(CallType)] = '>') then
     InnerT := NormalizeTypeName(Copy(CallType, 6, Length(CallType) - 6))
@@ -2111,6 +2226,8 @@ begin
   // Built-in Ok() and Err() shortcuts
   if Call.Callee = 'Ok' then
   begin
+    if FFreestanding then
+      Error('E0950', 'Managed "Ok()" Result helper requires hosted runtime and is forbidden in --freestanding mode', Call.Line, Call.Col);
     if Call.Args.Count <> 1 then
       Error('E0061', 'Ok() requires exactly 1 argument', Call.Line, Call.Col);
     ArgType := CheckExpr(TASTCallArg(Call.Args[0]).Expr);
@@ -2119,6 +2236,8 @@ begin
 
   if Call.Callee = 'Err' then
   begin
+    if FFreestanding then
+      Error('E0950', 'Managed "Err()" Result helper requires hosted runtime and is forbidden in --freestanding mode', Call.Line, Call.Col);
     if Call.Args.Count <> 1 then
       Error('E0061', 'Err() requires exactly 1 argument', Call.Line, Call.Col);
     ArgType := CheckExpr(TASTCallArg(Call.Args[0]).Expr);
@@ -2127,6 +2246,8 @@ begin
 
   if Call.Callee = 'Some' then
   begin
+    if FFreestanding then
+      Error('E0950', 'Managed "Some()" Option helper requires hosted runtime and is forbidden in --freestanding mode', Call.Line, Call.Col);
     if Call.Args.Count <> 1 then
       Error('E0061', 'Some() requires exactly 1 argument', Call.Line, Call.Col);
     ArgType := NormalizeTypeName(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
@@ -2139,6 +2260,8 @@ begin
 
   if Call.Callee = 'Box' then
   begin
+    if FFreestanding then
+      Error('E0950', 'Heap-allocated "Box()" requires RTL/heap and is forbidden in --freestanding mode', Call.Line, Call.Col);
     if Call.Args.Count <> 1 then
       Error('E0061', 'Box() requires exactly 1 argument', Call.Line, Call.Col);
     ArgType := CheckExpr(TASTCallArg(Call.Args[0]).Expr);
@@ -2502,6 +2625,8 @@ begin
   // Normal or Generic Function Call
   if Sym.Kind = skFunction then
   begin
+    if FFreestanding and (Sym.Line = 0) and (Sym.Node = nil) and (not IsFreestandingAllowedBuiltin(Call.Callee)) then
+      Error('E0950', Format('Built-in "%s" requires hosted OS/RTL runtime and is forbidden in --freestanding mode', [Call.Callee]), Call.Line, Call.Col);
     FuncNode := TASTFunction(Sym.Node);
 
     // If generic function (<T> or <T, U: Trait>), resolve/infer arguments and monomorphize
@@ -3077,6 +3202,34 @@ begin
       Exit('Int32');
     end;
 
+    if SameText(Call.Callee, 'PtrFromAddr') then
+    begin
+      if FUnsafeDepth <= 0 then
+        Error('E0312', 'PtrFromAddr<T>(addr) requires an "unsafe ... end unsafe;" block', Call.Line, Call.Col);
+      if Call.GenericArgs.Count <> 1 then
+        Error('E0061', 'PtrFromAddr requires 1 generic type argument, e.g. PtrFromAddr<UInt16>(addr)', Call.Line, Call.Col);
+      if Call.Args.Count <> 1 then
+        Error('E0061', 'PtrFromAddr expects 1 integer address argument', Call.Line, Call.Col);
+      ExpectedType := NormalizeTypeName(Call.GenericArgs[0]);
+      if not FSymbols.ResolveType(ExpectedType) then
+        Error('E0412', Format('Unknown target type "%s" in PtrFromAddr', [ExpectedType]), Call.Line, Call.Col);
+      CheckFreestandingType(ExpectedType, Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if not IsIntegerType(ArgType) then
+        Error('E0308', Format('Address argument to "PtrFromAddr" must be an integer, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('^' + ExpectedType);
+    end;
+
+    if SameText(Call.Callee, 'AddrOf') then
+    begin
+      if Call.Args.Count <> 1 then
+        Error('E0061', 'AddrOf expects 1 pointer argument', Call.Line, Call.Col);
+      ArgType := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
+      if (Pos('^', ArgType) <> 1) and (ArgType <> 'Pointer') and (ArgType <> 'CStr') and (ArgType <> 'NilLiteral') then
+        Error('E0308', Format('Argument to "AddrOf" must be a pointer or CStr, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('USize');
+    end;
+
     if Call.Callee = 'CharAt' then
     begin
       if Call.Args.Count <> 2 then
@@ -3294,8 +3447,8 @@ begin
       if Call.Args.Count = 2 then
       begin
         ArgType := CheckExpr(TASTCallArg(Call.Args[1]).Expr);
-        if ArgType <> 'String' then
-          Error('E0308', Format('Second argument to "Assert" must be String, got: "%s"', [ArgType]), Call.Line, Call.Col);
+        if (ArgType <> 'String') and (ArgType <> 'CStr') then
+          Error('E0308', Format('Second argument to "Assert" must be String or CStr, got: "%s"', [ArgType]), Call.Line, Call.Col);
       end;
       Exit('Void');
     end;
@@ -3682,6 +3835,8 @@ var
     end
     else if E is TASTUnaryExpr then
       WalkExpr(TASTUnaryExpr(E).Expr)
+    else if E is TASTCastExpr then
+      WalkExpr(TASTCastExpr(E).Expr)
     else if E is TASTAwaitExpr then
       WalkExpr(TASTAwaitExpr(E).Expr)
     else if E is TASTSpawnExpr then
@@ -3919,6 +4074,8 @@ begin
   end;
 
   CollectLambdaCaptures(Lambda, OuterScope);
+  if FFreestanding and (Lambda.CaptureNames.Count > 0) then
+    Error('E0950', 'Capturing closures require heap/runtime allocation and are forbidden in --freestanding mode', Lambda.Line, Lambda.Col);
   if Lambda.LambdaId = 0 then
   begin
     Inc(FLambdaCounter);
@@ -3950,6 +4107,8 @@ begin
     Result := CheckBinary(TASTBinaryExpr(Expr))
   else if Expr is TASTUnaryExpr then
     Result := CheckUnary(TASTUnaryExpr(Expr))
+  else if Expr is TASTCastExpr then
+    Result := CheckCast(TASTCastExpr(Expr))
   else if Expr is TASTAwaitExpr then
     Result := CheckAwait(TASTAwaitExpr(Expr))
   else if Expr is TASTSpawnExpr then
@@ -3995,6 +4154,8 @@ begin
     else if T2 = 'FloatLiteral' then Exit(T1)
     else if (T1 = 'Int64') or (T2 = 'Int64') then Exit('Int64')
     else if (T1 = 'UInt64') or (T2 = 'UInt64') then Exit('UInt64')
+    else if (T1 = 'USize') or (T2 = 'USize') then Exit('USize')
+    else if (T1 = 'ISize') or (T2 = 'ISize') then Exit('ISize')
     else if (T1 = 'IntLiteral') and (T2 = 'IntLiteral') then Exit('IntLiteral')
     else if T1 = 'IntLiteral' then Exit(T2)
     else if T2 = 'IntLiteral' then Exit(T1)
@@ -4023,6 +4184,28 @@ begin
     if not IsIntegerType(IdxType) then
       Error('E0308', Format('String index must be integer, found: "%s"', [IdxType]), Idx.Line, Idx.Col);
     Exit('Char');
+  end;
+
+  if TargetType = 'CStr' then
+  begin
+    if Idx.Indices.Count <> 1 then
+      Error('E0061', Format('CStr indexing expects exactly 1 index, found %d', [Idx.Indices.Count]), Idx.Line, Idx.Col);
+    IdxType := CheckExpr(TASTExpr(Idx.Indices[0]));
+    if not IsIntegerType(IdxType) then
+      Error('E0308', Format('CStr index must be integer, found: "%s"', [IdxType]), Idx.Line, Idx.Col);
+    Exit('Char');
+  end;
+
+  if Pos('^', TargetType) = 1 then
+  begin
+    if FUnsafeDepth <= 0 then
+      Error('E0312', 'Raw pointer indexing ("[]") requires an "unsafe ... end unsafe;" block', Idx.Line, Idx.Col);
+    if Idx.Indices.Count <> 1 then
+      Error('E0061', Format('Pointer indexing expects exactly 1 index, found %d', [Idx.Indices.Count]), Idx.Line, Idx.Col);
+    IdxType := CheckExpr(TASTExpr(Idx.Indices[0]));
+    if not IsIntegerType(IdxType) then
+      Error('E0308', Format('Pointer index must be integer, found: "%s"', [IdxType]), Idx.Line, Idx.Col);
+    Exit(Copy(TargetType, 2, Length(TargetType)));
   end;
 
   if IsMapType(TargetType, KeyType, ValType) then
@@ -4148,6 +4331,11 @@ begin
       else if not Sym.IsMutable then
         Error('E0384', Format('Cannot mutate immutable variable (declared with "let"): "%s"', [Sym.Name]), Assign.Line, Assign.Col);
     end;
+  end
+  else if Assign.Target is TASTIndexExpr then
+  begin
+    if ResolveAliasType(CheckExpr(TASTIndexExpr(Assign.Target).Target)) = 'CStr' then
+      Error('E0384', 'Cannot mutate read-only CStr element', Assign.Line, Assign.Col);
   end;
 end;
 
@@ -4684,7 +4872,10 @@ begin
   else if Stmt is TASTExprStmt then
     CheckExpr(TASTExprStmt(Stmt).Expr)
   else if Stmt is TASTYieldStmt then
-    // Thread scheduler yield
+  begin
+    if FFreestanding then
+      Error('E0950', '"yield" requires OS threading/runtime and is forbidden in --freestanding mode', Stmt.Line, Stmt.Col);
+  end
   else if Stmt is TASTIfStmt then
     CheckIf(TASTIfStmt(Stmt))
   else if Stmt is TASTWhileStmt then
@@ -4710,6 +4901,8 @@ begin
   end
   else if Stmt is TASTTryStmt then
   begin
+    if FFreestanding then
+      Error('E0950', '"try..except" requires exception runtime and is forbidden in --freestanding mode', Stmt.Line, Stmt.Col);
     for I := 0 to TASTTryStmt(Stmt).TryBody.Count - 1 do
       CheckStmt(TASTStmt(TASTTryStmt(Stmt).TryBody[I]));
     for I := 0 to TASTTryStmt(Stmt).ExceptBody.Count - 1 do
@@ -4717,6 +4910,8 @@ begin
   end
   else if Stmt is TASTRaiseStmt then
   begin
+    if FFreestanding then
+      Error('E0950', '"raise" requires exception runtime and is forbidden in --freestanding mode', Stmt.Line, Stmt.Col);
     if Assigned(TASTRaiseStmt(Stmt).Expr) then
     begin
       if CheckExpr(TASTRaiseStmt(Stmt).Expr) <> 'String' then
@@ -4787,6 +4982,7 @@ begin
     ValType := CheckExpr(ConstDecl.ValueExpr);
     if ConstDecl.DeclaredType <> '' then
     begin
+      CheckFreestandingType(ConstDecl.DeclaredType, ConstDecl.Line, ConstDecl.Col);
       if not TypesAreCompatible(ConstDecl.DeclaredType, ValType) then
         Error('E0308', Format('Constant "%s" is declared as "%s", but its value has type "%s"',
           [ConstDecl.Name, ConstDecl.DeclaredType, ValType]), ConstDecl.Line, ConstDecl.Col);
@@ -4825,6 +5021,9 @@ begin
     if Node is TASTRecordDecl then
     begin
       Rec := TASTRecordDecl(Node);
+      if FFreestanding then
+        for J := 0 to Rec.Fields.Count - 1 do
+          CheckFreestandingType(TASTRecordField(Rec.Fields[J]).TypeName, TASTRecordField(Rec.Fields[J]).Line, TASTRecordField(Rec.Fields[J]).Col);
       Sym := TSymbol.Create(Rec.Name, skType, Rec.Name, Rec.Line, Rec.Col, True, owNone, Rec);
       Sym.IsPublic := Rec.IsPublic;
       Sym.SourceModule := Rec.SourceModule;
@@ -4846,6 +5045,12 @@ begin
     else if Node is TASTArrayDecl then
     begin
       Arr := TASTArrayDecl(Node);
+      if FFreestanding then
+      begin
+        if Arr.Dims.Count = 0 then
+          Error('E0950', Format('Dynamic array type "%s" requires heap/RTL and is forbidden in --freestanding mode', [Arr.Name]), Arr.Line, Arr.Col);
+        CheckFreestandingType(Arr.ElemType, Arr.Line, Arr.Col);
+      end;
       Sym := TSymbol.Create(Arr.Name, skType, Arr.Name, Arr.Line, Arr.Col, True, owNone, Arr);
       Sym.IsPublic := Arr.IsPublic;
       Sym.SourceModule := Arr.SourceModule;
@@ -4875,6 +5080,8 @@ begin
     else if Node is TASTMapDecl then
     begin
       MapD := TASTMapDecl(Node);
+      if FFreestanding then
+        Error('E0950', Format('Map type "%s" requires heap/RTL and is forbidden in --freestanding mode', [MapD.Name]), MapD.Line, MapD.Col);
       Sym := TSymbol.Create(MapD.Name, skType, MapD.Name, MapD.Line, MapD.Col, True, owNone, MapD);
       Sym.IsPublic := MapD.IsPublic;
       Sym.SourceModule := MapD.SourceModule;
@@ -4882,6 +5089,8 @@ begin
     end
     else if Node is TASTTypeAliasDecl then
     begin
+      if FFreestanding then
+        CheckFreestandingType(TASTTypeAliasDecl(Node).TargetType, Node.Line, Node.Col);
       Sym := TSymbol.Create(TASTTypeAliasDecl(Node).Name, skType, TASTTypeAliasDecl(Node).Name, Node.Line, Node.Col, True, owNone, Node);
       Sym.IsPublic := Node.IsPublic;
       Sym.SourceModule := Node.SourceModule;
@@ -4951,6 +5160,7 @@ begin
 
   if not FSymbols.ResolveType(VarDecl.TypeName) then
     Error('E0412', Format('Type "%s" of variable "%s" not found', [VarDecl.TypeName, VarDecl.Name]), VarDecl.Line, VarDecl.Col);
+  CheckFreestandingType(VarDecl.TypeName, VarDecl.Line, VarDecl.Col);
 
   if VarDecl.ExpectedTupleArity > 0 then
   begin
@@ -5046,10 +5256,16 @@ var
   Param: TASTParam;
 begin
   FCurrentFunction := Func;
+  if FFreestanding and Func.IsAsync then
+    Error('E0950', Format('"async" routine "%s" requires OS threading/runtime and is forbidden in --freestanding mode', [Func.Name]), Func.Line, Func.Col);
+  if FFreestanding and Func.IsExtern and (Func.ExternLib <> '') and (Func.ExternAbi <> 'asm') then
+    Error('E0950', Format('External dynamic library "%s" on "%s" is forbidden in --freestanding mode', [Func.ExternLib, Func.Name]), Func.Line, Func.Col);
   FSymbols.EnterScope;
   try
     if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
       Func.ReturnType := NormalizeTypeName(Func.ReturnType);
+    if (not Func.IsProcedure) and (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
+      CheckFreestandingType(Func.ReturnType, Func.Line, Func.Col);
 
     if (not Func.IsProcedure) and ((Func.ReturnType = '') or SameText(Func.ReturnType, 'Void')) then
       Error('E0308', Format('Function "%s" must declare a non-Void return type (use "procedure" instead)', [Func.Name]), Func.Line, Func.Col);
@@ -5062,6 +5278,8 @@ begin
         Param.TypeName := NormalizeTypeName(Param.TypeName);
       if not FSymbols.ResolveType(Param.TypeName) then
         Error('E0412', Format('Type "%s" of parameter "%s" not found', [Param.TypeName, Param.Name]), Param.Line, Param.Col);
+      if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
+        CheckFreestandingType(Param.TypeName, Param.Line, Param.Col);
       FSymbols.Define(TSymbol.Create(Param.Name, skVariable, Param.TypeName, Param.Line, Param.Col, Param.Ownership = owMutBorrow, Param.Ownership));
     end;
 
@@ -5333,6 +5551,11 @@ begin
   end
   else if Expr is TASTUnaryExpr then
     SubstituteGenericInExpr(TASTUnaryExpr(Expr).Expr, GenericParams, ConcreteArgs)
+  else if Expr is TASTCastExpr then
+  begin
+    SubstituteGenericInExpr(TASTCastExpr(Expr).Expr, GenericParams, ConcreteArgs);
+    TASTCastExpr(Expr).TargetType := NormalizeTypeName(SubstituteGenericType(TASTCastExpr(Expr).TargetType, GenericParams, ConcreteArgs));
+  end
   else if Expr is TASTAwaitExpr then
     SubstituteGenericInExpr(TASTAwaitExpr(Expr).Expr, GenericParams, ConcreteArgs)
   else if Expr is TASTSpawnExpr then
@@ -5668,6 +5891,8 @@ begin
   for I := 0 to AModule.ModuleVars.Count - 1 do
   begin
     VD := TASTVarDecl(AModule.ModuleVars[I]);
+    if FFreestanding and (VD.SourceModule = '') and Assigned(VD.InitialExpr) then
+      Error('E0950', Format('Module-level variable initializer on "%s" requires runtime initialization; initialize inside an explicit Init procedure in --freestanding mode', [VD.Name]), VD.Line, VD.Col);
     FCurrentSourceModule := VD.SourceModule;
     CheckVarDecl(VD);
   end;
@@ -5684,6 +5909,8 @@ begin
 
   if (AModule.InitBody.Count > 0) or (AModule.FiniBody.Count > 0) then
   begin
+    if FFreestanding then
+      Error('E0950', '"initialization"/"finalization" sections require FPC unit initialization and are forbidden in --freestanding mode', AModule.Line, AModule.Col);
     FCurrentSourceModule := AModule.Name;
     FSymbols.EnterScope;
     try

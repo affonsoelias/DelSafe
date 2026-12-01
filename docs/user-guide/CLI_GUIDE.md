@@ -289,6 +289,7 @@ delsafec emit <pascal | c | wasm | runtime> [file.dels] [options]
 
 ### `emit` Options:
 - `--unit`: Emits a **Free Pascal Unit** (`unit ...; interface ... implementation ... end.`) for direct consumption in BlaiseVue via `uses MyUnit;`.
+- `--freestanding`: Enables bare-metal / no-RTL compilation and unit emission (also configurable via `"profile": "freestanding"` in `delsafe.json`; override with `--hosted` or `--no-freestanding`).
 - `--shared-runtime`: Generates and uses a shared `uDelSafeRuntime.pas` unit alongside `--unit` emissions (recommended for multi-unit BlaiseVue projects; can also be generated directly via `delsafec emit runtime`).
 - `--manifest`: Emits a `.wasm.json` export manifest alongside `.wasm` output.
 - `--out-dir=<path>` or `-d <path>`: Writes generated files into the specified directory (e.g., `.blaisevue/generated/`).

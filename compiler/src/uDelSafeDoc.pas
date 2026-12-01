@@ -192,6 +192,10 @@ begin
     UnE := TASTUnaryExpr(Expr);
     Exit(UnE.Op + ' ' + ExprToCode(UnE.Expr));
   end
+  else if Expr is TASTCastExpr then
+  begin
+    Exit(ExprToCode(TASTCastExpr(Expr).Expr) + ' as ' + TASTCastExpr(Expr).TargetType);
+  end
   else if Expr is TASTMemberAccessExpr then
   begin
     MemE := TASTMemberAccessExpr(Expr);

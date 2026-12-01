@@ -326,8 +326,9 @@ begin
     Exit(False);
   if (T = 'Int8') or (T = 'Int16') or (T = 'Int32') or (T = 'Int64') or
      (T = 'UInt8') or (T = 'UInt16') or (T = 'UInt32') or (T = 'UInt64') or
+     (T = 'USize') or (T = 'ISize') or
      (T = 'Float32') or (T = 'Float64') or (T = 'Bool') or (T = 'Char') or
-     (T = 'Pointer') or (Pos('^', T) = 1) or (Pos('fn(', T) = 1) or
+     (T = 'Pointer') or (T = 'CStr') or (Pos('^', T) = 1) or (Pos('fn(', T) = 1) or
      (T = 'IntLiteral') or (T = 'FloatLiteral') then
     Exit(True);
 
@@ -755,6 +756,13 @@ begin
   begin
     Un := TASTUnaryExpr(Expr);
     CheckExpr(Un.Expr, accRead);
+    Exit;
+  end;
+
+  // Type Cast ("as")
+  if Expr is TASTCastExpr then
+  begin
+    CheckExpr(TASTCastExpr(Expr).Expr, accRead);
     Exit;
   end;
 
@@ -1197,7 +1205,7 @@ begin
     for I := 0 to AModule.Functions.Count - 1 do
     begin
       Func := TASTFunction(AModule.Functions[I]);
-      if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
+      if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') and (not Func.IsInterfaceDecl) then
         CheckFunction(Func);
     end;
 

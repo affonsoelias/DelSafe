@@ -366,6 +366,7 @@ begin
         'n': begin ReadChar; Val := Val + #10; end;
         'r': begin ReadChar; Val := Val + #13; end;
         't': begin ReadChar; Val := Val + #9; end;
+        'b': begin ReadChar; Val := Val + #8; end;
         '0': begin ReadChar; Val := Val + #0; end;
         '"': begin ReadChar; Val := Val + '"'; end;
         '''': begin ReadChar; Val := Val + ''''; end;
@@ -407,6 +408,7 @@ begin
       'n': begin ReadChar; CharVal := #10; end;
       'r': begin ReadChar; CharVal := #13; end;
       't': begin ReadChar; CharVal := #9; end;
+      'b': begin ReadChar; CharVal := #8; end;
       '0': begin ReadChar; CharVal := #0; end;
       '"': begin ReadChar; CharVal := '"'; end;
       '''': begin ReadChar; CharVal := ''''; end;

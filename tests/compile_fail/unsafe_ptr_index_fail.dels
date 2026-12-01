@@ -1,0 +1,13 @@
+// expect-error: E0312
+module unsafe_ptr_index_fail;
+
+program Main;
+var
+    x: UInt16;
+    p: ^UInt16;
+    v: UInt16;
+begin
+    x := 42;
+    p := @x;
+    v := p[0];
+end unsafe_ptr_index_fail.

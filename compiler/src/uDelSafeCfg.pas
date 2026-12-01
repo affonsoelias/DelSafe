@@ -9,8 +9,8 @@ uses
   SysUtils, Classes, uDelSafeAST;
 
 function GetCurrentOSName: string;
-function EvaluateCfgCondition(const CondStr, TargetOS, TargetBackend: string; IsRelease: Boolean): Boolean;
-procedure ApplyCfgToModule(AModule: TASTModule; const TargetOS, TargetBackend: string; IsRelease: Boolean);
+function EvaluateCfgCondition(const CondStr, TargetOS, TargetBackend: string; IsRelease: Boolean; IsFreestanding: Boolean = False): Boolean;
+procedure ApplyCfgToModule(AModule: TASTModule; const TargetOS, TargetBackend: string; IsRelease: Boolean; IsFreestanding: Boolean = False);
 
 implementation
 
@@ -27,7 +27,7 @@ begin
   {$ENDIF}
 end;
 
-function EvaluateCfgCondition(const CondStr, TargetOS, TargetBackend: string; IsRelease: Boolean): Boolean;
+function EvaluateCfgCondition(const CondStr, TargetOS, TargetBackend: string; IsRelease: Boolean; IsFreestanding: Boolean = False): Boolean;
 var
   CleanCond, Key, Val: string;
   PosEq: Integer;
@@ -53,6 +53,10 @@ begin
     Result := not IsRelease
   else if SameText(CleanCond, 'release') then
     Result := IsRelease
+  else if SameText(CleanCond, 'freestanding') then
+    Result := IsFreestanding
+  else if SameText(CleanCond, 'hosted') then
+    Result := not IsFreestanding
   else if SameText(CleanCond, 'windows') then
     Result := (LowerCase(TargetOS) = 'windows')
   else if SameText(CleanCond, 'linux') then
@@ -74,6 +78,8 @@ begin
         Result := (Val = LowerCase(TargetOS))
       else if (Key = 'target') or (Key = 'backend') then
         Result := (Val = LowerCase(TargetBackend))
+      else if Key = 'profile' then
+        Result := ((Val = 'freestanding') and IsFreestanding) or ((Val = 'hosted') and (not IsFreestanding))
       else
         Result := True;
     end
@@ -85,7 +91,7 @@ begin
     Result := not Result;
 end;
 
-procedure ApplyCfgToModule(AModule: TASTModule; const TargetOS, TargetBackend: string; IsRelease: Boolean);
+procedure ApplyCfgToModule(AModule: TASTModule; const TargetOS, TargetBackend: string; IsRelease: Boolean; IsFreestanding: Boolean = False);
 var
   I: Integer;
   Func: TASTFunction;
@@ -101,7 +107,7 @@ begin
   while I >= 0 do
   begin
     ConstDecl := TASTConstDecl(AModule.Constants[I]);
-    if (ConstDecl.CfgCondition <> '') and not EvaluateCfgCondition(ConstDecl.CfgCondition, TargetOS, TargetBackend, IsRelease) then
+    if (ConstDecl.CfgCondition <> '') and not EvaluateCfgCondition(ConstDecl.CfgCondition, TargetOS, TargetBackend, IsRelease, IsFreestanding) then
     begin
       AModule.Constants.Delete(I);
     end;
@@ -113,7 +119,7 @@ begin
   while I >= 0 do
   begin
     Func := TASTFunction(AModule.Functions[I]);
-    if (Func.CfgCondition <> '') and not EvaluateCfgCondition(Func.CfgCondition, TargetOS, TargetBackend, IsRelease) then
+    if (Func.CfgCondition <> '') and not EvaluateCfgCondition(Func.CfgCondition, TargetOS, TargetBackend, IsRelease, IsFreestanding) then
     begin
       AModule.Functions.Delete(I);
     end;
@@ -128,38 +134,38 @@ begin
     if TypeNode is TASTRecordDecl then
     begin
       RecDecl := TASTRecordDecl(TypeNode);
-      if (RecDecl.CfgCondition <> '') and not EvaluateCfgCondition(RecDecl.CfgCondition, TargetOS, TargetBackend, IsRelease) then
+      if (RecDecl.CfgCondition <> '') and not EvaluateCfgCondition(RecDecl.CfgCondition, TargetOS, TargetBackend, IsRelease, IsFreestanding) then
         AModule.Types.Delete(I);
     end
     else if TypeNode is TASTEnumDecl then
     begin
       EnumDecl := TASTEnumDecl(TypeNode);
-      if (EnumDecl.CfgCondition <> '') and not EvaluateCfgCondition(EnumDecl.CfgCondition, TargetOS, TargetBackend, IsRelease) then
+      if (EnumDecl.CfgCondition <> '') and not EvaluateCfgCondition(EnumDecl.CfgCondition, TargetOS, TargetBackend, IsRelease, IsFreestanding) then
         AModule.Types.Delete(I);
     end
     else if TypeNode is TASTArrayDecl then
     begin
-      if (TASTArrayDecl(TypeNode).CfgCondition <> '') and not EvaluateCfgCondition(TASTArrayDecl(TypeNode).CfgCondition, TargetOS, TargetBackend, IsRelease) then
+      if (TASTArrayDecl(TypeNode).CfgCondition <> '') and not EvaluateCfgCondition(TASTArrayDecl(TypeNode).CfgCondition, TargetOS, TargetBackend, IsRelease, IsFreestanding) then
         AModule.Types.Delete(I);
     end
     else if TypeNode is TASTSetDecl then
     begin
-      if (TASTSetDecl(TypeNode).CfgCondition <> '') and not EvaluateCfgCondition(TASTSetDecl(TypeNode).CfgCondition, TargetOS, TargetBackend, IsRelease) then
+      if (TASTSetDecl(TypeNode).CfgCondition <> '') and not EvaluateCfgCondition(TASTSetDecl(TypeNode).CfgCondition, TargetOS, TargetBackend, IsRelease, IsFreestanding) then
         AModule.Types.Delete(I);
     end
     else if TypeNode is TASTSubrangeDecl then
     begin
-      if (TASTSubrangeDecl(TypeNode).CfgCondition <> '') and not EvaluateCfgCondition(TASTSubrangeDecl(TypeNode).CfgCondition, TargetOS, TargetBackend, IsRelease) then
+      if (TASTSubrangeDecl(TypeNode).CfgCondition <> '') and not EvaluateCfgCondition(TASTSubrangeDecl(TypeNode).CfgCondition, TargetOS, TargetBackend, IsRelease, IsFreestanding) then
         AModule.Types.Delete(I);
     end
     else if TypeNode is TASTMapDecl then
     begin
-      if (TASTMapDecl(TypeNode).CfgCondition <> '') and not EvaluateCfgCondition(TASTMapDecl(TypeNode).CfgCondition, TargetOS, TargetBackend, IsRelease) then
+      if (TASTMapDecl(TypeNode).CfgCondition <> '') and not EvaluateCfgCondition(TASTMapDecl(TypeNode).CfgCondition, TargetOS, TargetBackend, IsRelease, IsFreestanding) then
         AModule.Types.Delete(I);
     end
     else if TypeNode is TASTTypeAliasDecl then
     begin
-      if (TASTTypeAliasDecl(TypeNode).CfgCondition <> '') and not EvaluateCfgCondition(TASTTypeAliasDecl(TypeNode).CfgCondition, TargetOS, TargetBackend, IsRelease) then
+      if (TASTTypeAliasDecl(TypeNode).CfgCondition <> '') and not EvaluateCfgCondition(TASTTypeAliasDecl(TypeNode).CfgCondition, TargetOS, TargetBackend, IsRelease, IsFreestanding) then
         AModule.Types.Delete(I);
     end;
     Dec(I);

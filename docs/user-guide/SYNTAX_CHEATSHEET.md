@@ -126,15 +126,16 @@ end SumPoints;
 
 ## 4. Types, Literals & Collections
 
-- **Integers:** `Int8`, `Int16`, `Int32`, `Int64`, `UInt8` (`Byte`), `UInt16` (`Word`), `UInt32`, `UInt64`
-- **Floats / Bool / Text:** `Float32`, `Float64`, `Bool`, `Char`, `String` (`s[i]` is 0-based `Char`)
+- **Integers:** `Int8`, `Int16`, `Int32`, `Int64`, `UInt8` (`Byte`), `UInt16` (`Word`), `UInt32`, `UInt64`, `USize`, `ISize`
+- **Floats / Bool / Text:** `Float32`, `Float64`, `Bool`, `Char`, `String` (`s[i]` is 0-based `Char`), `CStr` (null-terminated C string / `PChar`)
 - **Numeric Literals:** `42`, `100_000`, `$FF` / `0xFF`, `%1010` / `0b1010`, `3.14`
 - **Arrays & Slices:** `array[5] of Int32`, `array[3, 3] of Float64`, `array of T`, `[10, 20, 30]`
+- **Records & Layout:** `Name = record ... end record;`, `Name = packed record ... end record;` (or `@packed`)
 - **Maps:** `map[String]Int32`, `["alice": 100, "bob": 85]`, empty `[:]`
 - **Sets & Subranges:** `set of Digit`, `1..31`, `[Read, Write]`, `x in mySet`
 - **Tuples & Destructuring:** `(Int32, String)`, `pair.0`, `let (id, name) := pair;`
 - **Monads & Error Propagation:** `Option<T>` (`Some(v)` / `None`), `Result<T, E>` (`Ok(v)` / `Err(e)`), `expr?`, `try expr`
-- **Heap & Pointers:** `Box<T>` (`Box(v)`), `^T`, `@var`, `nil` (dereference `ptr^` requires `unsafe ... end unsafe;`)
+- **Heap, Pointers & Casts:** `Box<T>` (`Box(v)`), `^T`, `@var`, `nil`, `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `expr as Type` (pointer deref `ptr^`, `ptr[i]`, `PtrFromAddr`, and integer-to-pointer `as` require `unsafe ... end unsafe;`)
 - **Inline `if` Expression:** `let tag := if x > 0 then "pos" else "neg";`
 - **Operators:** `div`, `mod`, `shl`, `shr`, `and`, `or`, `xor`, `not`, `implies`, `in`, `+=`, `-=`, `*=`, `/=`, `mod=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `Inc(x)`, `Dec(x)`
 

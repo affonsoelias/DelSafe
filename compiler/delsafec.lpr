@@ -73,6 +73,8 @@ Begin
   WriteLn('  emit <pascal|c|wasm|runtime> [file] [options]');
   WriteLn('                    Emit transpiled code, Wasm binary, or shared runtime unit');
   WriteLn('    --unit          Generate in Free Pascal Unit format (unit/interface/implementation)');
+  WriteLn('    --freestanding  Emit bare-metal / no-RTL code (also via "profile": "freestanding" in delsafe.json)');
+  WriteLn('    --hosted        Force hosted OS/RTL profile (overrides delsafe.json)');
   WriteLn('    --shared-runtime Generate/use shared uDelSafeRuntime.pas with --unit (BlaiseVue)');
   WriteLn('    --manifest      Generate .wasm.json export manifest alongside .wasm');
   WriteLn('    --out-dir=<dir> Specify the destination directory for generated files (-d)');
@@ -253,6 +255,8 @@ Var
   GlobalSourceFileDisplay: string = '';
   GlobalLineOffset: Integer = 0;
   GlobalEmitWasmManifest: Boolean = False;
+  GlobalFreestanding: Boolean = False;
+  GlobalFreestandingExplicit: Boolean = False;
 
 Procedure InitGlobalPaths;
 Begin
@@ -391,6 +395,16 @@ Begin
   Else If (Arg = '--unit') Then
   Begin
     GlobalAsUnit := True;
+  End
+  Else If (Arg = '--freestanding') Then
+  Begin
+    GlobalFreestanding := True;
+    GlobalFreestandingExplicit := True;
+  End
+  Else If (Arg = '--hosted') Or (Arg = '--no-freestanding') Then
+  Begin
+    GlobalFreestanding := False;
+    GlobalFreestandingExplicit := True;
   End
   Else If (Arg = '--html') Then
   Begin
@@ -620,7 +634,8 @@ Procedure CollectModuleImports(TargetMod: TASTModule; Const BaseDir: String;
                                AllConsts: TFPList = nil;
                                AllModVars: TFPList = nil;
                                InitProcs: TStringList = nil;
-                               FiniProcs: TStringList = nil);
+                               FiniProcs: TStringList = nil;
+                               InterfaceOnly: Boolean = False);
 
 Var 
   I, J, K: Integer;
@@ -658,11 +673,11 @@ Begin
       SubParser := TDelSafeParser.Create(SubLexer);
       Try
         SubMod := SubParser.ParseModule;
-        ApplyCfgToModule(SubMod, GetCurrentOSName, 'pascal', False);
+        ApplyCfgToModule(SubMod, GetCurrentOSName, 'pascal', False, GlobalFreestanding);
         Try
           CollectModuleImports(SubMod, ExtractFilePath(ModPath), Visited,
           AllTypes, AllTraits, AllImpls, AllFuncs, PascalImports, DependencyFiles,
-          AllConsts, AllModVars, InitProcs, FiniProcs);
+          AllConsts, AllModVars, InitProcs, FiniProcs, InterfaceOnly);
 
           // Strict 1:1 Validation of Imported Modules (Phase 13)
           ExpectedName := ModName;
@@ -737,23 +752,58 @@ Begin
 
           If Assigned(AllConsts) Then
             While SubMod.Constants.Count > 0 Do
-              AllConsts.Add(SubMod.Constants.Extract(SubMod.Constants[0]));
+            Begin
+              If (Not InterfaceOnly) Or SubMod.Constants[0].IsPublic Then
+                AllConsts.Add(SubMod.Constants.Extract(SubMod.Constants[0]))
+              Else
+                SubMod.Constants.Delete(0);
+            End;
 
           If Assigned(AllModVars) Then
             While SubMod.ModuleVars.Count > 0 Do
-              AllModVars.Add(SubMod.ModuleVars.Extract(SubMod.ModuleVars[0]));
+            Begin
+              If (Not InterfaceOnly) Or SubMod.ModuleVars[0].IsPublic Then
+                AllModVars.Add(SubMod.ModuleVars.Extract(SubMod.ModuleVars[0]))
+              Else
+                SubMod.ModuleVars.Delete(0);
+            End;
 
           While SubMod.Types.Count > 0 Do
-            AllTypes.Add(SubMod.Types.Extract(SubMod.Types[0]));
+          Begin
+            If (Not InterfaceOnly) Or SubMod.Types[0].IsPublic Then
+              AllTypes.Add(SubMod.Types.Extract(SubMod.Types[0]))
+            Else
+              SubMod.Types.Delete(0);
+          End;
 
           While SubMod.Traits.Count > 0 Do
-            AllTraits.Add(SubMod.Traits.Extract(SubMod.Traits[0]));
+          Begin
+            If (Not InterfaceOnly) Or SubMod.Traits[0].IsPublic Then
+              AllTraits.Add(SubMod.Traits.Extract(SubMod.Traits[0]))
+            Else
+              SubMod.Traits.Delete(0);
+          End;
 
           While SubMod.Impls.Count > 0 Do
-            AllImpls.Add(SubMod.Impls.Extract(SubMod.Impls[0]));
+          Begin
+            If Not InterfaceOnly Then
+              AllImpls.Add(SubMod.Impls.Extract(SubMod.Impls[0]))
+            Else
+              SubMod.Impls.Delete(0);
+          End;
 
           While SubMod.Functions.Count > 0 Do
-            AllFuncs.Add(SubMod.Functions.Extract(SubMod.Functions[0]));
+          Begin
+            If (Not InterfaceOnly) Or SubMod.Functions[0].IsPublic Then
+            Begin
+              If InterfaceOnly And (TASTFunction(SubMod.Functions[0]).GenericParams.Count = 0) And
+                 (TASTFunction(SubMod.Functions[0]).GenericParam = '') Then
+                TASTFunction(SubMod.Functions[0]).IsInterfaceDecl := True;
+              AllFuncs.Add(SubMod.Functions.Extract(SubMod.Functions[0]));
+            End
+            Else
+              SubMod.Functions.Delete(0);
+          End;
 
           If SubMod.InitBody.Count > 0 Then
           Begin
@@ -793,7 +843,8 @@ End;
 End;
 
 Procedure ResolveModuleImports(TargetMod: TASTModule; Const BaseDir: String;
-                               Visited: TStringList; DependencyFiles: TStrings = nil);
+                               Visited: TStringList; DependencyFiles: TStrings = nil;
+                               InterfaceOnly: Boolean = False);
 
 Var 
   AllConsts, AllModVars, AllTypes, AllTraits, AllImpls, AllFuncs: TFPList;
@@ -811,7 +862,7 @@ Begin
   Try
     CollectModuleImports(TargetMod, BaseDir, Visited, AllTypes, AllTraits,
                          AllImpls, AllFuncs, TargetMod.PascalImports, DependencyFiles,
-                         AllConsts, AllModVars, InitList, FiniList);
+                         AllConsts, AllModVars, InitList, FiniList, InterfaceOnly);
     For I := AllConsts.Count - 1 Downto 0 Do
       TargetMod.Constants.Insert(0, TASTNode(AllConsts[I]));
     For I := AllModVars.Count - 1 Downto 0 Do
@@ -1155,7 +1206,7 @@ Begin
   Try
     ModuleNode := Parser.ParseModule;
     // Cross-Platform Conditional Compilation (@cfg) - Phase 40
-    ApplyCfgToModule(ModuleNode, GetCurrentOSName, EffectiveTarget, ReleaseMode);
+    ApplyCfgToModule(ModuleNode, GetCurrentOSName, EffectiveTarget, ReleaseMode, GlobalFreestanding);
 
     // Strict 1:1 Module Validation in root file (Phase 13)
     FileBase := ChangeFileExt(ExtractFileName(SourceFile), '');
@@ -1182,7 +1233,7 @@ Begin
     Visited := TStringList.Create;
     Try
       ResolveModuleImports(ModuleNode, ExtractFilePath(ExpandFileName(
-                           SourceFile)), Visited, DependencyFiles);
+                           SourceFile)), Visited, DependencyFiles, GlobalAsUnit And GlobalFreestanding);
     Finally
       Visited.Free;
     End;
@@ -1201,6 +1252,7 @@ If Not SilentBanner Then
 // 2. Type Checking and Semantics
 TypeChecker := TDelSafeTypeChecker.Create;
 Try
+  TypeChecker.Freestanding := GlobalFreestanding;
   TypeChecker.CheckModule(ModuleNode);
   If Not SilentBanner Then
     WriteLn('[2/4] Type Checking: OK (0 errors)');
@@ -1360,7 +1412,7 @@ Begin
   IntermediateFile := GenDir + PathDelim + ChangeFileExt(ExtractFileName(SourceFile), '.c');
   EmitterC := TDelSafeEmitterC.Create;
   Try
-    GeneratedCode := EmitterC.Generate(ModuleNode);
+    GeneratedCode := EmitterC.Generate(ModuleNode, GlobalFreestanding);
   Finally
     EmitterC.Free;
   End;
@@ -1470,7 +1522,7 @@ Begin
   IntermediateFile := GenDir + PathDelim + ChangeFileExt(ExtractFileName(SourceFile), '.c');
   EmitterC := TDelSafeEmitterC.Create;
   Try
-    GeneratedCode := EmitterC.Generate(ModuleNode);
+    GeneratedCode := EmitterC.Generate(ModuleNode, GlobalFreestanding);
   Finally
     EmitterC.Free;
   End;
@@ -1554,7 +1606,7 @@ Begin
   IntermediateFile := GenDir + PathDelim + ChangeFileExt(ExtractFileName(SourceFile), '.pas');
   EmitterPas := TDelSafeEmitterPascal.Create;
   Try
-    GeneratedCode := EmitterPas.Generate(ModuleNode, GlobalAsUnit, AsLibrary Or GlobalOptionSharedLib, GlobalSharedRuntime);
+    GeneratedCode := EmitterPas.Generate(ModuleNode, GlobalAsUnit, AsLibrary Or GlobalOptionSharedLib, GlobalSharedRuntime, GlobalFreestanding);
   Finally
     EmitterPas.Free;
   End;
@@ -1656,7 +1708,7 @@ End;
 
 Procedure EmitFile(Const SourceFile: String; TargetPascal: Boolean; Const CustomOutput: String;
                    Const CustomOutDir: String; AsUnit: Boolean; ToStdout: Boolean; Silent: Boolean;
-                   SharedRuntime: Boolean = False);
+                   SharedRuntime: Boolean = False; Freestanding: Boolean = False);
 Var 
   Source: string;
   Lexer: TDelSafeLexer;
@@ -1681,7 +1733,7 @@ Begin
     ModuleNode := Parser.ParseModule;
     TargetExt := 'pascal';
     if not TargetPascal then TargetExt := 'c';
-    ApplyCfgToModule(ModuleNode, GetCurrentOSName, TargetExt, False);
+    ApplyCfgToModule(ModuleNode, GetCurrentOSName, TargetExt, False, Freestanding);
 
     FileBase := ChangeFileExt(ExtractFileName(SourceFile), '');
     CleanBase := FileBase;
@@ -1702,13 +1754,14 @@ Begin
 
     Visited := TStringList.Create;
     Try
-      ResolveModuleImports(ModuleNode, ExtractFilePath(ExpandFileName(SourceFile)), Visited);
+      ResolveModuleImports(ModuleNode, ExtractFilePath(ExpandFileName(SourceFile)), Visited, nil, AsUnit And Freestanding);
     Finally
       Visited.Free;
     End;
 
     TypeChecker := TDelSafeTypeChecker.Create;
     Try
+      TypeChecker.Freestanding := Freestanding;
       TypeChecker.CheckModule(ModuleNode);
       BorrowChecker := TDelSafeBorrowChecker.Create(TypeChecker.Symbols);
       Try
@@ -1724,7 +1777,7 @@ Begin
     Begin
       EmitterPas := TDelSafeEmitterPascal.Create;
       Try
-        GeneratedCode := EmitterPas.Generate(ModuleNode, AsUnit, False, SharedRuntime);
+        GeneratedCode := EmitterPas.Generate(ModuleNode, AsUnit, False, SharedRuntime, Freestanding);
       Finally
         EmitterPas.Free;
       End;
@@ -1733,7 +1786,7 @@ Begin
     Begin
       EmitterC := TDelSafeEmitterC.Create;
       Try
-        GeneratedCode := EmitterC.Generate(ModuleNode);
+        GeneratedCode := EmitterC.Generate(ModuleNode, Freestanding);
       Finally
         EmitterC.Free;
       End;
@@ -2700,6 +2753,12 @@ Begin
 
       If LoadProjectConfig(ProjConfig) Then
         Begin
+          InitGlobalPaths;
+          If (Not GlobalFreestandingExplicit) And SameText(ProjConfig.Profile, 'freestanding') Then
+            GlobalFreestanding := True;
+          For I := 0 To High(ProjConfig.PathsDelSafe) Do
+            If ProjConfig.PathsDelSafe[I] <> '' Then
+              GlobalIncludePaths.Add(ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsDelSafe[I]));
           If EmitSource = '' Then
             EmitSource := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Entry, '/', PathDelim, [rfReplaceAll]);
           If Not HasTargetSpecified Then
@@ -2797,7 +2856,7 @@ Begin
         End;
 
       Try
-        EmitFile(EmitSource, EmitTargetPascal, EmitOut, EmitOutDir, EmitAsUnit, EmitToStdout, EmitSilent, GlobalSharedRuntime);
+        EmitFile(EmitSource, EmitTargetPascal, EmitOut, EmitOutDir, EmitAsUnit, EmitToStdout, EmitSilent, GlobalSharedRuntime, GlobalFreestanding);
         Halt(0);
       Except
         on E: EDelSafeBorrowError Do
@@ -3558,6 +3617,8 @@ If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'build') Or (LowerCase(
       GlobalOutCSrcDir := ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.Outputs.CSrcDir);
     If ProjConfig.Outputs.AsUnit Then
       GlobalAsUnit := True;
+    If (Not GlobalFreestandingExplicit) And SameText(ProjConfig.Profile, 'freestanding') Then
+      GlobalFreestanding := True;
 
     // Allow overriding flags such as --target=c, -o, -I, -Fu, etc. on the command line
     I := 2;

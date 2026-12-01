@@ -1,0 +1,11 @@
+// expect-error: E0312
+module unsafe_ptr_cast_fail;
+
+program Main;
+var
+    addr: USize;
+    p: ^UInt16;
+begin
+    addr := $B8000;
+    p := addr as ^UInt16;
+end unsafe_ptr_cast_fail.
