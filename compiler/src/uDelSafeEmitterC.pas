@@ -9130,9 +9130,14 @@ begin
   EmitSpawnDecls(True);
   if HasLocalPanic or (FLambdas.Count > 0) or (FSpawns.Count > 0) then Emit('');
 
+  // External declarations first (so functions can call private extern / extern asm routines)
+  for I := 0 to AModule.Functions.Count - 1 do
+    if FuncUsed[I] and TASTFunction(AModule.Functions[I]).IsExtern then
+      EmitFunction(TASTFunction(AModule.Functions[I]));
+
   // Functions
   for I := 0 to AModule.Functions.Count - 1 do
-    if FuncUsed[I] then
+    if FuncUsed[I] and (not TASTFunction(AModule.Functions[I]).IsExtern) then
       EmitFunction(TASTFunction(AModule.Functions[I]));
   EmitLambdaAndThunkDecls(False);
   EmitSpawnDecls(False);

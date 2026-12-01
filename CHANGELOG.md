@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a smart GitHub Actions `check` gate to skip scheduled `nightly` builds when `main` has no new commits since the last nightly build.
 
 ### Fixed
+- **Pascal Fixed-Array Element Mapping (`uDelSafeEmitterPascal.pas`)**: Passed fixed array element types through `EmitTypeRef` in `FormatPascalArrayType` so module variables/fields like `array[N] of RecordType` resolve to `array[0..N-1] of TRecordType` instead of unprefixed `RecordType`.
+- **C99 External Declaration Ordering (`uDelSafeEmitterC.pas`)**: Emitted `extern` / `extern asm` declarations ahead of non-external function definitions in generated `.c` units so `implementation` routines can invoke private external symbols without C99 implicit-declaration errors.
 - **Lexer (`extern asm` Declarations)**: Prevented `ScanAsmBlock` from triggering when `asm` immediately follows `extern` (`extern asm "symbol"`).
 - **Parser (Trailing Attributes After `const` Sections)**: Cleared per-item attributes on each constant iteration and forwarded trailing attributes/visibility modifiers (`@cfg(...)`, `@allow(...)`, etc.) to subsequent declarations instead of consuming them in `ParseConstSection`.
 

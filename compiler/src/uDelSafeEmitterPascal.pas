@@ -3222,7 +3222,7 @@ Begin
             Pos('^', T) = 1);
 End;
 
-Function FormatPascalArrayType(Const S: String): string;
+Function FormatPascalArrayType(Const S: String; Const MappedElem: String = ''): string;
 
 Var 
   P1, P2, I, DimVal: Integer;
@@ -3245,7 +3245,10 @@ Begin
             If I > 0 Then ResultDims := ResultDims + ', ';
             ResultDims := ResultDims + Format('0..%d', [DimVal - 1]);
           End;
-        Result := Format('array[%s] of %s', [ResultDims, Trim(ElemPart)]);
+        If MappedElem <> '' Then
+          Result := Format('array[%s] of %s', [ResultDims, MappedElem])
+        Else
+          Result := Format('array[%s] of %s', [ResultDims, Trim(ElemPart)]);
       Finally
         DimsList.Free;
     End;
@@ -3336,7 +3339,12 @@ Begin
   Else If Pos('Result', AType) = 1 Then
          Result := 'TResultDoubleError'
   Else If Pos('array[', AType) = 1 Then
-         Result := FormatPascalArrayType(AType)
+  Begin
+    If Pos('] of ', AType) > 0 Then
+      Result := FormatPascalArrayType(AType, EmitTypeRef(Trim(Copy(AType, Pos('] of ', AType) + 5, Length(AType)))))
+    Else
+      Result := FormatPascalArrayType(AType);
+  End
   Else If Pos('set of ', AType) = 1 Then
          Result := 'set of ' + EmitTypeRef(Trim(Copy(AType, 8, Length(AType))))
   Else If Pos('Box<', AType) > 0 Then

@@ -1,6 +1,8 @@
 // expect-emit-pascal: unit baremetal_unit_test;
 // expect-emit-pascal: {$ASMMODE INTEL}
 // expect-emit-pascal:   freestanding_ports_helper;
+// expect-emit-pascal: array[0..1] of TIdtGate
+// expect-emit-pascal: external name 'priv_nop';
 // expect-emit-pascal: HEX_CHARS: PChar = '0123456789ABCDEF';
 // expect-emit-pascal: Exit(PChar('freestanding'#0));
 // expect-emit-pascal: cdecl; external name 'boot_halt';
@@ -10,6 +12,8 @@
 // forbid-emit-pascal: Classes
 // forbid-emit-pascal: 'hosted'
 // expect-emit-c: #include "baremetal_unit_test.h"
+// expect-emit-c: static TIdtGate Gates[2];
+// expect-emit-c: extern void PrivNop(void) __asm__("priv_nop");
 // expect-emit-c: __asm__ volatile (
 // expect-emit-c: static const char* const HEX_CHARS = "0123456789ABCDEF";
 // expect-emit-c: DelSafePanic(
@@ -25,6 +29,7 @@
 // expect-header-c: __asm__("boot_halt");
 // forbid-header-c: #include <stdio.h>
 // forbid-header-c: HEX_CHARS
+// forbid-header-c: PrivNop
 module baremetal_unit_test;
 
 interface
@@ -49,6 +54,11 @@ implementation
 
 const
     HEX_CHARS: CStr = "0123456789ABCDEF";
+
+extern asm "priv_nop" procedure PrivNop;
+
+var
+    Gates: array[2] of IdtGate;
 
 @cfg(freestanding)
 function ProfileTag return CStr is
@@ -118,6 +128,8 @@ begin
     end unsafe;
 
     CheckedStage(magic as Int32);
+    Gates[0].selector := $0008;
+    PrivNop();
     HelperOutB(port, (magic and $FF) as UInt8);
     HelperOutB(IO_BASE, (AddrOf(vgaPtr) and $FF) as UInt8);
     status := ReadIoPort(IO_BASE);
