@@ -411,3 +411,72 @@ This document tracks the official development status of the compiler toolchain a
 - [ ] **62.4 Freestanding Atomics & Memory Fences**: Intrinsics (`AtomicLoad`, `AtomicStore`, `AtomicFetchAdd`, `AtomicCompareExchange`, and memory barriers) available under `--freestanding` without hosted OS threading headers for spinlocks, IRQ-safe queues, and SMP.
 - [ ] **62.5 Zero-Allocation Views & Layout Introspection**: Non-owning `Span<T>` / `Slice<T>` (pointer + length with bounds checks) and `comptime` `AlignOf(T)` / `OffsetOf(T, field)` for Multiboot, ACPI, and wire-format parsing without heap allocation.
 - [ ] **62.6 Unions & Hardware Descriptor Ergonomics**: `union` records and optional bitfield/bit-layout helpers for PTEs, GDT/IDT descriptors, and PCI/network headers.
+
+---
+
+### 📋 Phase 63: Library Scaffolding (`--lib`) & Remote `delsafe-ecosystem` Registry Sync (Planned)
+
+> **Goal**: Transition `delsafec search` and `delsafec pkg add <name>` from local-only `~/.delsafe/registry/` storage to live synchronization with `affonsoelias/delsafe-ecosystem` and real cryptographic lockfile tracking.
+
+- [ ] **63.1 Library Project Template (`delsafec new --lib <name>`)**:
+  - Scaffold library modules directly as structured Units (`interface ... implementation ... end <name>.`), pre-populate `delsafe.json` (`author`, `license`, `repository`, `paths.delsafe`), generate `LICENSE`, and emit `tests/<name>_test.dels` importing the library unit.
+- [ ] **63.2 Remote Registry Client (`uDelSafeRegistry.pas`)**:
+  - Fetch and cache `https://raw.githubusercontent.com/affonsoelias/delsafe-ecosystem/main/registry/index.json` (overridable via `--registry=` or `DELSAFE_REGISTRY_URL`) with offline cache fallback and removal of hardcoded mock registry entries.
+  - Extend `registry/index.json` entries with real package origins (`git` + `tag`/`commit` + optional monorepo `subdir`, or `tarball_url` + `sha256`).
+- [ ] **63.3 Real Lockfile Digests & SemVer Conflict Detection (`uDelSafeProject.pas`)**:
+  - Record actual Git commit SHAs and computed SHA-256 package checksums in `delsafe.lock` for registry packages (instead of placeholder `"verified"`), enforce checksum verification in `delsafec pkg audit`, and detect incompatible SemVer ranges across transitive dependencies.
+
+---
+
+### 📋 Phase 64: Automated Package Publishing (`delsafec pkg publish`) & Ecosystem CI (Planned)
+
+- [ ] **64.1 Pre-Publish Validation Gate**:
+  - Verify required `delsafe.json` fields (`name`, SemVer `version`, `license`, `description`, `repository`, valid Unit `entry`), ensure a clean Git working tree and pushed `v<version>` tag (`git ls-remote`), and execute `--check-only` + `delsafec test --target=all` (opt-out via `--no-verify`).
+- [ ] **64.2 Remote vs. Local Publish Modes**:
+  - Scope `~/.delsafe/registry/` publishing explicitly to `--local` for offline testing.
+  - Default `delsafec pkg publish` generates the signed registry metadata entry and opens an automated Pull Request against `affonsoelias/delsafe-ecosystem` via `gh` CLI or `DELSAFE_REGISTRY_TOKEN`.
+- [ ] **64.3 `delsafe-ecosystem` PR Verification Workflow**:
+  - GitHub Actions workflow validating submitted `registry/index.json` entries by cloning the target tag, verifying SHA-256 checksums, and running `delsafec test --target=all` on Linux and Windows.
+
+---
+
+### 📋 Phase 65: FFI ABI Hardening & C Interoperability Enhancements (Planned)
+
+> **Goal**: Eliminate ABI mismatches and untyped assumptions when wrapping real-world C libraries (SQLite, Raylib, SDL2, OpenSSL, libpq, zlib) and exporting DelSafe libraries to C/C++/Python.
+
+- [ ] **65.1 Typed Foreign Signatures & ABI Scalar Aliases**:
+  - Replace the silent `Float64` fallback in `TDelSafeTypeChecker.InferForeignFunctionReturnType` with strict signature validation (requiring `extern c` / `extern pascal` declarations or `bindgen` definitions for foreign calls).
+  - Add standard C ABI scalar aliases (`CChar`, `CShort`, `CInt`, `CUInt`, `CLong`, `CULong`) complementing existing `CStr`, `USize`, and `ISize`.
+- [ ] **65.2 Layout Attributes, Variadics & Symbol Aliasing**:
+  - Add `@repr(C)` alongside `packed record` / `@packed` and `@align(N)` (Phase 62.2), building on typed C-ABI function pointers (Phase 62.3) and `union` support (Phase 62.6) for native callbacks (`sqlite3_exec`, Win32, GTK) and C structs.
+  - Support C variadic declarations (`extern c function snprintf(...; ...) return CInt;`, emitting `...` in C99 and `cdecl; varargs;` in FPC).
+  - Add `@link_name("c_symbol")` so DelSafe routines can expose idiomatic names while binding to exact external linker symbols (`__asm__` / FPC `external ... name '...'`), plus explicit static archive linking (`.a` / `.lib`).
+- [ ] **65.3 Safe `CStr` / `String` Ownership Boundaries**:
+  - Separate borrowed C strings (`CStr`) from DelSafe-managed `String` values with explicit conversion helpers (`CStrToString`, `StringAsCStr`) so C-returned `const char*` pointers are never leaked or double-freed.
+- [ ] **65.4 `delsafec emit-header` Fixes & Completeness (`uDelSafeHeaderGen.pas`)**:
+  - Fix `owBorrow` record parameters emitting by-value instead of `const T*` to match C99 emitter ABI.
+  - Emit fixed-size array fields inside `struct`, function-pointer callback parameters, exported `const` definitions, and Windows `stdcall` annotations.
+
+---
+
+### 📋 Phase 66: Automated Binding Generator (`delsafec bindgen`) (Planned)
+
+- [ ] **66.1 C Header Binding Generator (`delsafec bindgen <header.h>`)**:
+  - Leverage the host `clang` AST JSON output (`clang -Xclang -ast-dump=json -fsyntax-only`) to generate typed DelSafe Units (`.dels`) containing `record`, `enum`, `type` aliases, constants, and `extern c` declarations automatically.
+- [ ] **66.2 Pascal Unit Interface Generator (`delsafec bindgen --pascal <Unit.pas>`)**:
+  - Parse Free Pascal `interface` sections to generate typed `extern pascal` DelSafe wrapper units automatically.
+
+---
+
+### 📋 Phase 67: Advanced Free Pascal, Lazarus & BlaiseVue Interoperability (Planned)
+
+- [ ] **67.1 Lazarus `.lpk` & Boss Package Resolution (`delsafec pkg add-fpc`)**:
+  - Extend `ResolvePascalPackagePaths` (`uDelSafeToolchain.pas`) beyond `fppkg` / OPM folders to parse Lazarus `.lpk` XML manifests (`OtherUnitFiles`, `IncludeFiles`, `RequiredPackages`) and Boss (`boss.json` / `modules/`), unlocking Horse, ZeosLib, Synapse, Indy, DataSet-Serialize, and Lazarus component packs.
+- [ ] **67.2 Qualified `import pascal` & Typed External Pascal Classes**:
+  - Support `import pascal UnitName as Alias;` to avoid symbol collisions with DelSafe `std/` modules.
+  - Add typed `extern pascal` object/class bindings (`.Create`, methods, `.Free`) with explicit `const` (`borrow`), `var` (`mut borrow`), and `out` parameter mapping.
+  - Emit a clear compile-time diagnostic (`E0701`) when `import pascal` is compiled under `--target=c` without a `@cfg(target = "pascal")` guard.
+- [ ] **67.3 Seamless Consumption of DelSafe Units from Pascal / Lazarus / BlaiseVue**:
+  - Enforce strict visibility mapping (`pub` in `interface`, `priv` hidden in `implementation`) on `emit pascal --unit`.
+  - Add `delsafec emit pascal --lpk` to generate an installable Lazarus package (`.lpk`) bundling generated units and `uDelSafeRuntime.pas` (`--shared-runtime`).
+  - Add optional `--pascal-helpers` emission generating Object Pascal `record helper` types so UFCS DelSafe methods (`user.ToJSON`) work with dot-notation in Free Pascal.
