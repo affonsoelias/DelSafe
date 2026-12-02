@@ -843,7 +843,7 @@ Type
         End;
       Begin
         If Not UsesAtomicHelpers(RefText) Then Exit;
-        Emit('{$PUSH}{$ASMMODE INTEL}');
+        Emit('{$IFDEF CPUX86_64}{$PUSH}{$ASMMODE INTEL}{$ENDIF}');
         For I := 0 To 6 Do
         Begin
           Tag := Tags[I];
@@ -886,7 +886,7 @@ Type
             Else If Tag = 'USize' Then
               Emit('  {$IFDEF CPU64}Result := PtrUInt(InterlockedExchangeAdd64(PQWord(P)^, 0));{$ELSE}Result := PtrUInt(InterlockedExchangeAdd(PDWord(P)^, 0));{$ENDIF}')
             Else
-              Emit('  Result := InterlockedCompareExchange(PPointer(P)^, nil, nil);');
+              Emit('  Result := InterlockedCompareExchange(PPointer(P)^, Pointer(nil), Pointer(nil));');
             Emit('end;');
             Emit('{$ENDIF}');
             Emit('');
@@ -1079,7 +1079,7 @@ Type
         If Used('DelSafeCompilerFence') Then
         Begin
           Emit('procedure DelSafeCompilerFence;');
-          Emit('begin asm end; end;');
+          Emit('{$IFDEF CPUX86_64}begin asm end; end;{$ELSE}begin ReadWriteBarrier; end;{$ENDIF}');
           Emit('');
         End;
         If Used('DelSafeCpuRelax') Then
@@ -1088,7 +1088,7 @@ Type
           Emit('{$IFDEF CPUX86_64}begin asm pause end; end;{$ELSE}begin end;{$ENDIF}');
           Emit('');
         End;
-        Emit('{$POP}');
+        Emit('{$IFDEF CPUX86_64}{$POP}{$ENDIF}');
         Emit('');
       End;
 
@@ -7389,7 +7389,7 @@ Begin
          End
   Else If Stmt is TASTAsmStmt Then
          Begin
-           Emit('{$ASMMODE INTEL}');
+           Emit('{$IFDEF CPUX86_64}{$ASMMODE INTEL}{$ENDIF}{$IFDEF CPUI386}{$ASMMODE INTEL}{$ENDIF}');
            Emit('asm');
            IncIndent;
            Lines := TStringList.Create;
@@ -7868,7 +7868,7 @@ Begin
   If Func.IsNaked Then
     Begin
       If Not FFreestanding Then
-        Emit('{$ASMMODE INTEL}');
+        Emit('{$IFDEF CPUX86_64}{$ASMMODE INTEL}{$ENDIF}{$IFDEF CPUI386}{$ASMMODE INTEL}{$ENDIF}');
       Emit('asm');
       IncIndent;
       SkipNames := TStringList.Create;

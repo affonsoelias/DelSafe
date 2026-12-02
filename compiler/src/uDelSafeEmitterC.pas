@@ -6913,26 +6913,43 @@ begin
       EmitFreestandingIntelAsm(TASTAsmStmt(Stmt))
     else
     begin
-      Emit('__asm__ volatile (');
-      IncIndent;
-      if not FFreestanding then
-        Emit('".intel_syntax noprefix\n\t"');
       Lines := TStringList.Create;
       try
         Lines.Text := TASTAsmStmt(Stmt).AsmCode;
+        if not FFreestanding then
+          Emit('#if defined(__x86_64__) || defined(__i386__)');
+        Emit('__asm__ volatile (');
+        IncIndent;
+        if not FFreestanding then
+          Emit('".intel_syntax noprefix\n\t"');
         for J := 0 to Lines.Count - 1 do
         begin
           LineStr := Trim(Lines[J]);
           if LineStr <> '' then
             Emit('"' + StringReplace(StringReplace(LineStr, '\', '\\', [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '\n\t"');
         end;
+        if not FFreestanding then
+          Emit('".att_syntax prefix"');
+        DecIndent;
+        Emit(');');
+        if not FFreestanding then
+        begin
+          Emit('#else');
+          Emit('__asm__ volatile (');
+          IncIndent;
+          for J := 0 to Lines.Count - 1 do
+          begin
+            LineStr := Trim(Lines[J]);
+            if LineStr <> '' then
+              Emit('"' + StringReplace(StringReplace(LineStr, '\', '\\', [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '\n\t"');
+          end;
+          DecIndent;
+          Emit(');');
+          Emit('#endif');
+        end;
       finally
         Lines.Free;
       end;
-      if not FFreestanding then
-        Emit('".att_syntax prefix"');
-      DecIndent;
-      Emit(');');
     end;
   end
   else if Stmt is TASTMatchStmt then
