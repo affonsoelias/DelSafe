@@ -13,6 +13,16 @@
 // expect-emit-pascal: cdecl; external name 'boot_halt';
 // expect-emit-pascal: packed record
 // expect-emit-pascal: DelSafePanic(
+// expect-emit-pascal: noreturn;
+// expect-emit-pascal: nostackframe; assembler;
+// expect-emit-pascal: TDelSafeCFn_
+// expect-emit-pascal: TDelSafeSpan_
+// expect-emit-pascal: TDelSafeAlignProbe_
+// expect-emit-pascal: case Integer of
+// expect-emit-pascal: DelSafeBitInsert
+// expect-emit-pascal: DelSafeAtomicCas_UInt32
+// expect-emit-pascal: DelSafeMemoryFence
+// expect-emit-pascal: DelSafeCpuRelax
 // forbid-emit-pascal: SysUtils
 // forbid-emit-pascal: Classes
 // forbid-emit-pascal: 'hosted'
@@ -28,15 +38,32 @@
 // expect-emit-c: static const char* const HEX_CHARS = "0123456789ABCDEF";
 // expect-emit-c: DelSafePanic(
 // expect-emit-c: return "freestanding";
+// expect-emit-c: __attribute__((noreturn))
+// expect-emit-c: __attribute__((naked))
+// expect-emit-c: DelSafeCFn_
+// expect-emit-c: DelSafeSpan_
+// expect-emit-c: __alignof__(
+// expect-emit-c: DelSafeBitInsert
+// expect-emit-c: __atomic_compare_exchange_n
+// expect-emit-c: __atomic_thread_fence
+// expect-emit-c: DelSafeCpuRelax
 // forbid-emit-c: #include <stdio.h>
 // forbid-emit-c: #include <stdlib.h>
 // forbid-emit-c: #include <string.h>
+// forbid-emit-c: #include <stdatomic.h>
+// forbid-emit-c: #include <pthread.h>
 // forbid-emit-c: return "hosted";
 // expect-header-c: #include <stdint.h>
 // expect-header-c: #include "freestanding_ports_helper.h"
 // expect-header-c: __attribute__((packed))
 // expect-header-c: KernelEntry(
 // expect-header-c: __asm__("boot_halt");
+// expect-header-c: __attribute__((noreturn))
+// expect-header-c: DelSafeCFn_
+// expect-header-c: DelSafeSpan_
+// expect-header-c: offsetof(
+// expect-header-c: __alignof__(
+// expect-header-c: typedef union TPteEntry TPteEntry;
 // forbid-header-c: #include <stdio.h>
 // forbid-header-c: HEX_CHARS
 // forbid-header-c: PrivNop
@@ -55,10 +82,28 @@ type
         offsetMid: UInt16;
     end record;
 
+    IrqEntry = packed record
+        irq: UInt32;
+        handler: cdecl procedure(irq: UInt32);
+    end record;
+
+    PteEntry = packed union
+        raw: UInt64;
+        bytes: array[8] of UInt8;
+    end union;
+
+@noreturn
 extern asm "boot_halt" procedure BootHalt;
 
+@noreturn
 export cdecl procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32);
 export cdecl procedure KernelEntry(port: UInt16; magic: UInt32);
+export cdecl procedure IsrStub;
+function SumByteSpan(s: Span<UInt8>) return UInt8;
+
+const
+    IDT_FLAGS_OFF: USize = OffsetOf(IdtGate, flags);
+    IDT_ALIGN: USize = AlignOf(IdtGate);
 
 implementation
 
@@ -105,6 +150,7 @@ begin
     Assert(step >= 1);
 end CheckedStage;
 
+@noreturn
 export cdecl procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32) is
 var
     dummy: Char;
@@ -128,6 +174,15 @@ var
     status: UInt8;
     cell: UInt16;
     ch: Char;
+    irqEntry: IrqEntry;
+    cb: cdecl procedure(irq: UInt32);
+    scratch: array[4] of UInt8;
+    sp: Span<UInt8>;
+    sumB: UInt8;
+    pte: PteEntry;
+    pteLo: UInt8;
+    spinLock: UInt32;
+    ticket: UInt32;
 begin
     gate.offsetLow := $1234;
     gate.selector := $0008;
@@ -156,6 +211,66 @@ begin
     if (ch = '\0') and (tag[0] = '\0') then
         BootHalt();
     end if;
+    cb := DefaultIrqHandler;
+    irqEntry.irq := 32;
+    irqEntry.handler := cb;
+    irqEntry.handler(irqEntry.irq);
+
+    scratch[0] := 1;
+    scratch[1] := 2;
+    scratch[2] := 3;
+    scratch[3] := 4;
+    sp := SpanFromArray(scratch);
+    sp[1] := (IDT_FLAGS_OFF and $FF) as UInt8;
+    sp[2] := ((IDT_ALIGN + AlignOf(UInt64)) and $FF) as UInt8;
+    sumB := SumByteSpan(SubSpan(sp, 1, 2));
+    HelperOutB(IO_BASE, sumB);
+
+    pte.raw := BitInsert(BitSet(0, 0), 12, 20, $B8);
+    unsafe
+        pteLo := pte.bytes[0];
+        HelperOutB(IO_BASE, pteLo xor (BitExtract(pte.raw, 12, 20) as UInt8));
+    end unsafe;
+
+    spinLock := 0;
+    unsafe
+        while not AtomicCompareExchange<UInt32>(@spinLock, 0, 1) do
+            CpuRelax();
+        end while;
+    end unsafe;
+    MemoryFence();
+    unsafe
+        ticket := AtomicFetchAdd<UInt32>(@spinLock, 0);
+        AtomicStore<UInt32>(@spinLock, 0);
+    end unsafe;
+    CompilerFence();
+    HelperOutB(IO_BASE, (ticket and $FF) as UInt8);
 end KernelEntry;
+
+function SumByteSpan(s: Span<UInt8>) return UInt8 is
+var
+    acc: UInt8;
+    b: UInt8;
+begin
+    acc := 0;
+    for b in s do
+        acc := acc + b;
+    end for;
+    return acc;
+end SumByteSpan;
+
+cdecl procedure DefaultIrqHandler(irq: UInt32) is
+begin
+    HelperOutB(IO_BASE, (irq and $FF) as UInt8);
+end DefaultIrqHandler;
+
+@naked
+export cdecl procedure IsrStub is
+begin
+    asm
+        nop
+        ret
+    end asm;
+end IsrStub;
 
 end baremetal_unit_test.

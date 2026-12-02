@@ -439,6 +439,7 @@ type
     ConcreteGenericArgs: TStringList;
     CfgCondition: string;
     IsPacked: Boolean;
+    IsUnion: Boolean;
     AlignBytes: Integer;
     constructor Create(ALine, ACol: Integer; const AName: string);
     destructor Destroy; override;
@@ -555,6 +556,9 @@ type
     IsExtern: Boolean;
     IsAsync: Boolean;
     IsExport: Boolean;
+    IsCdecl: Boolean;
+    IsNoReturn: Boolean;
+    IsNaked: Boolean;
     InlineMode: string;        // 'always', 'never', ''
     IsCold: Boolean;
     AlignBytes: Integer;
@@ -1730,6 +1734,7 @@ begin
   ConcreteGenericArgs := TStringList.Create;
   CfgCondition := '';
   IsPacked := False;
+  IsUnion := False;
   AlignBytes := 0;
 end;
 
@@ -1758,6 +1763,7 @@ var
   PackedTag: string;
 begin
   if IsPacked then PackedTag := ' [packed]' else PackedTag := '';
+  if IsUnion then PackedTag := PackedTag + ' [union]';
   if Derives.Count > 0 then
     Result := MakeIndent(Indent) + Format('Record Type: %s%s [derive(%s)]', [Name, PackedTag, Derives.CommaText])
   else
@@ -1977,6 +1983,9 @@ begin
   IsExtern := False;
   IsAsync := False;
   IsExport := False;
+  IsCdecl := False;
+  IsNoReturn := False;
+  IsNaked := False;
   InlineMode := '';
   IsCold := False;
   AlignBytes := 0;

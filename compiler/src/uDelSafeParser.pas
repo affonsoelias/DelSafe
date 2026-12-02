@@ -18,6 +18,8 @@ type
     CfgCondition: string;
     InlineMode: string;
     IsCold: Boolean;
+    IsNoReturn: Boolean;
+    IsNaked: Boolean;
     IsPacked: Boolean;
     AlignBytes: Integer;
     SectionName: string;
@@ -68,7 +70,7 @@ type
     procedure ParseConstSection(AModule: TASTModule); overload;
     procedure ParseTypeSection(AModule: TASTModule; var SectionAttrs: TParsedAttributes); overload;
     procedure ParseTypeSection(AModule: TASTModule); overload;
-    function ParseRecordDecl(const AName: string; ALine, ACol: Integer): TASTRecordDecl;
+    function ParseRecordDecl(const AName: string; ALine, ACol: Integer; IsUnion: Boolean = False): TASTRecordDecl;
     function ParseEnumDecl(const AName: string; ALine, ACol: Integer): TASTEnumDecl;
     function ParseTraitDecl(const AName: string; ALine, ACol: Integer): TASTTraitDecl;
     function ParseImplDecl: TASTImplDecl;
@@ -248,6 +250,39 @@ begin
     end;
     Exit;
   end;
+  if Match(tokCdecl) or
+     (Check(tokExtern) and (FPeekTok.Kind = tokIdentifier) and SameText(FPeekTok.Value, 'c')) then
+  begin
+    if Check(tokExtern) then
+    begin
+      Advance; // consume 'extern'
+      Advance; // consume 'c'
+    end;
+    if Match(tokFunction) then
+    begin
+      Expect(tokLParen, 'Expected "(" after "function" in C-ABI function pointer type');
+      ParamsStr := ParseFnTypeParamList;
+      Expect(tokRParen, 'Expected ")" to close C-ABI function pointer parameters');
+      if (not Match(tokReturn)) and (not Match(tokColon)) then
+        raise EDelSafeParserError.Create('Expected "return <Type>" or ": <Type>" in C-ABI function pointer type', FCurTok.Line, FCurTok.Col);
+      RetT := ParseTypeRef();
+      Result := 'cfn(' + ParamsStr + ') -> ' + RetT;
+      Exit;
+    end
+    else if Match(tokProcedure) then
+    begin
+      ParamsStr := '';
+      if Match(tokLParen) then
+      begin
+        ParamsStr := ParseFnTypeParamList;
+        Expect(tokRParen, 'Expected ")" to close C-ABI procedure pointer parameters');
+      end;
+      Result := 'cfn(' + ParamsStr + ') -> Void';
+      Exit;
+    end
+    else
+      raise EDelSafeParserError.Create('Expected "function" or "procedure" after "cdecl" / "extern c" in type', FCurTok.Line, FCurTok.Col);
+  end;
   if Match(tokFunction) then
   begin
     Expect(tokLParen, 'Expected "(" after "function" in function type');
@@ -377,15 +412,23 @@ begin
     AModule.Imports.Add(ImportName);
 end;
 
-function TDelSafeParser.ParseRecordDecl(const AName: string; ALine, ACol: Integer): TASTRecordDecl;
+function TDelSafeParser.ParseRecordDecl(const AName: string; ALine, ACol: Integer; IsUnion: Boolean): TASTRecordDecl;
 var
   FieldName, FieldType, FDoc: string;
   FLine, FCol: Integer;
   FieldNode: TASTRecordField;
   FHasVis, FIsPub: Boolean;
 begin
-  Expect(tokRecord);
+  if IsUnion then
+  begin
+    if not (Check(tokIdentifier) and SameText(FCurTok.Value, 'union')) then
+      Expect(tokRecord, 'Expected "union" declaration');
+    Advance;
+  end
+  else
+    Expect(tokRecord);
   Result := TASTRecordDecl.Create(ALine, ACol, AName);
+  Result.IsUnion := IsUnion;
   try
     while not Check(tokEnd) and not Check(tokEOF) do
     begin
@@ -415,8 +458,18 @@ begin
       FieldNode.IsPublic := FIsPub;
       Result.Fields.Add(FieldNode);
     end;
-    Expect(tokEnd, 'Expected "end record;" to close record');
-    Expect(tokRecord, 'Expected "record" after "end" to close record');
+    if IsUnion then
+    begin
+      Expect(tokEnd, 'Expected "end union;" to close union');
+      if not (Check(tokIdentifier) and SameText(FCurTok.Value, 'union')) then
+        Expect(tokIdentifier, 'Expected "union" after "end" to close union');
+      Advance;
+    end
+    else
+    begin
+      Expect(tokEnd, 'Expected "end record;" to close record');
+      Expect(tokRecord, 'Expected "record" after "end" to close record');
+    end;
   except
     Result.Free;
     raise;
@@ -475,6 +528,8 @@ begin
   Attrs.CfgCondition := '';
   Attrs.InlineMode := '';
   Attrs.IsCold := False;
+  Attrs.IsNoReturn := False;
+  Attrs.IsNaked := False;
   Attrs.IsPacked := False;
   Attrs.AlignBytes := 0;
   Attrs.SectionName := '';
@@ -491,6 +546,8 @@ begin
   Attrs.CfgCondition := '';
   Attrs.InlineMode := '';
   Attrs.IsCold := False;
+  Attrs.IsNoReturn := False;
+  Attrs.IsNaked := False;
   Attrs.IsPacked := False;
   Attrs.AlignBytes := 0;
   Attrs.SectionName := '';
@@ -524,6 +581,10 @@ begin
     Dst.InlineMode := Src.InlineMode;
   if Src.IsCold then
     Dst.IsCold := True;
+  if Src.IsNoReturn then
+    Dst.IsNoReturn := True;
+  if Src.IsNaked then
+    Dst.IsNaked := True;
   if Src.IsPacked then
     Dst.IsPacked := True;
   if Src.AlignBytes > 0 then
@@ -617,6 +678,14 @@ begin
         Advance;
       Expect(tokRParen, 'Expected ")" to close cold');
     end;
+  end
+  else if SameText(AttrId, 'noreturn') then
+  begin
+    Attrs.IsNoReturn := True;
+  end
+  else if SameText(AttrId, 'naked') then
+  begin
+    Attrs.IsNaked := True;
   end
   else if SameText(AttrId, 'packed') then
   begin
@@ -857,7 +926,7 @@ var
   MapDecl: TASTMapDecl;
   AliasDecl: TASTTypeAliasDecl;
   CurrentAttrs: TParsedAttributes;
-  SecHasVis, SecIsPub, ItemHasVis, ItemIsPub, RecIsPacked: Boolean;
+  SecHasVis, SecIsPub, ItemHasVis, ItemIsPub, RecIsPacked, RecIsUnion: Boolean;
   GenParams: TStringList;
 begin
   Expect(tokType);
@@ -910,7 +979,10 @@ begin
         if EffectiveCfg = '' then
           EffectiveCfg := SectionAttrs.CfgCondition;
 
-        if (Check(tokIdentifier) and SameText(FCurTok.Value, 'packed') and (FPeekTok.Kind = tokRecord)) or Check(tokRecord) then
+        if (Check(tokIdentifier) and SameText(FCurTok.Value, 'packed') and
+            ((FPeekTok.Kind = tokRecord) or ((FPeekTok.Kind = tokIdentifier) and SameText(FPeekTok.Value, 'union')))) or
+           Check(tokRecord) or
+           (Check(tokIdentifier) and SameText(FCurTok.Value, 'union')) then
         begin
           RecIsPacked := CurrentAttrs.IsPacked or SectionAttrs.IsPacked;
           if Check(tokIdentifier) and SameText(FCurTok.Value, 'packed') then
@@ -918,7 +990,8 @@ begin
             RecIsPacked := True;
             Advance;
           end;
-          RecDecl := ParseRecordDecl(TypeName, TLine, TCol);
+          RecIsUnion := Check(tokIdentifier) and SameText(FCurTok.Value, 'union');
+          RecDecl := ParseRecordDecl(TypeName, TLine, TCol, RecIsUnion);
           RecDecl.IsPacked := RecIsPacked;
           if CurrentAttrs.AlignBytes > 0 then
             RecDecl.AlignBytes := CurrentAttrs.AlignBytes
@@ -1388,7 +1461,7 @@ var
   FuncName, ReturnType, ParamType, FDoc, CloseName: string;
   FLine, FCol, I, PLine, PCol: Integer;
   Ownership: TOwnershipKind;
-  IsProc, IsExt, IsAsyncFunc, IsExportFunc, HasContracts: Boolean;
+  IsProc, IsExt, IsAsyncFunc, IsExportFunc, IsCdeclFunc, HasContracts: Boolean;
   FHasVis, FIsPub: Boolean;
   ExtLib, ExtAbi, ExportAbi: string;
   ParamNames: TStringList;
@@ -1399,7 +1472,7 @@ var
       Result := Check(tokVar) or Check(tokLet) or Check(tokBegin) or Check(tokEnd) or
                 Check(tokFunction) or Check(tokProcedure) or Check(tokType) or Check(tokConst) or
                 Check(tokTrait) or Check(tokImplementation) or Check(tokProgram) or Check(tokExtern) or
-                Check(tokExport) or Check(tokAsync) or Check(tokPub) or Check(tokPriv) or
+                Check(tokExport) or Check(tokCdecl) or Check(tokAsync) or Check(tokPub) or Check(tokPriv) or
                 Check(tokImpl) or Check(tokSemicolon) or Check(tokAt) or Check(tokLBracket) or
                 Check(tokEOF);
     end;
@@ -1432,13 +1505,14 @@ begin
   IsExt := False;
   IsAsyncFunc := False;
   IsExportFunc := False;
+  IsCdeclFunc := False;
   FHasVis := Attrs.HasVis;
   FIsPub := Attrs.IsPublic;
   ExtLib := '';
   ExtAbi := 'c';
   ExportAbi := 'cdecl';
 
-  while Check(tokAsync) or Check(tokExtern) or Check(tokExport) or Check(tokPub) or Check(tokPriv) do
+  while Check(tokAsync) or Check(tokExtern) or Check(tokExport) or Check(tokCdecl) or Check(tokPub) or Check(tokPriv) do
   begin
     if Match(tokPub) then
     begin
@@ -1460,6 +1534,13 @@ begin
       if (FDoc = '') and (FCurTok.DocComment <> '') then
         FDoc := FCurTok.DocComment;
     end
+    else if Match(tokCdecl) then
+    begin
+      IsCdeclFunc := True;
+      ExportAbi := 'cdecl';
+      if (FDoc = '') and (FCurTok.DocComment <> '') then
+        FDoc := FCurTok.DocComment;
+    end
     else if Match(tokExport) then
     begin
       IsExportFunc := True;
@@ -1468,13 +1549,16 @@ begin
       if Match(tokCdecl) or (Check(tokIdentifier) and SameText(FCurTok.Value, 'cdecl')) then
       begin
         if Check(tokIdentifier) then Advance;
+        IsCdeclFunc := True;
         ExportAbi := 'cdecl';
       end
       else if Check(tokIdentifier) and SameText(FCurTok.Value, 'stdcall') then
       begin
         Advance;
         ExportAbi := 'stdcall';
-      end;
+      end
+      else
+        IsCdeclFunc := True;
     end
     else if Match(tokExtern) then
     begin
@@ -1510,6 +1594,9 @@ begin
   Result.IsAsync := IsAsyncFunc;
   Result.IsExtern := IsExt;
   Result.IsExport := IsExportFunc;
+  Result.IsCdecl := IsCdeclFunc;
+  Result.IsNoReturn := Attrs.IsNoReturn;
+  Result.IsNaked := Attrs.IsNaked;
   Result.ExternLib := ExtLib;
   Result.ExternAbi := ExtAbi;
   Result.ExportAbi := ExportAbi;
@@ -1610,10 +1697,12 @@ begin
       begin
         if not Match(tokExport) then Advance;
         Result.IsExport := True;
+        Result.IsCdecl := True;
       end
       else if Match(tokCdecl) or (Check(tokIdentifier) and SameText(FCurTok.Value, 'cdecl')) then
       begin
         if not Match(tokCdecl) then Advance;
+        Result.IsCdecl := True;
         Result.ExportAbi := 'cdecl';
       end
       else if Check(tokIdentifier) and SameText(FCurTok.Value, 'stdcall') then
@@ -3024,7 +3113,7 @@ begin
           Result.Traits.Add(TraitNode);
           ClearAttributes(PendingAttrs);
         end
-        else if Check(tokFunction) or Check(tokProcedure) or Check(tokExtern) or Check(tokAsync) or Check(tokExport) then
+        else if Check(tokFunction) or Check(tokProcedure) or Check(tokExtern) or Check(tokAsync) or Check(tokExport) or Check(tokCdecl) then
         begin
           PendingAttrs.HasVis := True;
           PendingAttrs.IsPublic := True;
@@ -3096,7 +3185,7 @@ begin
           Result.Impls.Add(ParseImplDecl);
           ClearAttributes(PendingAttrs);
         end
-        else if Check(tokFunction) or Check(tokProcedure) or Check(tokExtern) or Check(tokAsync) or Check(tokExport) then
+        else if Check(tokFunction) or Check(tokProcedure) or Check(tokExtern) or Check(tokAsync) or Check(tokExport) or Check(tokCdecl) then
         begin
           ImplFunc := ParseFunction(False, PendingAttrs, False);
           ClearAttributes(PendingAttrs);
@@ -3148,8 +3237,11 @@ begin
             if ImplFunc.DocComment = '' then
               ImplFunc.DocComment := StubFunc.DocComment;
             if StubFunc.IsExport then ImplFunc.IsExport := True;
+            if StubFunc.IsCdecl then ImplFunc.IsCdecl := True;
             if ImplFunc.InlineMode = '' then ImplFunc.InlineMode := StubFunc.InlineMode;
             if StubFunc.IsCold then ImplFunc.IsCold := True;
+            if StubFunc.IsNoReturn then ImplFunc.IsNoReturn := True;
+            if StubFunc.IsNaked then ImplFunc.IsNaked := True;
             if ImplFunc.AlignBytes = 0 then ImplFunc.AlignBytes := StubFunc.AlignBytes;
             if ImplFunc.SectionName = '' then ImplFunc.SectionName := StubFunc.SectionName;
             if ImplFunc.CfgCondition = '' then ImplFunc.CfgCondition := StubFunc.CfgCondition;
@@ -3259,7 +3351,7 @@ begin
           Result.Impls.Add(ParseImplDecl);
           ClearAttributes(PendingAttrs);
         end
-        else if Check(tokFunction) or Check(tokProcedure) or Check(tokExtern) or Check(tokAsync) or Check(tokExport) then
+        else if Check(tokFunction) or Check(tokProcedure) or Check(tokExtern) or Check(tokAsync) or Check(tokExport) or Check(tokCdecl) then
         begin
           Result.Functions.Add(ParseFunction(False, PendingAttrs, False));
           ClearAttributes(PendingAttrs);

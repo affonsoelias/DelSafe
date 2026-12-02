@@ -1,0 +1,151 @@
+module atomic_and_fence_test;
+
+type
+    TNode = record
+        id: Int32;
+    end record;
+
+procedure SpinAcquire(lockPtr: ^UInt32) is
+begin
+    unsafe
+        while not AtomicCompareExchange<UInt32>(lockPtr, 0, 1) do
+            CpuRelax();
+        end while;
+    end unsafe;
+    MemoryFence();
+end SpinAcquire;
+
+procedure SpinRelease(lockPtr: ^UInt32) is
+begin
+    WriteFence();
+    unsafe
+        AtomicStore<UInt32>(lockPtr, 0);
+    end unsafe;
+end SpinRelease;
+
+program Main;
+var
+    a32: Int32;
+    u32: UInt32;
+    a64: Int64;
+    u64: UInt64;
+    isz: ISize;
+    usz: USize;
+    rawPtr: Pointer;
+    head: ^TNode;
+    n1: TNode;
+    n2: TNode;
+    spinLock: UInt32;
+    old32: Int32;
+    oldu32: UInt32;
+    old64: Int64;
+    oldu64: UInt64;
+    oldIsz: ISize;
+    oldUsz: USize;
+    loadedNode: ^TNode;
+    ok: Bool;
+begin
+    // Safe barriers outside unsafe block
+    MemoryFence();
+    ReadFence();
+    WriteFence();
+    CompilerFence();
+    CpuRelax();
+
+    // Int32 atomics
+    a32 := 10;
+    unsafe
+        Assert(AtomicLoad<Int32>(@a32) = 10, "AtomicLoad Int32 initial");
+        AtomicStore<Int32>(@a32, -5);
+        Assert(AtomicLoad<Int32>(@a32) = -5, "AtomicLoad Int32 after store");
+        old32 := AtomicExchange<Int32>(@a32, 100);
+        Assert(old32 = -5, "AtomicExchange Int32 old");
+        old32 := AtomicFetchAdd<Int32>(@a32, 25);
+        Assert(old32 = 100, "AtomicFetchAdd Int32 old");
+        Assert(AtomicLoad<Int32>(@a32) = 125, "AtomicFetchAdd Int32 new");
+        old32 := AtomicFetchSub<Int32>(@a32, 30);
+        Assert(old32 = 125, "AtomicFetchSub Int32 old");
+        Assert(AtomicLoad<Int32>(@a32) = 95, "AtomicFetchSub Int32 new");
+        ok := AtomicCompareExchange<Int32>(@a32, 77, 200);
+        Assert(not ok, "AtomicCompareExchange Int32 mismatch should fail");
+        Assert(AtomicLoad<Int32>(@a32) = 95, "AtomicCompareExchange Int32 unchanged on fail");
+        ok := AtomicCompareExchange<Int32>(@a32, 95, 200);
+        Assert(ok, "AtomicCompareExchange Int32 match should succeed");
+        Assert(AtomicLoad<Int32>(@a32) = 200, "AtomicCompareExchange Int32 updated");
+    end unsafe;
+
+    // UInt32 atomics + kernel spinlock helper
+    u32 := 1;
+    unsafe
+        Assert(AtomicLoad<UInt32>(@u32) = 1, "AtomicLoad UInt32");
+        oldu32 := AtomicFetchAdd<UInt32>(@u32, 9);
+        Assert(oldu32 = 1, "AtomicFetchAdd UInt32 old");
+        oldu32 := AtomicFetchSub<UInt32>(@u32, 4);
+        Assert(oldu32 = 10, "AtomicFetchSub UInt32 old");
+        Assert(AtomicLoad<UInt32>(@u32) = 6, "AtomicFetchSub UInt32 new");
+    end unsafe;
+
+    spinLock := 0;
+    SpinAcquire(@spinLock);
+    unsafe
+        Assert(AtomicLoad<UInt32>(@spinLock) = 1, "Spinlock acquired");
+    end unsafe;
+    SpinRelease(@spinLock);
+    unsafe
+        Assert(AtomicLoad<UInt32>(@spinLock) = 0, "Spinlock released");
+    end unsafe;
+
+    // Int64 & UInt64 atomics
+    a64 := 1000;
+    u64 := $1000000000000000;
+    unsafe
+        old64 := AtomicFetchAdd<Int64>(@a64, -250);
+        Assert(old64 = 1000, "AtomicFetchAdd Int64 old");
+        Assert(AtomicLoad<Int64>(@a64) = 750, "AtomicFetchAdd Int64 new");
+        Assert(AtomicCompareExchange<Int64>(@a64, 750, -9000), "AtomicCompareExchange Int64 ok");
+        Assert(AtomicLoad<Int64>(@a64) = -9000, "AtomicCompareExchange Int64 new");
+
+        Assert(AtomicLoad<UInt64>(@u64) = $1000000000000000, "AtomicLoad UInt64 high value");
+        oldu64 := AtomicFetchAdd<UInt64>(@u64, $1234);
+        Assert(oldu64 = $1000000000000000, "AtomicFetchAdd UInt64 old");
+        Assert(AtomicLoad<UInt64>(@u64) = $1000000000001234, "AtomicFetchAdd UInt64 new");
+        oldu64 := AtomicFetchSub<UInt64>(@u64, $234);
+        Assert(oldu64 = $1000000000001234, "AtomicFetchSub UInt64 old");
+        Assert(AtomicLoad<UInt64>(@u64) = $1000000000001000, "AtomicFetchSub UInt64 new");
+    end unsafe;
+
+    // ISize & USize atomics
+    isz := -40;
+    usz := 512;
+    unsafe
+        oldIsz := AtomicFetchAdd<ISize>(@isz, 100);
+        Assert(oldIsz = -40, "AtomicFetchAdd ISize old");
+        Assert(AtomicLoad<ISize>(@isz) = 60, "AtomicFetchAdd ISize new");
+
+        oldUsz := AtomicFetchSub<USize>(@usz, 12);
+        Assert(oldUsz = 512, "AtomicFetchSub USize old");
+        Assert(AtomicLoad<USize>(@usz) = 500, "AtomicFetchSub USize new");
+    end unsafe;
+
+    // Pointer and typed pointer (^T) atomics
+    n1 := TNode(11);
+    n2 := TNode(22);
+    rawPtr := nil;
+    head := nil;
+    unsafe
+        Assert(AtomicLoad<Pointer>(@rawPtr) = nil, "AtomicLoad Pointer nil");
+        Assert(AtomicCompareExchange<Pointer>(@rawPtr, nil, @n1), "AtomicCas Pointer nil -> n1");
+        Assert(AtomicLoad<Pointer>(@rawPtr) = @n1, "AtomicLoad Pointer n1");
+        Assert(AtomicExchange<Pointer>(@rawPtr, @n2) = @n1, "AtomicExchange Pointer n1 -> n2");
+
+        Assert(AtomicCompareExchange<^TNode>(@head, nil, @n1), "AtomicCas ^TNode nil -> n1");
+        loadedNode := AtomicExchange<^TNode>(@head, @n2);
+        Assert(loadedNode^.id = 11, "AtomicExchange ^TNode returned n1");
+        loadedNode := AtomicLoad<^TNode>(@head);
+        Assert(loadedNode^.id = 22, "AtomicLoad ^TNode now n2");
+    end unsafe;
+
+    ReadFence();
+    CompilerFence();
+    PrintLn("atomic_and_fence_test: OK");
+end atomic_and_fence_test.

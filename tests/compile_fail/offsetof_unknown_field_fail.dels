@@ -1,0 +1,15 @@
+// expect-error: E0599
+module offsetof_unknown_field_fail;
+
+type
+    THeader = packed record
+        magic: UInt32;
+        flags: UInt16;
+    end record;
+
+program Main;
+var
+    off: USize;
+begin
+    off := OffsetOf(THeader, nonexistent);
+end offsetof_unknown_field_fail.

@@ -243,6 +243,29 @@ begin
   FGlobalScope.Define(TSymbol.Create('AddrOf', skFunction, 'USize', 0, 0));
   FGlobalScope.Define(TSymbol.Create('VolatileRead', skFunction, 'Any', 0, 0));
   FGlobalScope.Define(TSymbol.Create('VolatileWrite', skFunction, 'Void', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('AlignOf', skFunction, 'USize', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('OffsetOf', skFunction, 'USize', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SpanFromPtr', skFunction, 'Any', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SpanFromArray', skFunction, 'Any', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('AsSpan', skFunction, 'Any', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SubSpan', skFunction, 'Any', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('BitMask', skFunction, 'UInt64', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('BitTest', skFunction, 'Bool', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('BitSet', skFunction, 'UInt64', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('BitClear', skFunction, 'UInt64', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('BitExtract', skFunction, 'UInt64', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('BitInsert', skFunction, 'UInt64', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('AtomicLoad', skFunction, 'Any', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('AtomicStore', skFunction, 'Void', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('AtomicExchange', skFunction, 'Any', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('AtomicFetchAdd', skFunction, 'Any', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('AtomicFetchSub', skFunction, 'Any', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('AtomicCompareExchange', skFunction, 'Bool', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('MemoryFence', skFunction, 'Void', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('ReadFence', skFunction, 'Void', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('WriteFence', skFunction, 'Void', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('CompilerFence', skFunction, 'Void', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('CpuRelax', skFunction, 'Void', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Inc', skFunction, 'Void', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Dec', skFunction, 'Void', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Trim', skFunction, 'String', 0, 0));
@@ -410,6 +433,7 @@ var
 begin
   CleanName := Trim(ATypeName);
   if (Pos('fn(', CleanName) = 1) or
+     (Pos('cfn(', CleanName) = 1) or
      ((Length(CleanName) > 2) and (CleanName[1] = '(') and (CleanName[Length(CleanName)] = ')')) then
     Exit(True);
 
@@ -421,6 +445,7 @@ begin
     Exit(ResolveType(Copy(CleanName, 2, Length(CleanName))));
 
   if (CleanName = 'Result') or (CleanName = 'Option') or (CleanName = 'Box') or (CleanName = 'Task') or (CleanName = 'Channel') or
+     (CleanName = 'Span') or (CleanName = 'Slice') or
      (Pos('array[', CleanName) = 1) or (Pos('array of ', CleanName) = 1) or (Pos('set of', CleanName) = 1) or
      (Pos('map[', CleanName) = 1) then
     Exit(True);

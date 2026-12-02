@@ -1,0 +1,15 @@
+// expect-error: E0308
+module naked_non_asm_fail;
+
+@naked
+cdecl procedure BadNaked is
+var
+    x: Int32;
+begin
+    x := 1;
+end BadNaked;
+
+program Main;
+begin
+    BadNaked();
+end naked_non_asm_fail.

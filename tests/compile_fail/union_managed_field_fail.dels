@@ -1,0 +1,12 @@
+// expect-error: E0308
+module union_managed_field_fail;
+
+type
+    TBadUnion = union
+        n: Int32;
+        s: String;
+    end union;
+
+program Main;
+begin
+end union_managed_field_fail.

@@ -83,10 +83,11 @@ TopLevelDecl  ::= ConstDecl | TypeDecl | VarSection | FuncDecl | ProcDecl | Trai
 ### 3.2 Type Declarations
 ```ebnf
 TypeDecl      ::= "type" { [ DeriveAttr ] [ "pub" | "priv" ] Identifier [ "<" GenericParamList ">" ] "=" TypeDef ";" }
-TypeDef       ::= RecordDef | EnumDef | ArrayDef | MapDef | SetDef | SubrangeDef | PointerDef | TupleDef | FuncTypeDef | AliasDef
+TypeDef       ::= RecordDef | UnionDef | EnumDef | ArrayDef | MapDef | SetDef | SubrangeDef | PointerDef | TupleDef | FuncTypeDef | AliasDef
 
 RecordDef     ::= [ "packed" ] "record" { [ "pub" | "priv" ] Identifier ":" TypeRef ";" } "end" "record"
-(* Note: `@packed record ... end record;` is equivalent to `packed record ... end record;`. *)
+UnionDef      ::= [ "packed" ] "union" { [ "pub" | "priv" ] Identifier ":" TypeRef ";" } "end" "union"
+(* Note: `@packed` and `@align(N)` apply to records and unions. Unions only permit POD fields. *)
 EnumDef       ::= "enum" EnumVariant { "," EnumVariant } "end" "enum"
                 | "(" EnumVariant { "," EnumVariant } ")"
 EnumVariant   ::= Identifier [ "(" FieldList ")" ]
@@ -94,8 +95,9 @@ FieldList     ::= FieldDef { "," FieldDef }
 FieldDef      ::= Identifier ":" TypeRef
 TupleDef      ::= "(" TypeRef "," TypeRef { "," TypeRef } ")"
 MapDef        ::= "map" "[" TypeRef "]" TypeRef
-FuncTypeDef   ::= ( "function" "(" [ ParamTypeList ] ")" ( "return" | ":" ) TypeRef )
-                | ( "procedure" [ "(" [ ParamTypeList ] ")" ] )
+FuncTypeDef   ::= [ "cdecl" | "extern" "c" ]
+                  ( ( "function" "(" [ ParamTypeList ] ")" ( "return" | ":" ) TypeRef )
+                  | ( "procedure" [ "(" [ ParamTypeList ] ")" ] ) )
 
 AliasDef      ::= TypeRef
 TypeRef       ::= Identifier [ "<" TypeRefList ">" ]
@@ -217,15 +219,17 @@ CallArg       ::= [ "take" | "borrow" | "mut borrow" ] Expr
 - Floating-Point: `Float32`, `Float64`
 - Boolean: `Bool` (`true` or `false`)
 - Text: `Char` and `String` (managed/deterministic memory)
+- Pointer-Sized Integers & Raw Strings: `USize`, `ISize`, `CStr`
 - Empty / Unit: `Void`
 
-### 4.2 Built-In Monadic & Concurrency Types
+### 4.2 Built-In Monadic, View & Concurrency Types
 - `Option<T>`:
   - `Some(val: T)`
   - `None`
 - `Result<T, E>`:
   - `Ok(val: T)`
   - `Err(err: E)`
+- `Span<T>` (`Slice<T>` alias): Non-owning, Copy-semantics `(ptr, len)` view (`SpanFromArray` / `.AsSpan()`, `SpanFromPtr<T>(ptr, len)`, `SubSpan`, `s[i]`, `for x in s`), supported in both hosted and `--freestanding` modes.
 - `Task<T>` / `Task<Void>`: Native OS-thread handle produced by `async` routines and `spawn`, resolved via `await`.
 - `Channel<T>`: Bounded generic ring-buffer channel (`NewChannel<T>(cap)`, `Send`, `Recv`, `TrySend`, `TryRecv`, `CloseChannel`, `DestroyChannel`).
 
@@ -345,14 +349,17 @@ When transpiled in unit mode:
 
 DelSafe supports systems programming, drivers, and bare-metal kernels while preserving explicit safety boundaries.
 
-### 9.1 Low-Level Types, Intrinsics & Casts
-- **Pointer-Sized & C-String Types:** `USize`, `ISize`, and `CStr` (null-terminated 0-based C string / `PChar`).
-- **Packed Records:** `packed record ... end record;` or `@packed` (`packed record` in FPC, `__attribute__((packed))` in C99).
-- **Explicit Address/Type Conversion:**
-  - `PtrFromAddr<T>(addr)` and `AddrOf(ptr)` for hardware MMIO/descriptor tables and address inspection.
-  - `expr as TargetType` for explicit scalar, pointer, and `CStr` conversions.
-  - Dereferencing (`ptr^`), pointer indexing (`ptr[i]`), `PtrFromAddr<T>(addr)`, and integer/unrelated-pointer `as` casts to `^T`/`Pointer`/`CStr` are enforced inside `unsafe ... end unsafe;` (`E0312` outside).
-- **Direct Routine Pointers & External Assembly:** `@FuncName` yields a raw `Pointer` without closure thunk allocation, and `extern asm` (optionally `extern asm "symbol"`) imports symbols from external `.s` assembly objects.
+### 9.1 Low-Level Types, Attributes, Intrinsics & Casts
+- **Pointer-Sized & C-String Types:** `USize`, `ISize`, `CStr` (null-terminated 0-based C string / `PChar`), and raw pointers `^T` / `Pointer`.
+- **Memory Layout & Unions:** `packed record` / `packed union` / `@packed`, `@align(N)` (power-of-two on records, unions, variables, and routines), `@section("...")`, `AlignOf(T)` / `AlignOf<T>()`, and `OffsetOf(RecordType, field)`. POD `union` types allow safe direct top-level field writes while gating field reads inside `unsafe` (`E0312`).
+- **Bit Manipulation:** `BitMask(w)`, `BitTest(v, b)`, `BitSet(v, b)`, `BitClear(v, b)`, `BitExtract(v, lsb, w)`, and `BitInsert(v, lsb, w, val)`.
+- **Zero-Allocation Views (`Span<T>` / `Slice<T>`):** Bounds-checked non-owning views created via `SpanFromArray` / `.AsSpan()`, `unsafe { SpanFromPtr<T>(ptr, len) }`, and `SubSpan` / `.SubSpan()`, supporting `for x in span`, `s[i]`, `.len`, and `.ptr`.
+- **Routine Attributes & C-ABI Callbacks:** `@noreturn`, `@naked` (asm-only ISR/boot stubs), and zero-overhead `cdecl` / `extern c` function pointer types usable inside `packed record`, fixed arrays, and hardware dispatch tables.
+- **Explicit Address/MMIO Access & Atomic Intrinsics:**
+  - `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `VolatileRead<T>(ptr)`, `VolatileWrite<T>(ptr, val)`, and `expr as TargetType`.
+  - Freestanding pointer atomics (`AtomicLoad<T>`, `AtomicStore<T>`, `AtomicExchange<T>`, `AtomicFetchAdd<T>`, `AtomicFetchSub<T>`, `AtomicCompareExchange<T>`) plus safe barrier/spin primitives (`MemoryFence()`, `ReadFence()`, `WriteFence()`, `CompilerFence()`, `CpuRelax()`).
+  - Dereferencing (`ptr^`), pointer indexing (`ptr[i]`), `PtrFromAddr<T>(addr)`, `VolatileRead<T>`/`VolatileWrite<T>`, reading `union` fields, `SpanFromPtr<T>`, pointer `Atomic*<T>`, and integer/unrelated-pointer `as` casts to `^T`/`Pointer`/`CStr` are enforced inside `unsafe ... end unsafe;` (`E0312` outside).
+- **Direct Routine Pointers & External Assembly:** `@FuncName` yields a raw `Pointer` (or typed `cfn(...)` value) without closure thunk allocation, and `extern asm` (optionally `extern asm "symbol"`) imports symbols from external `.s` assembly objects.
 
 ### 9.2 Freestanding / Bare-Metal Profile (`--freestanding`)
 - **Activation & Conditional Compilation:** Activated via `--freestanding` on the CLI or `"profile": "freestanding"` in `delsafe.json` (overridable via `--hosted` / `--no-freestanding`). Source blocks may query `@cfg(freestanding)`, `@cfg(hosted)`, or `@cfg(profile = "freestanding")`.

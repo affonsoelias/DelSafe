@@ -1,0 +1,112 @@
+module union_and_bits_test;
+
+type
+    TPair32 = packed record
+        lo: UInt32;
+        hi: UInt32;
+    end record;
+
+    TReg64 = union
+        raw: UInt64;
+        parts: TPair32;
+        bytes: array[8] of UInt8;
+    end union;
+
+    TPackedDesc = packed union
+        raw: UInt64;
+        parts: TPair32;
+    end union;
+
+@align(16)
+type
+    TAlignedUnion = union
+        a: UInt32;
+        b: UInt64;
+    end union;
+
+function ReadLowU32(u: TReg64) return UInt32 is
+begin
+    unsafe
+        return u.parts.lo;
+    end unsafe;
+end ReadLowU32;
+
+program Main;
+var
+    u: TReg64;
+    pd: TPackedDesc;
+    au: TAlignedUnion;
+    pte: UInt64;
+    pfn: UInt64;
+    rawRead: UInt64;
+begin
+    // Default initialization and layout checks (safe outside unsafe)
+    Assert(SizeOf(TReg64) = 8, "TReg64 union size must be 8 bytes");
+    Assert(OffsetOf(TReg64, raw) = 0, "union raw offset = 0");
+    Assert(OffsetOf(TReg64, parts) = 0, "union parts offset = 0");
+    Assert(OffsetOf(TReg64, bytes) = 0, "union bytes offset = 0");
+    Assert(AlignOf(TPackedDesc) = 1, "packed union align = 1");
+    Assert(AlignOf(TAlignedUnion) = 16, "@align(16) union align = 16");
+
+    unsafe
+        Assert(u.raw = 0, "local union default zero-init");
+    end unsafe;
+
+    // Safe direct field write; unsafe field reads
+    u.raw := $1122334455667788;
+    unsafe
+        Assert(u.raw = $1122334455667788, "u.raw readback");
+        Assert(u.parts.lo = $55667788, "u.parts.lo little-endian view");
+        Assert(u.parts.hi = $11223344, "u.parts.hi little-endian view");
+        Assert(u.bytes[0] = $88, "u.bytes[0] = $88");
+        Assert(u.bytes[7] = $11, "u.bytes[7] = $11");
+    end unsafe;
+
+    // Copy semantics: passing union by value multiple times without move error
+    Assert(ReadLowU32(u) = $55667788, "first by-value union call");
+    Assert(ReadLowU32(u) = $55667788, "second by-value union call (Copy)");
+
+    pd := Default(TPackedDesc);
+    pd.raw := $AABBCCDDEEFF0011;
+    unsafe
+        Assert(pd.parts.lo = $EEFF0011, "packed union lo");
+        Assert(pd.parts.hi = $AABBCCDD, "packed union hi");
+    end unsafe;
+
+    au.a := 123;
+    unsafe
+        Assert((au.b and $FFFFFFFF) = 123, "aligned union write/read");
+    end unsafe;
+
+    // BitMask / BitTest / BitSet / BitClear / BitExtract / BitInsert (UB-free edges)
+    Assert(BitMask(0) = 0, "BitMask(0) = 0");
+    Assert(BitMask(12) = $FFF, "BitMask(12) = $FFF");
+    Assert(BitMask(64) = $FFFFFFFFFFFFFFFF, "BitMask(64) = all ones");
+
+    // Simulate x86_64 Page Table Entry: Present(0), RW(1), PFN(12..51), NX(63)
+    pte := 0;
+    pte := BitSet(pte, 0);
+    pte := BitSet(pte, 1);
+    pte := BitSet(pte, 63);
+    Assert(BitTest(pte, 0) = true, "PTE Present bit set");
+    Assert(BitTest(pte, 1) = true, "PTE RW bit set");
+    Assert(BitTest(pte, 2) = false, "PTE User bit clear");
+    Assert(BitTest(pte, 63) = true, "PTE NX bit set");
+
+    pte := BitClear(pte, 1);
+    Assert(BitTest(pte, 1) = false, "PTE RW bit cleared");
+    Assert(BitTest(pte, 0) = true, "PTE Present preserved");
+
+    pte := BitInsert(pte, 12, 20, $ABCDE);
+    pfn := BitExtract(pte, 12, 20);
+    Assert(pfn = $ABCDE, "PTE PFN extract mismatch");
+    Assert(BitTest(pte, 0) = true, "PTE Present still set after BitInsert");
+    Assert(BitTest(pte, 63) = true, "PTE NX still set after BitInsert");
+
+    // Edge cases: width = 64 insert/extract and lsb = 0
+    rawRead := BitInsert(0, 0, 64, $FEDCBA9876543210);
+    Assert(rawRead = $FEDCBA9876543210, "BitInsert width 64 full replace");
+    Assert(BitExtract(rawRead, 0, 64) = $FEDCBA9876543210, "BitExtract width 64");
+
+    PrintLn("union_and_bits_test: OK");
+end union_and_bits_test.

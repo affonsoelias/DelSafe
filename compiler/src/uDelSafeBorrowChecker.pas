@@ -329,6 +329,7 @@ begin
      (T = 'USize') or (T = 'ISize') or
      (T = 'Float32') or (T = 'Float64') or (T = 'Bool') or (T = 'Char') or
      (T = 'Pointer') or (T = 'CStr') or (Pos('^', T) = 1) or (Pos('fn(', T) = 1) or
+     (Pos('cfn(', T) = 1) or (Pos('Span<', T) = 1) or (Pos('Slice<', T) = 1) or
      (T = 'IntLiteral') or (T = 'FloatLiteral') then
     Exit(True);
 
@@ -347,7 +348,9 @@ begin
         Exit(not TASTEnumDecl(Sym.Node).HasPayload);
       if (Sym.Node is TASTSubrangeDecl) or (Sym.Node is TASTSetDecl) then
         Exit(True);
-      if (Sym.Node is TASTRecordDecl) or (Sym.Node is TASTMapDecl) then
+      if (Sym.Node is TASTRecordDecl) then
+        Exit(TASTRecordDecl(Sym.Node).IsUnion);
+      if (Sym.Node is TASTMapDecl) then
         Exit(False);
       if (Sym.Node is TASTArrayDecl) then
         Exit(TASTArrayDecl(Sym.Node).Dims.Count > 0);
@@ -364,6 +367,8 @@ begin
         Exit(True);
       if (TASTNode(FModule.Types[I]) is TASTSetDecl) and SameText(TASTSetDecl(FModule.Types[I]).Name, T) then
         Exit(True);
+      if (TASTNode(FModule.Types[I]) is TASTRecordDecl) and SameText(TASTRecordDecl(FModule.Types[I]).Name, T) then
+        Exit(TASTRecordDecl(FModule.Types[I]).IsUnion);
     end;
   end;
 

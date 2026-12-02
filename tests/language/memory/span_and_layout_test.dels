@@ -1,0 +1,133 @@
+module span_and_layout_test;
+
+type
+    TPackedHeader = packed record
+        magic: UInt8;
+        flags: UInt16;
+        addr: UInt64;
+    end record;
+
+    TNaturalRec = record
+        tag: UInt8;
+        count: UInt32;
+        value: UInt64;
+    end record;
+
+@align(64)
+type
+    TAlignedPage = record
+        entry: UInt32;
+    end record;
+
+const
+    OFF_FLAGS: USize = OffsetOf(TPackedHeader, flags);
+    OFF_ADDR: USize = OffsetOf(TPackedHeader, addr);
+    ALN_U64: USize = AlignOf(UInt64);
+    ALN_GENERIC_U32: USize = AlignOf<UInt32>();
+    ALN_PACKED: USize = AlignOf(TPackedHeader);
+    ALN_PAGE: USize = AlignOf(TAlignedPage);
+
+function SumSpan(s: Span<Int32>) return Int32 is
+var
+    total: Int32;
+    item: Int32;
+begin
+    total := 0;
+    for item in s do
+        total := total + item;
+    end for;
+    return total;
+end SumSpan;
+
+function SumSliceAlias(s: Slice<Int32>) return Int32 is
+begin
+    return SumSpan(s);
+end SumSliceAlias;
+
+program Main;
+var
+    arr: array[5] of Int32;
+    dyn: array of Int32;
+    recs: array[2] of TNaturalRec;
+    s1: Span<Int32>;
+    s2: Span<Int32>;
+    sDyn: Slice<Int32>;
+    sPtr: Span<Int32>;
+    sRec: Span<TNaturalRec>;
+    sEmpty: Span<Int32>;
+    rawP: ^Int32;
+begin
+    // Layout introspection compile-time & runtime checks
+    Assert(OFF_FLAGS = 1, "packed flags offset must be 1");
+    Assert(OFF_ADDR = 3, "packed addr offset must be 3");
+    Assert(OffsetOf(TPackedHeader, magic) = 0, "packed magic offset must be 0");
+    Assert(OffsetOf(TNaturalRec, count) >= 4, "natural UInt32 field offset must be aligned");
+    Assert(OffsetOf(TNaturalRec, value) >= 8, "natural UInt64 field offset must be aligned");
+
+    Assert(AlignOf(UInt8) = 1, "UInt8 align must be 1");
+    Assert(AlignOf(UInt16) = 2, "UInt16 align must be 2");
+    Assert(ALN_GENERIC_U32 = 4, "UInt32 generic align must be 4");
+    Assert(ALN_U64 = 8, "UInt64 align must be 8");
+    Assert(AlignOf(USize) >= 4, "USize align");
+    Assert(AlignOf(Pointer) >= 4, "Pointer align");
+    Assert(ALN_PACKED = 1, "packed record align must be 1");
+    Assert(AlignOf(TNaturalRec) >= 8, "natural record align must be at least 8");
+    Assert(ALN_PAGE = 64, "@align(64) record align must be 64");
+
+    // Fixed array -> Span<Int32>
+    arr[0] := 10;
+    arr[1] := 20;
+    arr[2] := 30;
+    arr[3] := 40;
+    arr[4] := 50;
+
+    s1 := SpanFromArray(arr);
+    Assert(s1.len = 5, "SpanFromArray len must be 5");
+    Assert(Length(s1) = 5, "Length(s1) must be 5");
+    Assert(s1[0] = 10, "s1[0] = 10");
+    Assert(s1[4] = 50, "s1[4] = 50");
+
+    // Safe element write through Span
+    s1[2] := 35;
+    Assert(arr[2] = 35, "writing s1[2] mutates underlying array");
+
+    // Non-owning Copy semantics: passing Span multiple times without move error
+    Assert(SumSpan(s1) = 155, "SumSpan(s1) after mutation");
+    Assert(SumSliceAlias(s1) = 155, "Slice<T> alias compatible with Span<T>");
+
+    // SubSpan (both free function and UFCS)
+    s2 := SubSpan(s1, 1, 3);
+    Assert(s2.len = 3, "SubSpan len");
+    Assert((s2[0] = 20) and (s2[1] = 35) and (s2[2] = 40), "SubSpan elements");
+    Assert(s2.SubSpan(1, 2).len = 2, "UFCS SubSpan len");
+    Assert(s2.SubSpan(1, 2)[1] = 40, "UFCS SubSpan indexing");
+
+    // Empty subspan and empty default span loop safety
+    sEmpty := s1.SubSpan(2, 0);
+    Assert(sEmpty.len = 0, "empty subspan len = 0");
+    Assert(SumSpan(sEmpty) = 0, "for..in over empty span must execute 0 iterations");
+
+    // Dynamic array -> AsSpan()
+    dyn := [2, 4, 6, 8];
+    sDyn := dyn.AsSpan();
+    Assert(sDyn.len = 4, "dyn.AsSpan().len = 4");
+    Assert(SumSpan(sDyn) = 20, "SumSpan(dyn.AsSpan()) = 20");
+    sDyn[1] := 14;
+    Assert(dyn[1] = 14, "sDyn[1] write updates dynamic array");
+
+    // Record field write via Span & s.ptr check inside unsafe
+    recs[0] := TNaturalRec(1, 100, 1000);
+    recs[1] := TNaturalRec(2, 200, 2000);
+    sRec := recs.AsSpan();
+    sRec[1].count := 250;
+    Assert(recs[1].count = 250, "record field write via Span");
+
+    unsafe
+        rawP := s1.ptr;
+        sPtr := SpanFromPtr<Int32>(rawP, s1.len);
+        Assert(sPtr.ptr <> nil, "s.ptr not nil");
+    end unsafe;
+    Assert(SumSpan(sPtr) = 155, "SpanFromPtr roundtrip sum");
+
+    PrintLn("span_and_layout_test: OK");
+end span_and_layout_test.

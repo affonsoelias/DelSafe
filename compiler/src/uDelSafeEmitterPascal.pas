@@ -32,6 +32,16 @@ Type
       FDynElems: TStringList;
       FFnTags: TStringList;
       FFnSigs: TStringList;
+      FCFnTags: TStringList;
+      FCFnSigs: TStringList;
+      FEmittedCFnTags: TStringList;
+      FSpanTags: TStringList;
+      FSpanElems: TStringList;
+      FEmittedSpanTags: TStringList;
+      FAlignProbeTags: TStringList;
+      FAlignProbeTypes: TStringList;
+      FEmittedAlignProbes: TStringList;
+      FInUnitInterfaceEmit: Boolean;
       FThunkFuncs: TStringList;
       FLambdas: TFPList;
       FTaskTags: TStringList;
@@ -50,6 +60,24 @@ Type
       Procedure RegisterVolatileType(List: TStringList; Const ElemType: String);
       Procedure EmitVolatileHelpers;
       Procedure EmitModuleVarDecl(VarDecl: TASTVarDecl);
+      Function SplitCFnType(Const AType: String; ParamTypes: TStringList; out RetType: String): Boolean;
+      Function CFnTypeTag(Const AType: String): string;
+      Function RegisterCFnType(Const AType: String): string;
+      Function CFnUsesPrivateType(Const AType: String): Boolean;
+      Function IsSpanType(Const AType: String; out ElemType: String): Boolean;
+      Function SpanTypeTag(Const ElemType: String): string;
+      Function RegisterSpanType(Const AType: String): string;
+      Function RegisterAlignProbe(Const AType: String): string;
+      Function SpanUsesPrivateType(Const AType: String): Boolean;
+      Function ComputeRecordNaturalAlign(Rec: TASTRecordDecl): Integer;
+      Function ExprUsesTypeLayout(Expr: TASTExpr): Boolean;
+      Function IsUnionType(Const AType: String): Boolean;
+      Procedure EmitAlignProbeTypes;
+      Procedure EmitSpanRuntimeHelpers(DeclOnly: Boolean);
+      Procedure EmitBitHelpers(DeclOnly: Boolean);
+      Function AtomicTypeTag(Const AType: String): string;
+      Function UsesAtomicHelpers(Const RefText: String): Boolean;
+      Procedure EmitAtomicHelpers(Const RefText: String);
 
       Function ResolvePascalExternLib(Const LibName: String): string;
 
@@ -241,6 +269,16 @@ Type
         FDynElems := TStringList.Create;
         FFnTags := TStringList.Create;
         FFnSigs := TStringList.Create;
+        FCFnTags := TStringList.Create;
+        FCFnSigs := TStringList.Create;
+        FEmittedCFnTags := TStringList.Create;
+        FSpanTags := TStringList.Create;
+        FSpanElems := TStringList.Create;
+        FEmittedSpanTags := TStringList.Create;
+        FAlignProbeTags := TStringList.Create;
+        FAlignProbeTypes := TStringList.Create;
+        FEmittedAlignProbes := TStringList.Create;
+        FInUnitInterfaceEmit := False;
         FThunkFuncs := TStringList.Create;
         FLambdas := TFPList.Create;
         FTaskTags := TStringList.Create;
@@ -266,6 +304,794 @@ Type
         Result := ResolveSystemLibDllName(LibName, FToolchain);
       End;
 
+      Function TDelSafeEmitterPascal.SplitCFnType(Const AType: String;
+        ParamTypes: TStringList; out RetType: String): Boolean;
+      Var
+        S, Cur, Rest: String;
+        I, Depth, ArrowPos: Integer;
+        Ch: Char;
+      Begin
+        Result := False;
+        ParamTypes.Clear;
+        RetType := 'Void';
+        S := ResolveAliasType(Trim(AType));
+        If Pos('cfn(', S) <> 1 Then Exit;
+        Depth := 0;
+        Cur := '';
+        I := 5;
+        While I <= Length(S) Do
+          Begin
+            Ch := S[I];
+            If (Ch = ')') And (Depth = 0) Then
+              Begin
+                If Trim(Cur) <> '' Then
+                  ParamTypes.Add(ResolveAliasType(Trim(Cur)));
+                Rest := Trim(Copy(S, I + 1, Length(S)));
+                ArrowPos := Pos('->', Rest);
+                If ArrowPos > 0 Then
+                  Begin
+                    RetType := ResolveAliasType(Trim(Copy(Rest, ArrowPos + 2, Length(Rest))));
+                    If RetType = '' Then RetType := 'Void';
+                  End
+                Else
+                  RetType := 'Void';
+                Exit(True);
+              End;
+            If Ch In ['(', '<', '['] Then Inc(Depth)
+            Else If (Ch In [')', '>', ']']) And (Depth > 0) Then Dec(Depth);
+            If (Ch = ',') And (Depth = 0) Then
+              Begin
+                ParamTypes.Add(ResolveAliasType(Trim(Cur)));
+                Cur := '';
+              End
+            Else
+              Cur := Cur + Ch;
+            Inc(I);
+          End;
+      End;
+
+      Function TDelSafeEmitterPascal.CFnTypeTag(Const AType: String): string;
+      Var
+        Params: TStringList;
+        RetT, Canon: String;
+        I: Integer;
+        H: Cardinal;
+      Begin
+        Params := TStringList.Create;
+        Try
+          If SplitCFnType(AType, Params, RetT) Then
+            Begin
+              Canon := 'cfn(';
+              For I := 0 To Params.Count - 1 Do
+                Begin
+                  If I > 0 Then Canon := Canon + ',';
+                  Canon := Canon + Params[I];
+                End;
+              Canon := Canon + ')->' + RetT;
+            End
+          Else
+            Canon := ResolveAliasType(Trim(AType));
+          H := 2166136261;
+          For I := 1 To Length(Canon) Do
+            Begin
+              H := H xor Ord(Canon[I]);
+              H := Cardinal(QWord(H) * 16777619);
+            End;
+          Result := Format('P%d_%s', [Params.Count, IntToHex(H, 8)]);
+        Finally
+          Params.Free;
+        End;
+      End;
+
+      Function TDelSafeEmitterPascal.RegisterCFnType(Const AType: String): string;
+      Var
+        S, Tag, RetT: String;
+        Params: TStringList;
+        I: Integer;
+      Begin
+        S := ResolveAliasType(Trim(AType));
+        If Pos('cfn(', S) <> 1 Then Exit('');
+        Tag := CFnTypeTag(S);
+        If FCFnTags.IndexOf(Tag) < 0 Then
+          Begin
+            FCFnTags.Add(Tag);
+            FCFnSigs.Add(S);
+            Params := TStringList.Create;
+            Try
+              If SplitCFnType(S, Params, RetT) Then
+                Begin
+                  For I := 0 To Params.Count - 1 Do
+                    If Pos('cfn(', Params[I]) = 1 Then
+                      RegisterCFnType(Params[I]);
+                  If (RetT <> '') And (Not SameText(RetT, 'Void')) And (Pos('cfn(', RetT) = 1) Then
+                    RegisterCFnType(RetT);
+                End;
+            Finally
+              Params.Free;
+            End;
+          End;
+        Result := Tag;
+      End;
+
+      Function TDelSafeEmitterPascal.CFnUsesPrivateType(Const AType: String): Boolean;
+        Function IsTypeRefPrivate(Const TStr: String): Boolean;
+        Var
+          T, RetT: String;
+          PList: TStringList;
+          K, POf: Integer;
+          Node: TASTNode;
+          TName: String;
+        Begin
+          Result := False;
+          T := ResolveAliasType(Trim(TStr));
+          If T = '' Then Exit;
+          If Pos('^', T) = 1 Then Exit(IsTypeRefPrivate(Copy(T, 2, Length(T))));
+          If Pos('array of ', T) = 1 Then Exit(IsTypeRefPrivate(Copy(T, 10, Length(T))));
+          If Pos('array[', T) = 1 Then
+            Begin
+              POf := Pos(' of ', T);
+              If POf > 0 Then Exit(IsTypeRefPrivate(Copy(T, POf + 4, Length(T))));
+            End;
+          If (Copy(T, 1, 4) = 'Box<') And (T[Length(T)] = '>') Then
+            Exit(IsTypeRefPrivate(Copy(T, 5, Length(T) - 5)));
+          If Pos('cfn(', T) = 1 Then
+            Begin
+              PList := TStringList.Create;
+              Try
+                If SplitCFnType(T, PList, RetT) Then
+                  Begin
+                    For K := 0 To PList.Count - 1 Do
+                      If IsTypeRefPrivate(PList[K]) Then Exit(True);
+                    If (RetT <> '') And (Not SameText(RetT, 'Void')) Then
+                      If IsTypeRefPrivate(RetT) Then Exit(True);
+                  End;
+              Finally
+                PList.Free;
+              End;
+              Exit(False);
+            End;
+          If Assigned(FModule) Then
+            For K := 0 To FModule.Types.Count - 1 Do
+              Begin
+                Node := TASTNode(FModule.Types[K]);
+                If Node.IsPublic Then Continue;
+                TName := '';
+                If Node is TASTRecordDecl Then TName := TASTRecordDecl(Node).Name
+                Else If Node is TASTEnumDecl Then TName := TASTEnumDecl(Node).Name
+                Else If Node is TASTArrayDecl Then TName := TASTArrayDecl(Node).Name
+                Else If Node is TASTSetDecl Then TName := TASTSetDecl(Node).Name
+                Else If Node is TASTSubrangeDecl Then TName := TASTSubrangeDecl(Node).Name
+                Else If Node is TASTTypeAliasDecl Then TName := TASTTypeAliasDecl(Node).Name;
+                If (TName <> '') And SameText(TName, T) Then Exit(True);
+              End;
+        End;
+      Begin
+        Result := IsTypeRefPrivate(AType);
+      End;
+
+      Function TDelSafeEmitterPascal.IsSpanType(Const AType: String; out
+        ElemType: String): Boolean;
+      Var
+        S: String;
+      Begin
+        Result := False;
+        ElemType := '';
+        S := Trim(AType);
+        If (Length(S) > 6) And (Copy(S, 1, 5) = 'Span<') And (S[Length(S)] = '>') Then
+          Begin
+            ElemType := Trim(Copy(S, 6, Length(S) - 6));
+            Exit(True);
+          End;
+        If (Length(S) > 7) And (Copy(S, 1, 6) = 'Slice<') And (S[Length(S)] = '>') Then
+          Begin
+            ElemType := Trim(Copy(S, 7, Length(S) - 7));
+            Exit(True);
+          End;
+      End;
+
+      Function TDelSafeEmitterPascal.SpanTypeTag(Const ElemType: String): string;
+      Begin
+        Result := MangleTypeTag(ResolveAliasType(Trim(ElemType)));
+      End;
+
+      Function TDelSafeEmitterPascal.RegisterSpanType(Const AType: String): string;
+      Var
+        T, InnerT, Tag: String;
+      Begin
+        T := ResolveAliasType(Trim(AType));
+        If Not IsSpanType(T, InnerT) Then Exit('');
+        InnerT := ResolveAliasType(Trim(InnerT));
+        Tag := SpanTypeTag(InnerT);
+        If FSpanTags.IndexOf(Tag) < 0 Then
+          Begin
+            FSpanTags.Add(Tag);
+            FSpanElems.Add(InnerT);
+            If IsSpanType(InnerT, T) Then
+              RegisterSpanType(InnerT)
+            Else If Pos('cfn(', InnerT) = 1 Then
+              RegisterCFnType(InnerT);
+          End;
+        Result := Tag;
+      End;
+
+      Function TDelSafeEmitterPascal.RegisterAlignProbe(Const AType: String): string;
+      Var
+        T, Tag: String;
+      Begin
+        T := ResolveAliasType(Trim(AType));
+        If T = '' Then Exit('');
+        Tag := MangleTypeTag(T);
+        If FAlignProbeTags.IndexOf(Tag) < 0 Then
+          Begin
+            FAlignProbeTags.Add(Tag);
+            FAlignProbeTypes.Add(T);
+          End;
+        Result := Tag;
+      End;
+
+      Function TDelSafeEmitterPascal.SpanUsesPrivateType(Const AType: String): Boolean;
+      Begin
+        Result := CFnUsesPrivateType(AType);
+      End;
+
+      Function TDelSafeEmitterPascal.ComputeRecordNaturalAlign(Rec: TASTRecordDecl): Integer;
+        Function TypeAlign(Const AType: String): Integer;
+        Var
+          T, InnerT: String;
+          K, POf, A: Integer;
+          SubRec: TASTRecordDecl;
+        Begin
+          T := ResolveAliasType(Trim(AType));
+          If (T = '') Or (T = 'Int8') Or (T = 'UInt8') Or (T = 'Char') Or (T = 'Bool') Then
+            Exit(1);
+          If (T = 'Int16') Or (T = 'UInt16') Then
+            Exit(2);
+          If (T = 'Int32') Or (T = 'UInt32') Or (T = 'Float32') Then
+            Exit(4);
+          If (T = 'Int64') Or (T = 'UInt64') Or (T = 'Float64') Or
+             (T = 'USize') Or (T = 'ISize') Or (T = 'Pointer') Or
+             (T = 'CStr') Or (T = 'String') Or (Pos('^', T) = 1) Or
+             (Pos('cfn(', T) = 1) Or (Pos('fn(', T) = 1) Or
+             IsSpanType(T, InnerT) Or (Pos('array of ', T) = 1) Then
+            Exit(8);
+          If Pos('array[', T) = 1 Then
+            Begin
+              POf := Pos(' of ', T);
+              If POf > 0 Then Exit(TypeAlign(Copy(T, POf + 4, Length(T))));
+              Exit(1);
+            End;
+          If Assigned(FModule) Then
+            Begin
+              For K := 0 To FModule.Types.Count - 1 Do
+                Begin
+                  If (FModule.Types[K] is TASTRecordDecl) And SameText(TASTRecordDecl(FModule.Types[K]).Name, T) Then
+                    Begin
+                      SubRec := TASTRecordDecl(FModule.Types[K]);
+                      A := ComputeRecordNaturalAlign(SubRec);
+                      If SubRec.AlignBytes > A Then A := SubRec.AlignBytes;
+                      Exit(A);
+                    End;
+                  If (FModule.Types[K] is TASTArrayDecl) And SameText(TASTArrayDecl(FModule.Types[K]).Name, T) Then
+                    Exit(TypeAlign(TASTArrayDecl(FModule.Types[K]).ElemType));
+                End;
+            End;
+          Result := 4;
+        End;
+      Var
+        I, MaxA, FA: Integer;
+      Begin
+        If Rec = nil Then Exit(1);
+        If Rec.IsPacked Then
+          Begin
+            If Rec.AlignBytes > 1 Then Exit(Rec.AlignBytes);
+            Exit(1);
+          End;
+        MaxA := 1;
+        For I := 0 To Rec.Fields.Count - 1 Do
+          Begin
+            FA := TypeAlign(TASTRecordField(Rec.Fields[I]).TypeName);
+            If FA > MaxA Then MaxA := FA;
+          End;
+        If Rec.AlignBytes > MaxA Then MaxA := Rec.AlignBytes;
+        Result := MaxA;
+      End;
+
+      Function TDelSafeEmitterPascal.ExprUsesTypeLayout(Expr: TASTExpr): Boolean;
+      Var
+        Call: TASTCallExpr;
+        I: Integer;
+      Begin
+        Result := False;
+        If Expr = nil Then Exit;
+        If Expr is TASTUnaryExpr Then
+          Exit(ExprUsesTypeLayout(TASTUnaryExpr(Expr).Expr));
+        If Expr is TASTBinaryExpr Then
+          Exit(ExprUsesTypeLayout(TASTBinaryExpr(Expr).Left) Or ExprUsesTypeLayout(TASTBinaryExpr(Expr).Right));
+        If Expr is TASTCastExpr Then
+          Exit(ExprUsesTypeLayout(TASTCastExpr(Expr).Expr));
+        If Expr is TASTMemberAccessExpr Then
+          Exit(ExprUsesTypeLayout(TASTMemberAccessExpr(Expr).Target));
+        If Expr is TASTIndexExpr Then
+          Begin
+            If ExprUsesTypeLayout(TASTIndexExpr(Expr).Target) Then Exit(True);
+            For I := 0 To TASTIndexExpr(Expr).Indices.Count - 1 Do
+              If ExprUsesTypeLayout(TASTExpr(TASTIndexExpr(Expr).Indices[I])) Then Exit(True);
+            Exit(False);
+          End;
+        If Expr is TASTIfExpr Then
+          Exit(ExprUsesTypeLayout(TASTIfExpr(Expr).Condition) Or
+               ExprUsesTypeLayout(TASTIfExpr(Expr).ThenExpr) Or
+               ExprUsesTypeLayout(TASTIfExpr(Expr).ElseExpr));
+        If Expr is TASTCallExpr Then
+          Begin
+            Call := TASTCallExpr(Expr);
+            If SameText(Call.Callee, 'SizeOf') Or SameText(Call.Callee, 'AlignOf') Or SameText(Call.Callee, 'OffsetOf') Then
+              Exit(True);
+            If Assigned(Call.CalleeExpr) And ExprUsesTypeLayout(Call.CalleeExpr) Then Exit(True);
+            For I := 0 To Call.Args.Count - 1 Do
+              If ExprUsesTypeLayout(TASTCallArg(Call.Args[I]).Expr) Then Exit(True);
+            Exit(False);
+          End;
+      End;
+
+      Procedure TDelSafeEmitterPascal.EmitAlignProbeTypes;
+      Var
+        I: Integer;
+      Begin
+        For I := 0 To FAlignProbeTags.Count - 1 Do
+          Begin
+            If FEmittedAlignProbes.IndexOf(FAlignProbeTags[I]) >= 0 Then Continue;
+            If FInUnitInterfaceEmit And SpanUsesPrivateType(FAlignProbeTypes[I]) Then Continue;
+            Emit(Format('TDelSafeAlignProbe_%s = record', [FAlignProbeTags[I]]));
+            IncIndent;
+            Emit('_p: UInt8;');
+            Emit(Format('_v: %s;', [EmitTypeRef(FAlignProbeTypes[I])]));
+            DecIndent;
+            Emit('end;');
+            Emit(Format('PDelSafeAlignProbe_%s = ^TDelSafeAlignProbe_%s;', [FAlignProbeTags[I], FAlignProbeTags[I]]));
+            Emit('');
+            FEmittedAlignProbes.Add(FAlignProbeTags[I]);
+          End;
+      End;
+
+      Procedure TDelSafeEmitterPascal.EmitSpanRuntimeHelpers(DeclOnly: Boolean);
+      Var
+        I: Integer;
+        Tag, PasT: String;
+      Begin
+        For I := 0 To FSpanTags.Count - 1 Do
+          Begin
+            Tag := FSpanTags[I];
+            PasT := EmitTypeRef(FSpanElems[I]);
+            Emit(Format('function DelSafeMakeSpan_%s(const p: PDelSafeSpanElem_%s; const n: PtrUInt): TDelSafeSpan_%s;', [Tag, Tag, Tag]));
+            If Not DeclOnly Then
+              Begin
+                Emit('begin');
+                IncIndent;
+                Emit('Result.ptr := p;');
+                Emit('Result.len := n;');
+                DecIndent;
+                Emit('end;');
+                Emit('');
+              End;
+            Emit(Format('function DelSafeSpanAt_%s(const s: TDelSafeSpan_%s; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_%s;', [Tag, Tag, Tag]));
+            If Not DeclOnly Then
+              Begin
+                Emit('begin');
+                IncIndent;
+                Emit('if idx >= s.len then');
+                If FFreestanding Then
+                  Emit('  DelSafePanic(PChar(''Span index out of bounds''#0), f, ln)')
+                Else
+                  Begin
+                    Emit('begin');
+                    Emit('  WriteLn(ErrOutput, ''Panic: Span index out of bounds at '', f, '':'', ln);');
+                    Emit('  Halt(1);');
+                    Emit('end;');
+                  End;
+                Emit(Format('Result := PDelSafeSpanElem_%s(PtrUInt(s.ptr) + idx * SizeOf(%s));', [Tag, PasT]));
+                DecIndent;
+                Emit('end;');
+                Emit('');
+              End;
+            Emit(Format('function DelSafeSubSpan_%s(const s: TDelSafeSpan_%s; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_%s;', [Tag, Tag, Tag]));
+            If Not DeclOnly Then
+              Begin
+                Emit('begin');
+                IncIndent;
+                Emit('if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then');
+                If FFreestanding Then
+                  Emit('  DelSafePanic(PChar(''SubSpan out of bounds''#0), f, ln)')
+                Else
+                  Begin
+                    Emit('begin');
+                    Emit('  WriteLn(ErrOutput, ''Panic: SubSpan out of bounds at '', f, '':'', ln);');
+                    Emit('  Halt(1);');
+                    Emit('end;');
+                  End;
+                Emit('if subLen > 0 then');
+                Emit(Format('  Result.ptr := PDelSafeSpanElem_%s(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(%s))', [Tag, PasT]));
+                Emit('else');
+                Emit('  Result.ptr := nil;');
+                Emit('Result.len := PtrUInt(subLen);');
+                DecIndent;
+                Emit('end;');
+                Emit('');
+              End;
+          End;
+      End;
+
+      Function TDelSafeEmitterPascal.IsUnionType(Const AType: String): Boolean;
+      Var
+        T: String;
+        I: Integer;
+      Begin
+        Result := False;
+        If Not Assigned(FModule) Then Exit;
+        T := ResolveAliasType(Trim(AType));
+        For I := 0 To FModule.Types.Count - 1 Do
+          If (FModule.Types[I] is TASTRecordDecl) And SameText(TASTRecordDecl(FModule.Types[I]).Name, T) Then
+            Exit(TASTRecordDecl(FModule.Types[I]).IsUnion);
+      End;
+
+      Procedure TDelSafeEmitterPascal.EmitBitHelpers(DeclOnly: Boolean);
+      Begin
+        Emit('function DelSafeBitMask(const w: UInt32): UInt64;');
+        If Not DeclOnly Then
+          Begin
+            Emit('begin');
+            Emit('  if w = 0 then Exit(0);');
+            Emit('  if w >= 64 then Exit(not UInt64(0));');
+            Emit('  Result := (UInt64(1) shl w) - 1;');
+            Emit('end;');
+            Emit('');
+          End;
+        Emit('function DelSafeBitTest(const v: UInt64; const b: UInt32): Boolean;');
+        If Not DeclOnly Then
+          Begin
+            Emit('begin');
+            Emit('  if b >= 64 then Exit(False);');
+            Emit('  Result := ((v shr b) and UInt64(1)) <> 0;');
+            Emit('end;');
+            Emit('');
+          End;
+        Emit('function DelSafeBitSet(const v: UInt64; const b: UInt32): UInt64;');
+        If Not DeclOnly Then
+          Begin
+            Emit('begin');
+            Emit('  if b >= 64 then Exit(v);');
+            Emit('  Result := v or (UInt64(1) shl b);');
+            Emit('end;');
+            Emit('');
+          End;
+        Emit('function DelSafeBitClear(const v: UInt64; const b: UInt32): UInt64;');
+        If Not DeclOnly Then
+          Begin
+            Emit('begin');
+            Emit('  if b >= 64 then Exit(v);');
+            Emit('  Result := v and (not (UInt64(1) shl b));');
+            Emit('end;');
+            Emit('');
+          End;
+        Emit('function DelSafeBitExtract(const v: UInt64; const lsb, w: UInt32): UInt64;');
+        If Not DeclOnly Then
+          Begin
+            Emit('begin');
+            Emit('  if (lsb >= 64) or (w = 0) then Exit(0);');
+            Emit('  Result := (v shr lsb) and DelSafeBitMask(w);');
+            Emit('end;');
+            Emit('');
+          End;
+        Emit('function DelSafeBitInsert(const v: UInt64; const lsb, w: UInt32; const f: UInt64): UInt64;');
+        If Not DeclOnly Then
+          Begin
+            Emit('var');
+            Emit('  m: UInt64;');
+            Emit('begin');
+            Emit('  if (lsb >= 64) or (w = 0) then Exit(v);');
+            Emit('  m := DelSafeBitMask(w);');
+            Emit('  if w >= 64 then');
+            Emit('  begin');
+            Emit('    if lsb = 0 then Exit(f);');
+            Emit('    Exit((v and (not ((not UInt64(0)) shl lsb))) or (f shl lsb));');
+            Emit('  end;');
+            Emit('  Result := (v and (not (m shl lsb))) or ((f and m) shl lsb);');
+            Emit('end;');
+            Emit('');
+          End;
+      End;
+
+      Function TDelSafeEmitterPascal.AtomicTypeTag(Const AType: String): string;
+      Var
+        T: string;
+      Begin
+        T := ResolveAliasType(Trim(AType));
+        If (T = 'Int32') Or (T = 'UInt32') Or (T = 'Int64') Or (T = 'UInt64') Or
+           (T = 'ISize') Or (T = 'USize') Then
+          Exit(T);
+        If (T = 'Pointer') Or (Pos('^', T) = 1) Then
+          Exit('Ptr');
+        Result := MangleTypeTag(T);
+      End;
+
+      Function TDelSafeEmitterPascal.UsesAtomicHelpers(Const RefText: String): Boolean;
+      Begin
+        Result := (Pos('DelSafeAtomicLoad_', RefText) > 0) Or
+                  (Pos('DelSafeAtomicStore_', RefText) > 0) Or
+                  (Pos('DelSafeAtomicExchange_', RefText) > 0) Or
+                  (Pos('DelSafeAtomicFetchAdd_', RefText) > 0) Or
+                  (Pos('DelSafeAtomicFetchSub_', RefText) > 0) Or
+                  (Pos('DelSafeAtomicCas_', RefText) > 0) Or
+                  (Pos('DelSafeMemoryFence(', RefText) > 0) Or
+                  (Pos('DelSafeReadFence(', RefText) > 0) Or
+                  (Pos('DelSafeWriteFence(', RefText) > 0) Or
+                  (Pos('DelSafeCompilerFence(', RefText) > 0) Or
+                  (Pos('DelSafeCpuRelax(', RefText) > 0);
+      End;
+
+      Procedure TDelSafeEmitterPascal.EmitAtomicHelpers(Const RefText: String);
+      Const
+        Tags: array[0..6] of string = ('Int32', 'UInt32', 'Int64', 'UInt64', 'ISize', 'USize', 'Ptr');
+        PasTypes: array[0..6] of string = ('Int32', 'UInt32', 'Int64', 'UInt64', 'PtrInt', 'PtrUInt', 'Pointer');
+      Var
+        I: Integer;
+        Tag, PT, RegA, RegB: string;
+
+        Function Used(Const Name: String): Boolean;
+        Begin
+          Result := Pos(Name + '(', RefText) > 0;
+        End;
+      Begin
+        If Not UsesAtomicHelpers(RefText) Then Exit;
+        Emit('{$PUSH}{$ASMMODE INTEL}');
+        For I := 0 To 6 Do
+        Begin
+          Tag := Tags[I];
+          PT := PasTypes[I];
+          If (Tag = 'Int32') Or (Tag = 'UInt32') Then
+          Begin
+            RegA := 'eax';
+            RegB := 'r11d';
+          End
+          Else
+          Begin
+            RegA := 'rax';
+            RegB := 'r11';
+          End;
+
+          If Used('DelSafeAtomicLoad_' + Tag) Then
+          Begin
+            Emit(Format('function DelSafeAtomicLoad_%s(const P: Pointer): %s;', [Tag, PT]));
+            Emit('{$IFDEF CPUX86_64}');
+            Emit('begin');
+            Emit('  asm');
+            Emit('    mov r10, P');
+            Emit(Format('    mov %s, [r10]', [RegA]));
+            Emit('    lfence');
+            Emit(Format('    mov Result, %s', [RegA]));
+            Emit('  end [''rax'', ''r10''];');
+            Emit('end;');
+            Emit('{$ELSE}');
+            Emit('begin');
+            If Tag = 'Int32' Then
+              Emit('  Result := InterlockedExchangeAdd(PLongInt(P)^, 0);')
+            Else If Tag = 'UInt32' Then
+              Emit('  Result := InterlockedExchangeAdd(PDWord(P)^, 0);')
+            Else If Tag = 'Int64' Then
+              Emit('  Result := InterlockedExchangeAdd64(PInt64(P)^, 0);')
+            Else If Tag = 'UInt64' Then
+              Emit('  Result := InterlockedExchangeAdd64(PQWord(P)^, 0);')
+            Else If Tag = 'ISize' Then
+              Emit('  {$IFDEF CPU64}Result := PtrInt(InterlockedExchangeAdd64(PInt64(P)^, 0));{$ELSE}Result := PtrInt(InterlockedExchangeAdd(PLongInt(P)^, 0));{$ENDIF}')
+            Else If Tag = 'USize' Then
+              Emit('  {$IFDEF CPU64}Result := PtrUInt(InterlockedExchangeAdd64(PQWord(P)^, 0));{$ELSE}Result := PtrUInt(InterlockedExchangeAdd(PDWord(P)^, 0));{$ENDIF}')
+            Else
+              Emit('  Result := InterlockedCompareExchange(PPointer(P)^, nil, nil);');
+            Emit('end;');
+            Emit('{$ENDIF}');
+            Emit('');
+          End;
+
+          If Used('DelSafeAtomicStore_' + Tag) Then
+          Begin
+            Emit(Format('procedure DelSafeAtomicStore_%s(const P: Pointer; const V: %s);', [Tag, PT]));
+            Emit('{$IFDEF CPUX86_64}');
+            Emit('begin');
+            Emit('  asm');
+            Emit('    mov r10, P');
+            Emit(Format('    mov %s, V', [RegA]));
+            Emit(Format('    xchg [r10], %s', [RegA]));
+            Emit('  end [''rax'', ''r10''];');
+            Emit('end;');
+            Emit('{$ELSE}');
+            Emit('begin');
+            If Tag = 'Int32' Then
+              Emit('  InterlockedExchange(PLongInt(P)^, V);')
+            Else If Tag = 'UInt32' Then
+              Emit('  InterlockedExchange(PDWord(P)^, V);')
+            Else If Tag = 'Int64' Then
+              Emit('  InterlockedExchange64(PInt64(P)^, V);')
+            Else If Tag = 'UInt64' Then
+              Emit('  InterlockedExchange64(PQWord(P)^, V);')
+            Else If Tag = 'ISize' Then
+              Emit('  {$IFDEF CPU64}InterlockedExchange64(PInt64(P)^, Int64(V));{$ELSE}InterlockedExchange(PLongInt(P)^, LongInt(V));{$ENDIF}')
+            Else If Tag = 'USize' Then
+              Emit('  {$IFDEF CPU64}InterlockedExchange64(PQWord(P)^, QWord(V));{$ELSE}InterlockedExchange(PDWord(P)^, DWord(V));{$ENDIF}')
+            Else
+              Emit('  InterlockedExchange(PPointer(P)^, V);');
+            Emit('end;');
+            Emit('{$ENDIF}');
+            Emit('');
+          End;
+
+          If Used('DelSafeAtomicExchange_' + Tag) Then
+          Begin
+            Emit(Format('function DelSafeAtomicExchange_%s(const P: Pointer; const V: %s): %s;', [Tag, PT, PT]));
+            Emit('{$IFDEF CPUX86_64}');
+            Emit('begin');
+            Emit('  asm');
+            Emit('    mov r10, P');
+            Emit(Format('    mov %s, V', [RegA]));
+            Emit(Format('    xchg [r10], %s', [RegA]));
+            Emit(Format('    mov Result, %s', [RegA]));
+            Emit('  end [''rax'', ''r10''];');
+            Emit('end;');
+            Emit('{$ELSE}');
+            Emit('begin');
+            If Tag = 'Int32' Then
+              Emit('  Result := InterlockedExchange(PLongInt(P)^, V);')
+            Else If Tag = 'UInt32' Then
+              Emit('  Result := InterlockedExchange(PDWord(P)^, V);')
+            Else If Tag = 'Int64' Then
+              Emit('  Result := InterlockedExchange64(PInt64(P)^, V);')
+            Else If Tag = 'UInt64' Then
+              Emit('  Result := InterlockedExchange64(PQWord(P)^, V);')
+            Else If Tag = 'ISize' Then
+              Emit('  {$IFDEF CPU64}Result := PtrInt(InterlockedExchange64(PInt64(P)^, Int64(V)));{$ELSE}Result := PtrInt(InterlockedExchange(PLongInt(P)^, LongInt(V)));{$ENDIF}')
+            Else If Tag = 'USize' Then
+              Emit('  {$IFDEF CPU64}Result := PtrUInt(InterlockedExchange64(PQWord(P)^, QWord(V)));{$ELSE}Result := PtrUInt(InterlockedExchange(PDWord(P)^, DWord(V)));{$ENDIF}')
+            Else
+              Emit('  Result := InterlockedExchange(PPointer(P)^, V);');
+            Emit('end;');
+            Emit('{$ENDIF}');
+            Emit('');
+          End;
+
+          If (Tag <> 'Ptr') And Used('DelSafeAtomicFetchAdd_' + Tag) Then
+          Begin
+            Emit(Format('function DelSafeAtomicFetchAdd_%s(const P: Pointer; const D: %s): %s;', [Tag, PT, PT]));
+            Emit('{$IFDEF CPUX86_64}');
+            Emit('begin');
+            Emit('  asm');
+            Emit('    mov r10, P');
+            Emit(Format('    mov %s, D', [RegA]));
+            Emit(Format('    lock xadd [r10], %s', [RegA]));
+            Emit(Format('    mov Result, %s', [RegA]));
+            Emit('  end [''rax'', ''r10''];');
+            Emit('end;');
+            Emit('{$ELSE}');
+            Emit('begin');
+            If Tag = 'Int32' Then
+              Emit('  Result := InterlockedExchangeAdd(PLongInt(P)^, D);')
+            Else If Tag = 'UInt32' Then
+              Emit('  Result := InterlockedExchangeAdd(PDWord(P)^, D);')
+            Else If Tag = 'Int64' Then
+              Emit('  Result := InterlockedExchangeAdd64(PInt64(P)^, D);')
+            Else If Tag = 'UInt64' Then
+              Emit('  Result := InterlockedExchangeAdd64(PQWord(P)^, D);')
+            Else If Tag = 'ISize' Then
+              Emit('  {$IFDEF CPU64}Result := PtrInt(InterlockedExchangeAdd64(PInt64(P)^, Int64(D)));{$ELSE}Result := PtrInt(InterlockedExchangeAdd(PLongInt(P)^, LongInt(D)));{$ENDIF}')
+            Else
+              Emit('  {$IFDEF CPU64}Result := PtrUInt(InterlockedExchangeAdd64(PQWord(P)^, QWord(D)));{$ELSE}Result := PtrUInt(InterlockedExchangeAdd(PDWord(P)^, DWord(D)));{$ENDIF}');
+            Emit('end;');
+            Emit('{$ENDIF}');
+            Emit('');
+          End;
+
+          If (Tag <> 'Ptr') And Used('DelSafeAtomicFetchSub_' + Tag) Then
+          Begin
+            Emit(Format('function DelSafeAtomicFetchSub_%s(const P: Pointer; const D: %s): %s;', [Tag, PT, PT]));
+            Emit('{$IFDEF CPUX86_64}');
+            Emit('begin');
+            Emit('  asm');
+            Emit('    mov r10, P');
+            Emit(Format('    mov %s, D', [RegA]));
+            Emit(Format('    neg %s', [RegA]));
+            Emit(Format('    lock xadd [r10], %s', [RegA]));
+            Emit(Format('    mov Result, %s', [RegA]));
+            Emit('  end [''rax'', ''r10''];');
+            Emit('end;');
+            Emit('{$ELSE}');
+            Emit('begin');
+            If Tag = 'Int32' Then
+              Emit('  Result := InterlockedExchangeAdd(PLongInt(P)^, -D);')
+            Else If Tag = 'UInt32' Then
+              Emit('  Result := InterlockedExchangeAdd(PDWord(P)^, UInt32(-Int32(D)));')
+            Else If Tag = 'Int64' Then
+              Emit('  Result := InterlockedExchangeAdd64(PInt64(P)^, -D);')
+            Else If Tag = 'UInt64' Then
+              Emit('  Result := InterlockedExchangeAdd64(PQWord(P)^, UInt64(-Int64(D)));')
+            Else If Tag = 'ISize' Then
+              Emit('  {$IFDEF CPU64}Result := PtrInt(InterlockedExchangeAdd64(PInt64(P)^, -Int64(D)));{$ELSE}Result := PtrInt(InterlockedExchangeAdd(PLongInt(P)^, -LongInt(D)));{$ENDIF}')
+            Else
+              Emit('  {$IFDEF CPU64}Result := PtrUInt(InterlockedExchangeAdd64(PQWord(P)^, UInt64(-Int64(D))));{$ELSE}Result := PtrUInt(InterlockedExchangeAdd(PDWord(P)^, UInt32(-Int32(D))));{$ENDIF}');
+            Emit('end;');
+            Emit('{$ENDIF}');
+            Emit('');
+          End;
+
+          If Used('DelSafeAtomicCas_' + Tag) Then
+          Begin
+            Emit(Format('function DelSafeAtomicCas_%s(const P: Pointer; const Expected, Desired: %s): Boolean;', [Tag, PT]));
+            Emit('{$IFDEF CPUX86_64}');
+            Emit('var');
+            Emit('  Ok: Byte;');
+            Emit('begin');
+            Emit('  asm');
+            Emit('    mov r10, P');
+            Emit(Format('    mov %s, Desired', [RegB]));
+            Emit(Format('    mov %s, Expected', [RegA]));
+            Emit(Format('    lock cmpxchg [r10], %s', [RegB]));
+            Emit('    sete Ok');
+            Emit('  end [''rax'', ''r10'', ''r11''];');
+            Emit('  Result := Ok <> 0;');
+            Emit('end;');
+            Emit('{$ELSE}');
+            Emit('begin');
+            If Tag = 'Int32' Then
+              Emit('  Result := InterlockedCompareExchange(PLongInt(P)^, Desired, Expected) = Expected;')
+            Else If Tag = 'UInt32' Then
+              Emit('  Result := InterlockedCompareExchange(PDWord(P)^, Desired, Expected) = Expected;')
+            Else If Tag = 'Int64' Then
+              Emit('  Result := InterlockedCompareExchange64(PInt64(P)^, Desired, Expected) = Expected;')
+            Else If Tag = 'UInt64' Then
+              Emit('  Result := InterlockedCompareExchange64(PQWord(P)^, Desired, Expected) = Expected;')
+            Else If Tag = 'ISize' Then
+              Emit('  {$IFDEF CPU64}Result := InterlockedCompareExchange64(PInt64(P)^, Int64(Desired), Int64(Expected)) = Int64(Expected);{$ELSE}Result := InterlockedCompareExchange(PLongInt(P)^, LongInt(Desired), LongInt(Expected)) = LongInt(Expected);{$ENDIF}')
+            Else If Tag = 'USize' Then
+              Emit('  {$IFDEF CPU64}Result := InterlockedCompareExchange64(PQWord(P)^, QWord(Desired), QWord(Expected)) = QWord(Expected);{$ELSE}Result := InterlockedCompareExchange(PDWord(P)^, DWord(Desired), DWord(Expected)) = DWord(Expected);{$ENDIF}')
+            Else
+              Emit('  Result := InterlockedCompareExchange(PPointer(P)^, Desired, Expected) = Expected;');
+            Emit('end;');
+            Emit('{$ENDIF}');
+            Emit('');
+          End;
+        End;
+
+        If Used('DelSafeMemoryFence') Then
+        Begin
+          Emit('procedure DelSafeMemoryFence;');
+          Emit('{$IFDEF CPUX86_64}begin asm mfence end; end;{$ELSE}begin ReadWriteBarrier; end;{$ENDIF}');
+          Emit('');
+        End;
+        If Used('DelSafeReadFence') Then
+        Begin
+          Emit('procedure DelSafeReadFence;');
+          Emit('{$IFDEF CPUX86_64}begin asm lfence end; end;{$ELSE}begin ReadBarrier; end;{$ENDIF}');
+          Emit('');
+        End;
+        If Used('DelSafeWriteFence') Then
+        Begin
+          Emit('procedure DelSafeWriteFence;');
+          Emit('{$IFDEF CPUX86_64}begin asm sfence end; end;{$ELSE}begin WriteBarrier; end;{$ENDIF}');
+          Emit('');
+        End;
+        If Used('DelSafeCompilerFence') Then
+        Begin
+          Emit('procedure DelSafeCompilerFence;');
+          Emit('begin asm end; end;');
+          Emit('');
+        End;
+        If Used('DelSafeCpuRelax') Then
+        Begin
+          Emit('procedure DelSafeCpuRelax;');
+          Emit('{$IFDEF CPUX86_64}begin asm pause end; end;{$ELSE}begin end;{$ENDIF}');
+          Emit('');
+        End;
+        Emit('{$POP}');
+        Emit('');
+      End;
+
       destructor TDelSafeEmitterPascal.Destroy;
       Begin
         FVolatileWriteTypes.Free;
@@ -279,6 +1105,15 @@ Type
         FTaskTags.Free;
         FLambdas.Free;
         FThunkFuncs.Free;
+        FEmittedAlignProbes.Free;
+        FAlignProbeTypes.Free;
+        FAlignProbeTags.Free;
+        FEmittedSpanTags.Free;
+        FSpanElems.Free;
+        FSpanTags.Free;
+        FEmittedCFnTags.Free;
+        FCFnSigs.Free;
+        FCFnTags.Free;
         FFnSigs.Free;
         FFnTags.Free;
         FDynElems.Free;
@@ -1043,6 +1878,23 @@ Begin
   If T = '' Then Exit;
   FnParams := TStringList.Create;
   Try
+    If IsSpanType(T, InnerT) Then
+      Begin
+        RegisterSpanType(T);
+        CollectTypedMonadsFromType(InnerT, OptTags, OptInners, ResTags, ResVals, ResErrs);
+        Exit;
+      End;
+    If SplitCFnType(T, FnParams, RetT) Then
+      Begin
+        For K := 0 To FnParams.Count - 1 Do
+          CollectTypedMonadsFromType(FnParams[K], OptTags, OptInners, ResTags,
+                                     ResVals, ResErrs);
+        If (RetT <> '') And (Not SameText(RetT, 'Void')) Then
+          CollectTypedMonadsFromType(RetT, OptTags, OptInners, ResTags, ResVals,
+                                     ResErrs);
+        RegisterCFnType(T);
+        Exit;
+      End;
     If SplitFnType(T, FnParams, RetT) Then
       Begin
         For K := 0 To FnParams.Count - 1 Do
@@ -1245,6 +2097,13 @@ Begin
                                         ResTags, ResVals, ResErrs);
            If Call.ResolvedMonadType <> '' Then
              CollectTypedMonadsFromType(Call.ResolvedMonadType, OptTags,
+                                        OptInners, ResTags, ResVals, ResErrs)
+           Else If SameText(Call.Callee, 'SpanFromPtr') And (Call.GenericArgs.Count = 1) Then
+             CollectTypedMonadsFromType('Span<' + Call.GenericArgs[0] + '>', OptTags,
+                                        OptInners, ResTags, ResVals, ResErrs)
+           Else If (SameText(Call.Callee, 'SpanFromArray') Or SameText(Call.Callee, 'AsSpan') Or SameText(Call.Callee, 'SubSpan')) And
+                   (Call.Args.Count >= 1) Then
+             CollectTypedMonadsFromType(GetExprTypeName(Call), OptTags,
                                         OptInners, ResTags, ResVals, ResErrs)
            Else If (Call.Callee = 'Some') And (Call.Args.Count >= 1) Then
                   CollectTypedMonadsFromType('Option<' + GetExprTypeName(
@@ -1933,6 +2792,8 @@ Begin
   ColType := GetExprTypeName(Expr);
   If ColType = 'String' Then
     Exit('Char')
+  Else If IsSpanType(ColType, Result) Then
+         Exit
   Else If Pos('array of ', ColType) = 1 Then
          Exit(Trim(Copy(ColType, 10, Length(ColType))))
   Else If Pos('] of ', ColType) > 0 Then
@@ -2261,6 +3122,12 @@ Begin
                          AddAutoVar(ForStmt.ValVarName, EmitTypeRef(ValT));
                        AddAutoVar(Format('_delsafe_mi_%d_%d', [ForStmt.Line,
                                   ForStmt.Col]), 'Int32');
+                     End
+                   Else If IsSpanType(ResolveAliasType(MT), ElemT) Then
+                     Begin
+                       AddAutoVar(ForStmt.VarName, EmitTypeRef(ElemT));
+                       AddAutoVar(Format('_delsafe_sp_%d_%d', [ForStmt.Line, ForStmt.Col]), EmitTypeRef(MT));
+                       AddAutoVar(Format('_delsafe_si_%d_%d', [ForStmt.Line, ForStmt.Col]), 'PtrUInt');
                      End
                    Else
                      Begin
@@ -2802,6 +3669,11 @@ Begin
               TASTIdentifierExpr(Acc.Target).Name) Then
              Exit(TASTIdentifierExpr(Acc.Target).Name);
            TargetType := ResolveAliasType(GetExprTypeName(Acc.Target));
+           If IsSpanType(TargetType, ValType) Then
+             Begin
+               If SameText(Acc.Member, 'len') Then Exit('USize');
+               If SameText(Acc.Member, 'ptr') Then Exit('^' + ValType);
+             End;
            If (Pos('Result', TargetType) = 1) Then
              Begin
                If SameText(Acc.Member, 'is_ok') Or SameText(Acc.Member, 'is_err'
@@ -2898,6 +3770,8 @@ Begin
                          Target));
            If (TargetType = 'String') Or (TargetType = 'CStr') Then
              Exit('Char')
+           Else If IsSpanType(TargetType, ValType) Then
+                  Exit(ValType)
            Else If Pos('^', TargetType) = 1 Then
                   Exit(Trim(Copy(TargetType, 2, Length(TargetType))))
            Else If IsMapType(TargetType, KeyType, ValType) Then
@@ -3023,7 +3897,8 @@ Begin
              Begin
                FnParams := TStringList.Create;
                Try
-                 If SplitFnType(Call.IndirectFnType, FnParams, TargetType) Then
+                 If SplitFnType(Call.IndirectFnType, FnParams, TargetType) Or
+                    SplitCFnType(Call.IndirectFnType, FnParams, TargetType) Then
                    Exit(TargetType);
                Finally
                  FnParams.Free;
@@ -3189,13 +4064,16 @@ Begin
     Exit('UInt64');
   If (Call.Callee = 'FileSize') Or (Call.Callee = 'SocketSendFile') Then Exit('Int64');
   If SameText(Call.Callee, 'Contains') Or SameText(Call.Callee, 'StartsWith') Or
-     SameText(Call.Callee, 'EndsWith') Or
+     SameText(Call.Callee, 'EndsWith') Or SameText(Call.Callee, 'BitTest') Or
      (Call.Callee = 'FileExists') Or (Call.Callee = 'WriteFile') Or (Call.Callee
      = 'CreateDir') Or (Call.Callee = 'RemoveDir') Or
      (Call.Callee = 'DeleteFile') Or (Call.Callee = 'DirExists') Or (Call.Callee
      = 'SocketSetTimeout') Or
      SameText(Call.Callee, 'SetEnv') Or SameText(Call.Callee, 'CopyFile') Or
      SameText(Call.Callee, 'RenameFile') Then Exit('Bool');
+  If SameText(Call.Callee, 'BitMask') Or SameText(Call.Callee, 'BitSet') Or
+     SameText(Call.Callee, 'BitClear') Or SameText(Call.Callee, 'BitExtract') Or
+     SameText(Call.Callee, 'BitInsert') Then Exit('UInt64');
   If SameText(Call.Callee, 'Clear') Or SameText(Call.Callee, 'Delete') Or
      SameText(Call.Callee, 'Insert') Or
      SameText(Call.Callee, 'Inc') Or SameText(Call.Callee, 'Dec') Or SameText(
@@ -3204,11 +4082,31 @@ Begin
      Callee = 'Assert') Or (Call.Callee = 'SleepMs') Then Exit('Void');
   If SameText(Call.Callee, 'PtrFromAddr') And (Call.GenericArgs.Count = 1) Then
     Exit('^' + Call.GenericArgs[0]);
-  If SameText(Call.Callee, 'AddrOf') Then
+  If SameText(Call.Callee, 'AddrOf') Or SameText(Call.Callee, 'AlignOf') Or SameText(Call.Callee, 'OffsetOf') Then
     Exit('USize');
+  If SameText(Call.Callee, 'SpanFromPtr') And (Call.GenericArgs.Count = 1) Then
+    Exit('Span<' + Call.GenericArgs[0] + '>');
+  If (SameText(Call.Callee, 'SpanFromArray') Or SameText(Call.Callee, 'AsSpan')) And (Call.Args.Count >= 1) Then
+    Begin
+      ValType := GetCollectionElemType(TASTCallArg(Call.Args[0]).Expr);
+      If ValType <> '' Then Exit('Span<' + ValType + '>');
+    End;
+  If SameText(Call.Callee, 'SubSpan') And (Call.Args.Count >= 1) Then
+    Exit(ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr)));
   If SameText(Call.Callee, 'VolatileRead') And (Call.GenericArgs.Count = 1) Then
     Exit(Call.GenericArgs[0]);
   If SameText(Call.Callee, 'VolatileWrite') Then
+    Exit('Void');
+  If (SameText(Call.Callee, 'AtomicLoad') Or SameText(Call.Callee, 'AtomicExchange') Or
+      SameText(Call.Callee, 'AtomicFetchAdd') Or SameText(Call.Callee, 'AtomicFetchSub')) And
+     (Call.GenericArgs.Count = 1) Then
+    Exit(Call.GenericArgs[0]);
+  If SameText(Call.Callee, 'AtomicCompareExchange') And (Call.GenericArgs.Count = 1) Then
+    Exit('Bool');
+  If (SameText(Call.Callee, 'AtomicStore') And (Call.GenericArgs.Count = 1)) Or
+     SameText(Call.Callee, 'MemoryFence') Or
+     SameText(Call.Callee, 'ReadFence') Or SameText(Call.Callee, 'WriteFence') Or
+     SameText(Call.Callee, 'CompilerFence') Or SameText(Call.Callee, 'CpuRelax') Then
     Exit('Void');
   If IsTypeIdentifier(Call.Callee) Then Exit(Call.Callee);
   If Assigned(FModule) Then
@@ -3309,6 +4207,7 @@ Begin
                Else If Inner = 'Bool' Then Result := 'PBoolean'
                Else If Inner = 'Char' Then Result := 'PChar'
                Else If Inner = 'CStr' Then Result := 'PPChar'
+              Else If Inner = 'Pointer' Then Result := 'PPointer'
                Else If IsRecordName(Inner) Or (Assigned(FindEnumDecl(Inner)) And
                        FindEnumDecl(Inner).HasPayload) Then
                       Result := 'PT' + Inner
@@ -3326,6 +4225,8 @@ Begin
                   (Inner = 'Char') Or
                   (Inner = 'String') Then
                  Result := 'PDelSafePtr_' + Inner
+               Else If Inner = 'Pointer' Then
+                 Result := 'PPointer'
                Else If IsRecordName(Inner) Or (Assigned(FindEnumDecl(Inner)) And
                        FindEnumDecl(Inner).HasPayload) Then
                       Result := 'PT' + Inner
@@ -3396,6 +4297,10 @@ Begin
          End
   Else If IsMapType(AType, Inner, Inner2) Then
          Result := 'TDelSafeMap_' + MapTag(Inner, Inner2)
+  Else If IsSpanType(AType, Inner) Then
+         Result := 'TDelSafeSpan_' + RegisterSpanType(AType)
+  Else If Pos('cfn(', AType) = 1 Then
+         Result := 'TDelSafeCFn_' + RegisterCFnType(AType)
   Else If Pos('fn(', AType) = 1 Then
          Result := 'TDelSafeFn_' + FnTypeTag(AType)
   Else
@@ -3416,15 +4321,16 @@ Var
   SetLit: TASTSetLiteralExpr;
   ArgsStr, KeyT, ValT, TargetT, ValF, ErrF, RetT, RetValF, RetErrF, MTag,
   RetMTag, ErrValExpr, SrcT, TgtT: string;
-  I, BindCount, BIdx: Integer;
+  I, J, BindCount, BIdx: Integer;
   TargetStr, ScruVar, BName, TVar, BType: string;
   IsWild, OpTyped, RetTyped: Boolean;
   BindVarT: string;
+  Rec: TASTRecordDecl;
   Enm: TASTEnumDecl;
   VarN: TASTEnumVariant;
   MC: TASTMatchCase;
   TargetFn: TASTFunction;
-  ArgItemStr: string;
+  ArgItemStr, LeftStr, RightStr: string;
 Begin
   If Not Assigned(Expr) Then Exit('');
 
@@ -3480,8 +4386,14 @@ Begin
                  Result := Enm.Name + '_' + VarN.Name;
              End
       Else If Id.IsFnValueRef And (Id.ResolvedFnType <> '') Then
-             Result := Format('DelSafeMakeFn_%s(@__delsafe_thunk_%s, nil)', [
-                       FnTypeTag(Id.ResolvedFnType), Id.Name])
+             Begin
+               If Pos('cfn(', ResolveAliasType(Id.ResolvedFnType)) = 1 Then
+                 Result := Format('TDelSafeCFn_%s(@%s)', [
+                   RegisterCFnType(ResolveAliasType(Id.ResolvedFnType)), Id.Name])
+               Else
+                 Result := Format('DelSafeMakeFn_%s(@__delsafe_thunk_%s, nil)', [
+                           FnTypeTag(Id.ResolvedFnType), Id.Name]);
+             End
       Else
         Result := Id.Name;
       Exit;
@@ -3509,6 +4421,8 @@ Begin
           Else
             Result := TargetStr + '_' + Acc.Member;
         End
+      Else If IsSpanType(TargetT, ValF) Then
+             Result := TargetStr + '.' + LowerCase(Acc.Member)
       Else If IsTypedResult(TargetT, ValF, ErrF) Then
              Result := TargetStr + '.' + Acc.Member
       Else If Pos('Result', TargetT) = 1 Then
@@ -3592,6 +4506,25 @@ Begin
                Else
                  Result := Format('(%s / %s)', [EmitExpr(Bin.Left), EmitExpr(Bin
                            .Right)]);
+             End
+      Else If (Bin.Op = '=') Or (Bin.Op = '<>') Or (Bin.Op = '<') Or
+              (Bin.Op = '<=') Or (Bin.Op = '>') Or (Bin.Op = '>=') Then
+             Begin
+               LeftStr := EmitExpr(Bin.Left);
+               RightStr := EmitExpr(Bin.Right);
+               SrcT := ResolveAliasType(GetExprTypeName(Bin.Left));
+               TgtT := ResolveAliasType(GetExprTypeName(Bin.Right));
+               If (SrcT = 'UInt64') And (Bin.Right is TASTLiteralExpr) And
+                  (TASTLiteralExpr(Bin.Right).Kind = lkInt) And
+                  ((TASTLiteralExpr(Bin.Right).Value = '') Or
+                  (TASTLiteralExpr(Bin.Right).Value[1] <> '-')) Then
+                 RightStr := 'UInt64(' + RightStr + ')'
+               Else If (TgtT = 'UInt64') And (Bin.Left is TASTLiteralExpr) And
+                       (TASTLiteralExpr(Bin.Left).Kind = lkInt) And
+                       ((TASTLiteralExpr(Bin.Left).Value = '') Or
+                       (TASTLiteralExpr(Bin.Left).Value[1] <> '-')) Then
+                 LeftStr := 'UInt64(' + LeftStr + ')';
+               Result := Format('(%s %s %s)', [LeftStr, Bin.Op, RightStr]);
              End
       Else
         Result := Format('(%s %s %s)', [EmitExpr(Bin.Left), Bin.Op, EmitExpr(Bin
@@ -3708,7 +4641,14 @@ Begin
       If Un.Op = '@' Then
         Begin
           If (Un.Expr is TASTIdentifierExpr) And Assigned(FindFunction(TASTIdentifierExpr(Un.Expr).Name)) Then
-            Result := 'Pointer(@' + TASTIdentifierExpr(Un.Expr).Name + ')'
+            Begin
+              If Pos('cfn(', ResolveAliasType(TASTIdentifierExpr(Un.Expr).ResolvedFnType)) = 1 Then
+                Result := Format('TDelSafeCFn_%s(@%s)', [
+                  RegisterCFnType(ResolveAliasType(TASTIdentifierExpr(Un.Expr).ResolvedFnType)),
+                  TASTIdentifierExpr(Un.Expr).Name])
+              Else
+                Result := 'Pointer(@' + TASTIdentifierExpr(Un.Expr).Name + ')';
+            End
           Else
             Result := '(@' + EmitExpr(Un.Expr) + ')';
         End
@@ -3725,7 +4665,23 @@ Begin
       SrcT := ResolveAliasType(GetExprTypeName(CastExpr.Expr));
       TgtT := ResolveAliasType(CastExpr.TargetType);
       TargetStr := EmitExpr(CastExpr.Expr);
-      If (Pos('^', TgtT) = 1) Or (TgtT = 'Pointer') Or (TgtT = 'CStr') Then
+      If Pos('cfn(', TgtT) = 1 Then
+        Begin
+          If IsIntegerType(SrcT) Then
+            Result := EmitTypeRef(TgtT) + '(Pointer(PtrUInt(' + TargetStr + ')))'
+          Else
+            Result := EmitTypeRef(TgtT) + '(Pointer(' + TargetStr + '))';
+        End
+      Else If Pos('cfn(', SrcT) = 1 Then
+        Begin
+          If IsIntegerType(TgtT) Then
+            Result := EmitTypeRef(TgtT) + '(PtrUInt(Pointer(' + TargetStr + ')))'
+          Else If (Pos('^', TgtT) = 1) Or (TgtT = 'Pointer') Or (TgtT = 'CStr') Then
+            Result := EmitTypeRef(TgtT) + '(Pointer(' + TargetStr + '))'
+          Else
+            Result := EmitTypeRef(TgtT) + '(' + TargetStr + ')';
+        End
+      Else If (Pos('^', TgtT) = 1) Or (TgtT = 'Pointer') Or (TgtT = 'CStr') Then
         Begin
           If IsIntegerType(SrcT) Then
             Result := EmitTypeRef(TgtT) + '(PtrUInt(' + TargetStr + '))'
@@ -3796,6 +4752,14 @@ Begin
           Exit;
         End;
       TargetT := ResolveAliasType(GetExprTypeName(Idx.Target));
+      If IsSpanType(TargetT, ValF) Then
+        Begin
+          MTag := RegisterSpanType(TargetT);
+          Result := Format('DelSafeSpanAt_%s(%s, PtrUInt(%s), PChar(%s#0), %d)^',
+            [MTag, EmitExpr(Idx.Target), EmitExpr(TASTExpr(Idx.Indices[0])),
+             EscapePascalString(FModule.Name), Idx.Line]);
+          Exit;
+        End;
       If TargetT = 'String' Then
         Begin
           Result := Format('%s[(%s) + 1]', [EmitExpr(Idx.Target), EmitExpr(
@@ -3864,7 +4828,12 @@ Begin
               If I > 0 Then ArgsStr := ArgsStr + ', ';
               ArgsStr := ArgsStr + EmitExpr(TASTCallArg(Call.Args[I]).Expr);
             End;
-          If ArgsStr <> '' Then
+          If Pos('cfn(', Call.IndirectFnType) = 1 Then
+            Begin
+              RegisterCFnType(Call.IndirectFnType);
+              Result := Format('%s(%s)', [TargetStr, ArgsStr]);
+            End
+          Else If ArgsStr <> '' Then
             Result := Format('DelSafeCallFn_%s(%s, %s)', [FnTypeTag(Call.
                       IndirectFnType), TargetStr, ArgsStr])
           Else
@@ -4014,6 +4983,8 @@ Begin
           If IsMapType(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr), KeyT,
              ValT) Then
             Result := EmitExpr(TASTCallArg(Call.Args[0]).Expr) + '.count'
+          Else If IsSpanType(ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr)), ValF) Then
+            Result := Format('Int32((%s).len)', [EmitExpr(TASTCallArg(Call.Args[0]).Expr)])
           Else
             Begin
               TargetStr := EmitExpr(TASTCallArg(Call.Args[0]).Expr);
@@ -4440,6 +5411,125 @@ Begin
           Exit;
         End;
 
+      If SameText(Call.Callee, 'AlignOf') Then
+        Begin
+          If Call.GenericArgs.Count = 1 Then
+            TargetT := Call.GenericArgs[0]
+          Else
+            TargetT := TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name;
+          SrcT := ResolveAliasType(TargetT);
+          Rec := Nil;
+          If Assigned(FModule) Then
+            For I := 0 To FModule.Types.Count - 1 Do
+              If (FModule.Types[I] is TASTRecordDecl) And SameText(TASTRecordDecl(FModule.Types[I]).Name, SrcT) Then
+                Begin
+                  Rec := TASTRecordDecl(FModule.Types[I]);
+                  Break;
+                End;
+          If Assigned(Rec) And (Rec.IsPacked Or (Rec.AlignBytes > 0)) Then
+            Begin
+              I := ComputeRecordNaturalAlign(Rec);
+              If Rec.AlignBytes > I Then I := Rec.AlignBytes;
+              Result := Format('PtrUInt(%d)', [I]);
+            End
+          Else
+            Begin
+              MTag := RegisterAlignProbe(SrcT);
+              Result := Format('PtrUInt(@PDelSafeAlignProbe_%s(nil)^._v)', [MTag]);
+            End;
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'OffsetOf') Then
+        Begin
+          TargetT := ResolveAliasType(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name);
+          ValF := TASTIdentifierExpr(TASTCallArg(Call.Args[1]).Expr).Name;
+          If Assigned(FModule) Then
+            For I := 0 To FModule.Types.Count - 1 Do
+              If (FModule.Types[I] is TASTRecordDecl) And SameText(TASTRecordDecl(FModule.Types[I]).Name, TargetT) Then
+                Begin
+                  Rec := TASTRecordDecl(FModule.Types[I]);
+                  TargetT := Rec.Name;
+                  For J := 0 To Rec.Fields.Count - 1 Do
+                    If SameText(TASTRecordField(Rec.Fields[J]).Name, ValF) Then
+                      Begin
+                        ValF := TASTRecordField(Rec.Fields[J]).Name;
+                        Break;
+                      End;
+                  Break;
+                End;
+          Result := Format('PtrUInt(@P%s(nil)^.%s)', [TargetT, ValF]);
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'SpanFromPtr') And (Call.GenericArgs.Count = 1) Then
+        Begin
+          ValF := ResolveAliasType(Call.GenericArgs[0]);
+          MTag := RegisterSpanType('Span<' + ValF + '>');
+          Result := Format('DelSafeMakeSpan_%s(PDelSafeSpanElem_%s(%s), PtrUInt(%s))',
+            [MTag, MTag, EmitExpr(TASTCallArg(Call.Args[0]).Expr), EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
+          Exit;
+        End;
+
+      If (SameText(Call.Callee, 'SpanFromArray') Or SameText(Call.Callee, 'AsSpan')) And (Call.Args.Count >= 1) Then
+        Begin
+          SrcT := ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr));
+          ValF := GetCollectionElemType(TASTCallArg(Call.Args[0]).Expr);
+          MTag := RegisterSpanType('Span<' + ValF + '>');
+          TargetStr := EmitExpr(TASTCallArg(Call.Args[0]).Expr);
+          If IsDynamicArrayType(SrcT) Then
+            Result := Format('DelSafeMakeSpan_%s(PDelSafeSpanElem_%s(Pointer(%s)), PtrUInt(Length(%s)))',
+              [MTag, MTag, TargetStr, TargetStr])
+          Else
+            Result := Format('DelSafeMakeSpan_%s(@((%s)[0]), PtrUInt(Length(%s)))',
+              [MTag, TargetStr, TargetStr]);
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'SubSpan') And (Call.Args.Count = 3) Then
+        Begin
+          SrcT := ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr));
+          MTag := RegisterSpanType(SrcT);
+          Result := Format('DelSafeSubSpan_%s(%s, Int64(%s), Int64(%s), PChar(%s#0), %d)',
+            [MTag, EmitExpr(TASTCallArg(Call.Args[0]).Expr), EmitExpr(TASTCallArg(Call.Args[1]).Expr),
+             EmitExpr(TASTCallArg(Call.Args[2]).Expr), EscapePascalString(FModule.Name), Call.Line]);
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'BitMask') Then
+        Begin
+          Result := Format('DelSafeBitMask(UInt32(%s))', [EmitExpr(TASTCallArg(Call.Args[0]).Expr)]);
+          Exit;
+        End;
+      If SameText(Call.Callee, 'BitTest') Then
+        Begin
+          Result := Format('DelSafeBitTest(UInt64(%s), UInt32(%s))', [EmitExpr(TASTCallArg(Call.Args[0]).Expr), EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
+          Exit;
+        End;
+      If SameText(Call.Callee, 'BitSet') Then
+        Begin
+          Result := Format('DelSafeBitSet(UInt64(%s), UInt32(%s))', [EmitExpr(TASTCallArg(Call.Args[0]).Expr), EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
+          Exit;
+        End;
+      If SameText(Call.Callee, 'BitClear') Then
+        Begin
+          Result := Format('DelSafeBitClear(UInt64(%s), UInt32(%s))', [EmitExpr(TASTCallArg(Call.Args[0]).Expr), EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
+          Exit;
+        End;
+      If SameText(Call.Callee, 'BitExtract') Then
+        Begin
+          Result := Format('DelSafeBitExtract(UInt64(%s), UInt32(%s), UInt32(%s))',
+            [EmitExpr(TASTCallArg(Call.Args[0]).Expr), EmitExpr(TASTCallArg(Call.Args[1]).Expr), EmitExpr(TASTCallArg(Call.Args[2]).Expr)]);
+          Exit;
+        End;
+      If SameText(Call.Callee, 'BitInsert') Then
+        Begin
+          Result := Format('DelSafeBitInsert(UInt64(%s), UInt32(%s), UInt32(%s), UInt64(%s))',
+            [EmitExpr(TASTCallArg(Call.Args[0]).Expr), EmitExpr(TASTCallArg(Call.Args[1]).Expr),
+             EmitExpr(TASTCallArg(Call.Args[2]).Expr), EmitExpr(TASTCallArg(Call.Args[3]).Expr)]);
+          Exit;
+        End;
+
       If SameText(Call.Callee, 'PtrFromAddr') And (Call.GenericArgs.Count = 1) Then
         Begin
           Result := EmitTypeRef('^' + Call.GenericArgs[0]) + '(PtrUInt(' +
@@ -4471,6 +5561,99 @@ Begin
             EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
           Exit;
         End;
+
+      If SameText(Call.Callee, 'AtomicLoad') And (Call.GenericArgs.Count = 1) Then
+        Begin
+          TargetT := AtomicTypeTag(Call.GenericArgs[0]);
+          Result := Format('DelSafeAtomicLoad_%s(Pointer(%s))', [
+            TargetT, EmitExpr(TASTCallArg(Call.Args[0]).Expr)]);
+          If (TargetT = 'Ptr') And (ResolveAliasType(Trim(Call.GenericArgs[0])) <> 'Pointer') Then
+          Begin
+            TargetStr := EmitTypeRef(Call.GenericArgs[0]);
+            If Pos('^', TargetStr) = 0 Then
+              Result := Format('%s(%s)', [TargetStr, Result]);
+          End;
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'AtomicStore') And (Call.GenericArgs.Count = 1) Then
+        Begin
+          TargetT := AtomicTypeTag(Call.GenericArgs[0]);
+          If TargetT = 'Ptr' Then
+            Result := Format('DelSafeAtomicStore_Ptr(Pointer(%s), Pointer(%s))', [
+              EmitExpr(TASTCallArg(Call.Args[0]).Expr),
+              EmitExpr(TASTCallArg(Call.Args[1]).Expr)])
+          Else
+            Result := Format('DelSafeAtomicStore_%s(Pointer(%s), %s(%s))', [
+              TargetT,
+              EmitExpr(TASTCallArg(Call.Args[0]).Expr),
+              EmitTypeRef(Call.GenericArgs[0]),
+              EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'AtomicExchange') And (Call.GenericArgs.Count = 1) Then
+        Begin
+          TargetT := AtomicTypeTag(Call.GenericArgs[0]);
+          If TargetT = 'Ptr' Then
+          Begin
+            Result := Format('DelSafeAtomicExchange_Ptr(Pointer(%s), Pointer(%s))', [
+              EmitExpr(TASTCallArg(Call.Args[0]).Expr),
+              EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
+            If ResolveAliasType(Trim(Call.GenericArgs[0])) <> 'Pointer' Then
+            Begin
+              TargetStr := EmitTypeRef(Call.GenericArgs[0]);
+              If Pos('^', TargetStr) = 0 Then
+                Result := Format('%s(%s)', [TargetStr, Result]);
+            End;
+          End
+          Else
+            Result := Format('DelSafeAtomicExchange_%s(Pointer(%s), %s(%s))', [
+              TargetT,
+              EmitExpr(TASTCallArg(Call.Args[0]).Expr),
+              EmitTypeRef(Call.GenericArgs[0]),
+              EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
+          Exit;
+        End;
+
+      If (SameText(Call.Callee, 'AtomicFetchAdd') Or SameText(Call.Callee, 'AtomicFetchSub')) And
+         (Call.GenericArgs.Count = 1) Then
+        Begin
+          TargetT := AtomicTypeTag(Call.GenericArgs[0]);
+          If SameText(Call.Callee, 'AtomicFetchAdd') Then
+            TargetStr := 'DelSafeAtomicFetchAdd_'
+          Else
+            TargetStr := 'DelSafeAtomicFetchSub_';
+          Result := Format('%s%s(Pointer(%s), %s(%s))', [
+            TargetStr, TargetT,
+            EmitExpr(TASTCallArg(Call.Args[0]).Expr),
+            EmitTypeRef(Call.GenericArgs[0]),
+            EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'AtomicCompareExchange') And (Call.GenericArgs.Count = 1) Then
+        Begin
+          TargetT := AtomicTypeTag(Call.GenericArgs[0]);
+          If TargetT = 'Ptr' Then
+            Result := Format('DelSafeAtomicCas_Ptr(Pointer(%s), Pointer(%s), Pointer(%s))', [
+              EmitExpr(TASTCallArg(Call.Args[0]).Expr),
+              EmitExpr(TASTCallArg(Call.Args[1]).Expr),
+              EmitExpr(TASTCallArg(Call.Args[2]).Expr)])
+          Else
+            Result := Format('DelSafeAtomicCas_%s(Pointer(%s), %s(%s), %s(%s))', [
+              TargetT,
+              EmitExpr(TASTCallArg(Call.Args[0]).Expr),
+              EmitTypeRef(Call.GenericArgs[0]), EmitExpr(TASTCallArg(Call.Args[1]).Expr),
+              EmitTypeRef(Call.GenericArgs[0]), EmitExpr(TASTCallArg(Call.Args[2]).Expr)]);
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'MemoryFence') Then Exit('DelSafeMemoryFence()');
+      If SameText(Call.Callee, 'ReadFence') Then Exit('DelSafeReadFence()');
+      If SameText(Call.Callee, 'WriteFence') Then Exit('DelSafeWriteFence()');
+      If SameText(Call.Callee, 'CompilerFence') Then Exit('DelSafeCompilerFence()');
+      If SameText(Call.Callee, 'CpuRelax') Then Exit('DelSafeCpuRelax()');
 
       If (Call.Args.Count = 1) And IsTypeIdentifier(Call.Callee) And Not
          IsEnumName(Call.Callee) And Not IsRecordName(Call.Callee) Then
@@ -5901,7 +7084,7 @@ Var
   VD: TASTVarDecl;
   Lines: TStringList;
   LineStr, ExprStr, MatchedType, Prefix, CondStr, BindStmt, BindVarT,
-  OldBindName, OldBindType, KeyT, ValT, TargetT, IdxVar: string;
+  OldBindName, OldBindType, KeyT, ValT, TargetT, IdxVar, ElemT: string;
   IsWild: Boolean;
   I, J, Idx: Integer;
 Begin
@@ -6016,6 +7199,22 @@ Begin
                If ForStmt.ValVarName <> '' Then
                  Emit(Format('%s := %s.entries[%s].val;', [ForStmt.ValVarName,
                       ExprStr, IdxVar]));
+               EmitStmtList(ForStmt.Body, True);
+               DecIndent;
+               Emit('end;');
+             End
+           Else If Assigned(ForStmt.CollectionExpr) And IsSpanType(ResolveAliasType(GetExprTypeName(ForStmt.CollectionExpr)), ElemT) Then
+             Begin
+               ExprStr := Format('_delsafe_sp_%d_%d', [ForStmt.Line, ForStmt.Col]);
+               IdxVar := Format('_delsafe_si_%d_%d', [ForStmt.Line, ForStmt.Col]);
+               Emit(Format('%s := %s;', [ExprStr, EmitExpr(ForStmt.CollectionExpr)]));
+               Emit(Format('if %s.len > 0 then', [ExprStr]));
+               Emit(Format('for %s := 0 to %s.len - 1 do', [IdxVar, ExprStr]));
+               Emit('begin');
+               IncIndent;
+               Emit(Format('%s := PDelSafeSpanElem_%s(PtrUInt(%s.ptr) + %s * SizeOf(%s))^;',
+                 [ForStmt.VarName, RegisterSpanType(ResolveAliasType(GetExprTypeName(ForStmt.CollectionExpr))),
+                  ExprStr, IdxVar, EmitTypeRef(ElemT)]));
                EmitStmtList(ForStmt.Body, True);
                DecIndent;
                Emit('end;');
@@ -6320,11 +7519,23 @@ Begin
   Else
     Emit(Format('T%s = record', [Rec.Name]));
   IncIndent;
-  For I := 0 To Rec.Fields.Count - 1 Do
+  If Rec.IsUnion Then
     Begin
-      Field := TASTRecordField(Rec.Fields[I]);
-      Emit(Format('%s: %s;', [Field.Name, EmitTypeRef(Field.TypeName)]));
-    End;
+      Emit('case Integer of');
+      IncIndent;
+      For I := 0 To Rec.Fields.Count - 1 Do
+        Begin
+          Field := TASTRecordField(Rec.Fields[I]);
+          Emit(Format('%d: (%s: %s);', [I, Field.Name, EmitTypeRef(Field.TypeName)]));
+        End;
+      DecIndent;
+    End
+  Else
+    For I := 0 To Rec.Fields.Count - 1 Do
+      Begin
+        Field := TASTRecordField(Rec.Fields[I]);
+        Emit(Format('%s: %s;', [Field.Name, EmitTypeRef(Field.TypeName)]));
+      End;
   DecIndent;
   Emit('end;');
   If Rec.AlignBytes > 0 Then
@@ -6339,6 +7550,7 @@ Var
   Field: TASTRecordField;
   CtorParams: string;
 Begin
+  If Rec.IsUnion Then Exit;
   CtorParams := '';
   For I := 0 To Rec.Fields.Count - 1 Do
     Begin
@@ -6499,9 +7711,9 @@ Procedure TDelSafeEmitterPascal.EmitFunction(Func: TASTFunction);
 
 Var 
   ParamListStr: string;
-  I: Integer;
+  I, J: Integer;
   Param: TASTParam;
-  ModStr, ExportClause: string;
+  ModStr, ExportClause, LineStr: string;
   VarDecl: TASTVarDecl;
   LibClause, CleanLib, LowLib: string;
   ParamType, KeyT, ValT: string;
@@ -6585,14 +7797,20 @@ Begin
         End;
 
       If (Func.ReturnType = 'Void') Or (Func.ReturnType = '') Then
-        Emit(Format('procedure %s(%s); cdecl;%s', [Func.Name, ParamListStr,
-             LibClause]))
+        Begin
+          ExportClause := Format('procedure %s(%s); cdecl;%s', [Func.Name, ParamListStr,
+                          LibClause]);
+          If Func.IsNoReturn Then ExportClause := ExportClause + ' noreturn;';
+          Emit(ExportClause);
+        End
       Else
         Begin
           ParamType := EmitTypeRef(Func.ReturnType);
           If SameText(Func.ReturnType, 'String') Then ParamType := 'PChar';
-          Emit(Format('function %s(%s): %s; cdecl;%s', [Func.Name, ParamListStr,
-               ParamType, LibClause]));
+          ExportClause := Format('function %s(%s): %s; cdecl;%s', [Func.Name, ParamListStr,
+                          ParamType, LibClause]);
+          If Func.IsNoReturn Then ExportClause := ExportClause + ' noreturn;';
+          Emit(ExportClause);
         End;
       Emit('');
       Exit;
@@ -6622,7 +7840,13 @@ Begin
         ExportClause := Format(' cdecl; public name ''%s'';', [Func.Name])
       Else
         ExportClause := ' cdecl;';
-    End;
+    End
+  Else If Func.IsCdecl Then
+    ExportClause := ' cdecl;';
+  If Func.IsNoReturn Then
+    ExportClause := ExportClause + ' noreturn;';
+  If Func.IsNaked Then
+    ExportClause := ExportClause + ' nostackframe; assembler;';
   If Func.InlineMode = 'always' Then
     ExportClause := ExportClause + ' inline;';
 
@@ -6640,6 +7864,37 @@ Begin
   Else
     Emit(Format('function %s(%s): %s;%s', [Func.Name, ParamListStr, EmitTypeRef(
          Func.ReturnType), ExportClause]));
+
+  If Func.IsNaked Then
+    Begin
+      If Not FFreestanding Then
+        Emit('{$ASMMODE INTEL}');
+      Emit('asm');
+      IncIndent;
+      SkipNames := TStringList.Create;
+      Try
+        For I := 0 To Func.Body.Count - 1 Do
+          If TASTNode(Func.Body[I]) is TASTAsmStmt Then
+            Begin
+              SkipNames.Text := TASTAsmStmt(Func.Body[I]).AsmCode;
+              For J := 0 To SkipNames.Count - 1 Do
+                Begin
+                  LineStr := Trim(SkipNames[J]);
+                  If LineStr <> '' Then
+                    Emit(LineStr);
+                End;
+            End;
+      Finally
+        SkipNames.Free;
+      End;
+      DecIndent;
+      Emit('end;');
+      If Func.AlignBytes > 0 Then
+        Emit('{$POP}');
+      Emit('');
+      FCurrentFunc := Nil;
+      Exit;
+    End;
 
   // Local Variables
   SkipNames := TStringList.Create;
@@ -6700,8 +7955,11 @@ For I := 0 To Func.LocalVars.Count - 1 Do
       End
     Else If (Pos('Box<', ResolveAliasType(VarDecl.TypeName)) = 1) Or (Pos('^',
             VarDecl.TypeName) = 1) Or SameText(VarDecl.TypeName, 'Pointer') Or
-            SameText(VarDecl.TypeName, 'CStr') Then
+            SameText(VarDecl.TypeName, 'CStr') Or
+            (Pos('cfn(', ResolveAliasType(VarDecl.TypeName)) = 1) Then
            Emit(Format('%s := nil;', [VarDecl.Name]))
+    Else If IsSpanType(ResolveAliasType(VarDecl.TypeName), ValT) Or IsUnionType(VarDecl.TypeName) Then
+           Emit(Format('%s := Default(%s);', [VarDecl.Name, EmitTypeRef(VarDecl.TypeName)]))
     Else If IsMapType(VarDecl.TypeName, KeyT, ValT) Then
            Emit(Format('%s.count := 0; SetLength(%s.entries, 0);', [VarDecl.Name
                 , VarDecl.Name]));
@@ -6867,8 +8125,11 @@ For I := 0 To Prog.LocalVars.Count - 1 Do
       End
     Else If (Pos('Box<', ResolveAliasType(VarDecl.TypeName)) = 1) Or (Pos('^',
             VarDecl.TypeName) = 1) Or SameText(VarDecl.TypeName, 'Pointer') Or
-            SameText(VarDecl.TypeName, 'CStr') Then
+            SameText(VarDecl.TypeName, 'CStr') Or
+            (Pos('cfn(', ResolveAliasType(VarDecl.TypeName)) = 1) Then
            Emit(Format('%s := nil;', [VarDecl.Name]))
+    Else If IsSpanType(ResolveAliasType(VarDecl.TypeName), ValT) Or IsUnionType(VarDecl.TypeName) Then
+           Emit(Format('%s := Default(%s);', [VarDecl.Name, EmitTypeRef(VarDecl.TypeName)]))
     Else If IsMapType(VarDecl.TypeName, KeyT, ValT) Then
            Emit(Format('%s.count := 0; SetLength(%s.entries, 0);', [VarDecl.Name
                 , VarDecl.Name]));
@@ -6978,6 +8239,7 @@ Begin
           Result := Format('function %s(%s): %s; cdecl;%s', [Func.Name,
                     ParamListStr, ParamType, LibClause]);
         End;
+      If Func.IsNoReturn Then Result := Result + ' noreturn;';
       Exit;
     End;
 
@@ -6999,8 +8261,10 @@ Begin
     End;
 
   ExportClause := '';
-  If Func.IsExport Then
+  If Func.IsExport Or Func.IsCdecl Then
     ExportClause := ' cdecl;';
+  If Func.IsNoReturn Then
+    ExportClause := ExportClause + ' noreturn;';
 
   If Func.IsAsync Then
     Result := Format('function %s(%s): %s;%s', [Func.Name, ParamListStr,
@@ -7023,6 +8287,7 @@ Var
   Field: TASTRecordField;
   CtorParams: string;
 Begin
+  If Rec.IsUnion Then Exit('');
   CtorParams := '';
   For I := 0 To Rec.Fields.Count - 1 Do
     Begin
@@ -9025,6 +10290,16 @@ Begin
     Exit;
   FnP := TStringList.Create;
   Try
+    If IsSpanType(T, InnerT) Then
+      Begin
+        Deps.Add('__SPAN_' + UpperCase(SpanTypeTag(InnerT)));
+        Exit;
+      End;
+    If SplitCFnType(T, FnP, RetT) Then
+      Begin
+        Deps.Add('__CFN_' + UpperCase(CFnTypeTag(T)));
+        Exit;
+      End;
     If SplitFnType(T, FnP, RetT) Then
       Begin
         Deps.Add('__FN_' + UpperCase(FnTypeTag(T)));
@@ -9206,6 +10481,26 @@ Begin
       End;
 End;
 
+If Assigned(FCFnTags) Then
+  For I := 0 To FCFnTags.Count - 1 Do
+    Begin
+      If FEmittedCFnTags.IndexOf(FCFnTags[I]) >= 0 Then Continue;
+      If FInUnitInterfaceEmit And CFnUsesPrivateType(FCFnSigs[I]) Then Continue;
+      AppendItem(7, I, '__CFN_' + UpperCase(FCFnTags[I]));
+      FnParams2 := TStringList.Create;
+      Try
+        If SplitCFnType(FCFnSigs[I], FnParams2, FnRet2) Then
+          Begin
+            For J := 0 To FnParams2.Count - 1 Do
+              AddDepToList(ItemDeps[Count - 1], FnParams2[J]);
+            If (FnRet2 <> '') And (Not SameText(FnRet2, 'Void')) Then
+              AddDepToList(ItemDeps[Count - 1], FnRet2);
+          End;
+      Finally
+        FnParams2.Free;
+      End;
+    End;
+
 If Assigned(FTaskTags) Then
   For I := 0 To FTaskTags.Count - 1 Do
     Begin
@@ -9219,6 +10514,15 @@ If Assigned(FChanTags) Then
     Begin
       AppendItem(6, I, '__CHAN_' + UpperCase(FChanTags[I]));
       AddDepToList(ItemDeps[Count - 1], FChanElems[I]);
+    End;
+
+If Assigned(FSpanTags) Then
+  For I := 0 To FSpanTags.Count - 1 Do
+    Begin
+      If FEmittedSpanTags.IndexOf(FSpanTags[I]) >= 0 Then Continue;
+      If FInUnitInterfaceEmit And SpanUsesPrivateType(FSpanElems[I]) Then Continue;
+      AppendItem(8, I, '__SPAN_' + UpperCase(FSpanTags[I]));
+      AddDepToList(ItemDeps[Count - 1], FSpanElems[I]);
     End;
 
 Try
@@ -9301,6 +10605,61 @@ Try
                  FnParams2.Free;
              End;
     End
+    Else If ItemKind[ReadyIdx] = 7 Then
+           Begin
+             FIdx := ItemIdx[ReadyIdx];
+             FnParams2 := TStringList.Create;
+             Try
+               If SplitCFnType(FCFnSigs[FIdx], FnParams2, FnRet2) Then
+                 Begin
+                   FnPSig := '';
+                   For J := 0 To FnParams2.Count - 1 Do
+                     Begin
+                       If J > 0 Then FnPSig := FnPSig + '; ';
+                       FnPSig := FnPSig + Format('const _p%d: %s', [J,
+                                 EmitTypeRef(FnParams2[J])]);
+                     End;
+                   If (FnRet2 = '') Or SameText(FnRet2, 'Void') Then
+                     Begin
+                       If FnPSig <> '' Then
+                         Emit(Format('TDelSafeCFn_%s = procedure(%s); cdecl;', [
+                              FCFnTags[FIdx], FnPSig]))
+                       Else
+                         Emit(Format('TDelSafeCFn_%s = procedure; cdecl;', [
+                              FCFnTags[FIdx]]));
+                     End
+                   Else
+                     Begin
+                       If FnPSig <> '' Then
+                         Emit(Format('TDelSafeCFn_%s = function(%s): %s; cdecl;', [
+                              FCFnTags[FIdx], FnPSig, EmitTypeRef(FnRet2)]))
+                       Else
+                         Emit(Format('TDelSafeCFn_%s = function: %s; cdecl;', [
+                              FCFnTags[FIdx], EmitTypeRef(FnRet2)]));
+                     End;
+                   Emit('');
+                   If FEmittedCFnTags.IndexOf(FCFnTags[FIdx]) < 0 Then
+                     FEmittedCFnTags.Add(FCFnTags[FIdx]);
+                 End;
+             Finally
+               FnParams2.Free;
+             End;
+           End
+    Else If ItemKind[ReadyIdx] = 8 Then
+           Begin
+             FIdx := ItemIdx[ReadyIdx];
+             FnRet2 := EmitTypeRef(FSpanElems[FIdx]);
+             Emit(Format('PDelSafeSpanElem_%s = ^%s;', [FSpanTags[FIdx], FnRet2]));
+             Emit(Format('TDelSafeSpan_%s = record', [FSpanTags[FIdx]]));
+             IncIndent;
+             Emit(Format('ptr: PDelSafeSpanElem_%s;', [FSpanTags[FIdx]]));
+             Emit('len: PtrUInt;');
+             DecIndent;
+             Emit('end;');
+             Emit('');
+             If FEmittedSpanTags.IndexOf(FSpanTags[FIdx]) < 0 Then
+               FEmittedSpanTags.Add(FSpanTags[FIdx]);
+           End
     Else If ItemKind[ReadyIdx] = 5 Then
            Begin
              FIdx := ItemIdx[ReadyIdx];
@@ -10154,7 +11513,7 @@ Var
   ConstDecl: TASTConstDecl;
   VarDecl: TASTVarDecl;
   EffectiveLibrary, KeepAll, SeparateUnit, Changed, NeedBox, HasCustomMap,
-  HasVarsBlock, HasEnvTypes, HasPubConst, HasPrivConst, HasPubType,
+  HasVarsBlock, HasEnvTypes, HasPubConst, HasPrivConst, HasPubType, HasPubCFn,
   HasPrivType, HasPubVar, HasPrivVar, HasLocalPanic, NeedPanicExtern: Boolean;
   MapTags, MapKeys, MapVals, ImpList: TStringList;
   OptTags, OptInners, ResTags, ResVals, ResErrs: TStringList;
@@ -10185,6 +11544,16 @@ Begin
     FDynElems.Clear;
     FFnTags.Clear;
     FFnSigs.Clear;
+    FCFnTags.Clear;
+    FCFnSigs.Clear;
+    FEmittedCFnTags.Clear;
+    FSpanTags.Clear;
+    FSpanElems.Clear;
+    FEmittedSpanTags.Clear;
+    FAlignProbeTags.Clear;
+    FAlignProbeTypes.Clear;
+    FEmittedAlignProbes.Clear;
+    FInUnitInterfaceEmit := False;
     FThunkFuncs.Clear;
     FLambdas.Clear;
     FTaskTags.Clear;
@@ -10568,14 +11937,16 @@ Begin
 
         HasPubConst := False;
         For I := 0 To AModule.Constants.Count - 1 Do
-          If ConstUsed[I] And TASTConstDecl(AModule.Constants[I]).IsPublic Then
+          If ConstUsed[I] And TASTConstDecl(AModule.Constants[I]).IsPublic And
+             (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
             Begin HasPubConst := True; Break; End;
         If HasPubConst Then
           Begin
             Emit('const');
             IncIndent;
             For I := 0 To AModule.Constants.Count - 1 Do
-              If ConstUsed[I] And TASTConstDecl(AModule.Constants[I]).IsPublic Then
+              If ConstUsed[I] And TASTConstDecl(AModule.Constants[I]).IsPublic And
+                 (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
                 Emit(ConstBodies[I]);
             DecIndent;
             Emit('');
@@ -10593,7 +11964,20 @@ Begin
             If PrivTypeUsed[I] Then HasPrivType := True;
           End;
 
-        If HasPubType Then
+        HasPubCFn := False;
+        For I := 0 To FCFnTags.Count - 1 Do
+          If Not CFnUsesPrivateType(FCFnSigs[I]) Then
+            Begin HasPubCFn := True; Break; End;
+        If Not HasPubCFn Then
+          For I := 0 To FSpanTags.Count - 1 Do
+            If Not SpanUsesPrivateType(FSpanElems[I]) Then
+              Begin HasPubCFn := True; Break; End;
+        If Not HasPubCFn Then
+          For I := 0 To FAlignProbeTags.Count - 1 Do
+            If Not SpanUsesPrivateType(FAlignProbeTypes[I]) Then
+              Begin HasPubCFn := True; Break; End;
+
+        If HasPubType Or HasPubCFn Then
           Begin
             Emit('type');
             IncIndent;
@@ -10612,17 +11996,38 @@ Begin
                     Emit(Format('PT%s = ^T%s;', [TASTEnumDecl(AModule.Types[I]).Name, TASTEnumDecl(AModule.Types[I]).Name]));
                   End;
               End;
+            FInUnitInterfaceEmit := True;
             EmitTopologicalTypesAndMonads(PubTypeUsed, OptTags, OptInners, OptUsed, ResTags, ResVals, ResErrs, ResUsed);
+            EmitAlignProbeTypes;
+            FInUnitInterfaceEmit := False;
             DecIndent;
             Emit('');
             For I := 0 To AModule.Types.Count - 1 Do
               Begin
                 If PubTypeUsed[I] And (AModule.Types[I] is TASTRecordDecl) And
-                   (TASTRecordDecl(AModule.Types[I]).GenericParams.Count = 0) Then
+                   (TASTRecordDecl(AModule.Types[I]).GenericParams.Count = 0) And
+                   (Not TASTRecordDecl(AModule.Types[I]).IsUnion) Then
                   Emit(BuildRecordConstructorSig(TASTRecordDecl(AModule.Types[I])))
                 Else If PubTypeUsed[I] And (AModule.Types[I] is TASTEnumDecl) Then
                   EmitPayloadEnumConstructors(TASTEnumDecl(AModule.Types[I]), True);
               End;
+            Emit('');
+          End;
+
+        HasPubConst := False;
+        For I := 0 To AModule.Constants.Count - 1 Do
+          If ConstUsed[I] And TASTConstDecl(AModule.Constants[I]).IsPublic And
+             ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
+            Begin HasPubConst := True; Break; End;
+        If HasPubConst Then
+          Begin
+            Emit('const');
+            IncIndent;
+            For I := 0 To AModule.Constants.Count - 1 Do
+              If ConstUsed[I] And TASTConstDecl(AModule.Constants[I]).IsPublic And
+                 ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
+                Emit(ConstBodies[I]);
+            DecIndent;
             Emit('');
           End;
 
@@ -10664,20 +12069,24 @@ Begin
 
         HasPrivConst := False;
         For I := 0 To AModule.Constants.Count - 1 Do
-          If ConstUsed[I] And (Not TASTConstDecl(AModule.Constants[I]).IsPublic) Then
+          If ConstUsed[I] And (Not TASTConstDecl(AModule.Constants[I]).IsPublic) And
+             (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
             Begin HasPrivConst := True; Break; End;
         If HasPrivConst Then
           Begin
             Emit('const');
             IncIndent;
             For I := 0 To AModule.Constants.Count - 1 Do
-              If ConstUsed[I] And (Not TASTConstDecl(AModule.Constants[I]).IsPublic) Then
+              If ConstUsed[I] And (Not TASTConstDecl(AModule.Constants[I]).IsPublic) And
+                 (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
                 Emit(ConstBodies[I]);
             DecIndent;
             Emit('');
           End;
 
-        If HasPrivType Then
+        If HasPrivType Or (FEmittedCFnTags.Count < FCFnTags.Count) Or
+           (FEmittedSpanTags.Count < FSpanTags.Count) Or
+           (FEmittedAlignProbes.Count < FAlignProbeTags.Count) Then
           Begin
             Emit('type');
             IncIndent;
@@ -10697,6 +12106,24 @@ Begin
                   End;
               End;
             EmitTopologicalTypesAndMonads(PrivTypeUsed, OptTags, OptInners, OptUsed, ResTags, ResVals, ResErrs, ResUsed);
+            EmitAlignProbeTypes;
+            DecIndent;
+            Emit('');
+          End;
+
+        HasPrivConst := False;
+        For I := 0 To AModule.Constants.Count - 1 Do
+          If ConstUsed[I] And (Not TASTConstDecl(AModule.Constants[I]).IsPublic) And
+             ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
+            Begin HasPrivConst := True; Break; End;
+        If HasPrivConst Then
+          Begin
+            Emit('const');
+            IncIndent;
+            For I := 0 To AModule.Constants.Count - 1 Do
+              If ConstUsed[I] And (Not TASTConstDecl(AModule.Constants[I]).IsPublic) And
+                 ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
+                Emit(ConstBodies[I]);
             DecIndent;
             Emit('');
           End;
@@ -10730,7 +12157,7 @@ Begin
             If (Not Func.IsExtern) And SameText(Func.Name, 'DelSafePanic') Then
               Begin HasLocalPanic := True; Break; End;
           End;
-        NeedPanicExtern := (Not HasLocalPanic) And (Pos('DelSafePanic(', ReachText) > 0);
+        NeedPanicExtern := (Not HasLocalPanic) And ((Pos('DelSafePanic(', ReachText) > 0) Or (FSpanTags.Count > 0));
         If NeedPanicExtern Then
           Begin
             Emit('procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name ''DelSafePanic'';');
@@ -10766,6 +12193,10 @@ Begin
           End;
 
         EmitVolatileHelpers;
+        EmitSpanRuntimeHelpers(False);
+        If Pos('DelSafeBit', ReachText) > 0 Then
+          EmitBitHelpers(False);
+        EmitAtomicHelpers(ReachText);
 
         For I := 0 To AModule.Functions.Count - 1 Do
           If FuncUsed[I] And (Not TASTFunction(AModule.Functions[I]).IsExtern) Then
@@ -10791,19 +12222,25 @@ Begin
         EmitRuntimeTypeDecls(ReachText, MapTags, MapKeys, MapVals, True,
                              SharedRuntime);
 
-        If UsedConstCount > 0 Then
+        HasPubConst := False;
+        For I := 0 To AModule.Constants.Count - 1 Do
+          If ConstUsed[I] And (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
+            Begin HasPubConst := True; Break; End;
+        If HasPubConst Then
           Begin
             Emit('const');
             IncIndent;
             For I := 0 To AModule.Constants.Count - 1 Do
-              If ConstUsed[I] Then Emit(ConstBodies[I]);
+              If ConstUsed[I] And (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
+                Emit(ConstBodies[I]);
             DecIndent;
             Emit('');
           End;
 
         If (UsedTypeCount > 0) Or (UsedOptCount > 0) Or (UsedResCount > 0) Or (
            FDynTags.Count > 0) Or HasCustomMap Or (FFnTags.Count > 0) Or (
-           FTaskTags.Count > 0) Or (FChanTags.Count > 0) Then
+           FCFnTags.Count > 0) Or (FSpanTags.Count > 0) Or (FAlignProbeTags.Count > 0) Or
+           (FTaskTags.Count > 0) Or (FChanTags.Count > 0) Then
           Begin
             Emit('type');
             IncIndent;
@@ -10834,12 +12271,28 @@ Begin
 
             EmitTopologicalTypesAndMonads(TypeUsed, OptTags, OptInners, OptUsed,
                                           ResTags, ResVals, ResErrs, ResUsed);
+            EmitAlignProbeTypes;
             EmitMapRuntimeDecls(MapTags, MapKeys, MapVals, False);
             For I := 0 To AModule.Types.Count - 1 Do
               If TypeUsed[I] And (AModule.Types[I] is TASTMapDecl) Then
                 EmitMapDecl(TASTMapDecl(AModule.Types[I]));
             DecIndent;
             Emit('');
+
+            HasPubConst := False;
+            For I := 0 To AModule.Constants.Count - 1 Do
+              If ConstUsed[I] And ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
+                Begin HasPubConst := True; Break; End;
+            If HasPubConst Then
+              Begin
+                Emit('const');
+                IncIndent;
+                For I := 0 To AModule.Constants.Count - 1 Do
+                  If ConstUsed[I] And ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
+                    Emit(ConstBodies[I]);
+                DecIndent;
+                Emit('');
+              End;
 
             For I := 0 To AModule.Types.Count - 1 Do
               Begin
@@ -10870,6 +12323,9 @@ Begin
                               , True);
         EmitMapRuntimeHelpers(MapTags, MapKeys, MapVals, True);
         EmitFnRuntimeHelpers(True);
+        EmitSpanRuntimeHelpers(True);
+        If Pos('DelSafeBit', ReachText) > 0 Then
+          EmitBitHelpers(True);
         EmitChanRuntimeHelpers(UOptTags, UOptInners, True);
 
         HasVarsBlock := False;
@@ -11029,6 +12485,10 @@ Begin
         EmitLambdaAndThunkDecls(True);
         EmitSpawnDecls(True);
         EmitVolatileHelpers;
+        EmitSpanRuntimeHelpers(False);
+        If Pos('DelSafeBit', ReachText) > 0 Then
+          EmitBitHelpers(False);
+        EmitAtomicHelpers(ReachText);
 
         For I := 0 To AModule.Functions.Count - 1 Do
           If FuncUsed[I] Then
@@ -11114,19 +12574,25 @@ Begin
         If Not FFreestanding Then
           EmitRuntimeTypeDecls(ReachText, MapTags, MapKeys, MapVals, False);
 
-        If UsedConstCount > 0 Then
+        HasPubConst := False;
+        For I := 0 To AModule.Constants.Count - 1 Do
+          If ConstUsed[I] And (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
+            Begin HasPubConst := True; Break; End;
+        If HasPubConst Then
           Begin
             Emit('const');
             IncIndent;
             For I := 0 To AModule.Constants.Count - 1 Do
-              If ConstUsed[I] Then Emit(ConstBodies[I]);
+              If ConstUsed[I] And (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
+                Emit(ConstBodies[I]);
             DecIndent;
             Emit('');
           End;
 
         If (UsedTypeCount > 0) Or (UsedOptCount > 0) Or (UsedResCount > 0) Or (
            FDynTags.Count > 0) Or HasCustomMap Or (FFnTags.Count > 0) Or (
-           FTaskTags.Count > 0) Or (FChanTags.Count > 0) Or HasEnvTypes Then
+           FCFnTags.Count > 0) Or (FSpanTags.Count > 0) Or (FAlignProbeTags.Count > 0) Or
+           (FTaskTags.Count > 0) Or (FChanTags.Count > 0) Or HasEnvTypes Then
           Begin
             Emit('type');
             IncIndent;
@@ -11153,6 +12619,7 @@ Begin
 
             EmitTopologicalTypesAndMonads(TypeUsed, OptTags, OptInners, OptUsed,
                                           ResTags, ResVals, ResErrs, ResUsed);
+            EmitAlignProbeTypes;
             EmitMapRuntimeDecls(MapTags, MapKeys, MapVals, False);
             For I := 0 To AModule.Types.Count - 1 Do
               If TypeUsed[I] And (AModule.Types[I] is TASTMapDecl) Then
@@ -11211,6 +12678,21 @@ Begin
               End;
             DecIndent;
             Emit('');
+
+            HasPubConst := False;
+            For I := 0 To AModule.Constants.Count - 1 Do
+              If ConstUsed[I] And ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
+                Begin HasPubConst := True; Break; End;
+            If HasPubConst Then
+              Begin
+                Emit('const');
+                IncIndent;
+                For I := 0 To AModule.Constants.Count - 1 Do
+                  If ConstUsed[I] And ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
+                    Emit(ConstBodies[I]);
+                DecIndent;
+                Emit('');
+              End;
 
             For I := 0 To AModule.Types.Count - 1 Do
               Begin
@@ -11285,6 +12767,10 @@ Begin
         EmitSpawnDecls(True);
         Emit('');
         EmitVolatileHelpers;
+        EmitSpanRuntimeHelpers(False);
+        If Pos('DelSafeBit', ReachText) > 0 Then
+          EmitBitHelpers(False);
+        EmitAtomicHelpers(ReachText);
 
         For I := 0 To AModule.Functions.Count - 1 Do
           If FuncUsed[I] Then

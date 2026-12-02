@@ -1,0 +1,17 @@
+// expect-error: E0308
+module cfn_non_cdecl_fail;
+
+type
+    TCDeclOp = cdecl function(x: Int32) return Int32;
+
+function RegularFn(x: Int32) return Int32 is
+begin
+    return x + 1;
+end RegularFn;
+
+program Main;
+var
+    op: TCDeclOp;
+begin
+    op := RegularFn;
+end cfn_non_cdecl_fail.

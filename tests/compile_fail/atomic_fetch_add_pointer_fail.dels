@@ -1,0 +1,14 @@
+// expect-error: E0308
+module atomic_fetch_add_pointer_fail;
+
+program Main;
+var
+    p: Pointer;
+    old: Pointer;
+begin
+    p := nil;
+    unsafe
+        old := AtomicFetchAdd<Pointer>(@p, nil);
+    end unsafe;
+    PrintLn("unreachable");
+end atomic_fetch_add_pointer_fail.

@@ -1,0 +1,14 @@
+// expect-error: E0308
+module atomic_unsupported_type_fail;
+
+program Main;
+var
+    b: UInt8;
+    v: UInt8;
+begin
+    b := 7;
+    unsafe
+        v := AtomicLoad<UInt8>(@b);
+    end unsafe;
+    PrintLn("unreachable");
+end atomic_unsupported_type_fail.

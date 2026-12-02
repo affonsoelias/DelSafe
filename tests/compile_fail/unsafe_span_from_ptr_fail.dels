@@ -1,0 +1,13 @@
+// expect-error: E0312
+module unsafe_span_from_ptr_fail;
+
+program Main;
+var
+    x: Int32;
+    p: ^Int32;
+    s: Span<Int32>;
+begin
+    x := 42;
+    p := @x;
+    s := SpanFromPtr<Int32>(p, 1);
+end unsafe_span_from_ptr_fail.

@@ -1,0 +1,15 @@
+// expect-error: E0308
+module union_positional_ctor_fail;
+
+type
+    TReg32 = union
+        raw: UInt32;
+        low: UInt16;
+    end union;
+
+program Main;
+var
+    u: TReg32;
+begin
+    u := TReg32(1, 2);
+end union_positional_ctor_fail.

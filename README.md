@@ -8,7 +8,7 @@
 
 - **Compile-Time Memory Safety**: Ownership semantics (`take`, `borrow`, `mut borrow`) without a garbage collector or runtime overhead.
 - **Dual Native Toolchain**: Directly targets Free Pascal (`--target=pascal`) and GCC/Clang C99 (`--target=c`), with WebAssembly (`--target=wasm`) and JavaScript (`--target=js`) support.
-- **Freestanding / Bare-Metal Ready**: `--freestanding` (or `"profile": "freestanding"` in `delsafe.json`) builds OS kernels and drivers without host libc/RTL to both Free Pascal units (`.pas`) and modular C99 units (`.h`/`.c` with `-masm=intel` inline assembly and `DelSafePanic` contracts).
+- **Freestanding / Bare-Metal Ready**: `--freestanding` (or `"profile": "freestanding"` in `delsafe.json`) builds OS kernels and drivers without host libc/RTL to both Free Pascal units (`.pas`) and modular C99 units (`.h`/`.c` with `-masm=intel` inline assembly and `DelSafePanic` contracts), complete with `VolatileRead`/`VolatileWrite`, `@align`/`@section`, `@noreturn`/`@naked`, C-ABI function pointers, `Span<T>`, `AlignOf`/`OffsetOf`, `union`/`packed union`, bit-layout helpers, and freestanding atomics/fences.
 - **Modern Metaprogramming**: Automatic code synthesis for `record` and `enum` types via `[derive(Debug, JSON, Clone, Equals)]`.
 - **Structured Concurrency**: Native lightweight coroutines with `async function`, `await`, and `Task<T>`.
 - **Native OS Sockets & HTTP**: Kernel-level socket abstractions with zero-copy request handling (`std/net.dels`).

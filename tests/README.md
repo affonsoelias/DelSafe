@@ -18,7 +18,7 @@ This directory holds the automated test suite executed by `delsafec test` across
 ## Running Tests
 
 ```bash
-# Run the full test suite across both Free Pascal and C99 (FPC 35/35 | C99 36/36)
+# Run the full test suite across both Free Pascal and C99 (FPC 54/54 | C99 55/55)
 delsafec test --target=all
 
 # Run only freestanding unit tests across both backends (FPC 2/2 | C99 3/3)

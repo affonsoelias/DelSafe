@@ -1,0 +1,17 @@
+// expect-error: E0312
+module unsafe_union_read_fail;
+
+type
+    TReg32 = union
+        raw: UInt32;
+        low: UInt16;
+    end union;
+
+program Main;
+var
+    u: TReg32;
+    x: UInt16;
+begin
+    u.raw := $12345678;
+    x := u.low;
+end unsafe_union_read_fail.

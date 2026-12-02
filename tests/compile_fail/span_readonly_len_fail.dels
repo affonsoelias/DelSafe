@@ -1,0 +1,11 @@
+// expect-error: E0308
+module span_readonly_len_fail;
+
+program Main;
+var
+    arr: array[3] of Int32;
+    s: Span<Int32>;
+begin
+    s := SpanFromArray(arr);
+    s.len := 1;
+end span_readonly_len_fail.

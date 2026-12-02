@@ -38,13 +38,19 @@ type
     FLambdaCounter: Integer;
     FSpawnCounter: Integer;
     FFreestanding: Boolean;
+    FInDirectUnionAssignTarget: Boolean;
 
     procedure Error(const ACode, AMsg: string; ALine, ACol: Integer);
     procedure CheckFreestandingType(const AType: string; ALine, ACol: Integer);
+    function IsSpanType(const AType: string; out ElemType: string): Boolean;
+    function ExprUsesTypeLayout(Expr: TASTExpr): Boolean;
+    function IsUnionPodType(const AType: string; Depth: Integer = 0): Boolean;
     function IsFreestandingAllowedBuiltin(const AName: string): Boolean;
     function ResolveAliasType(const AType: string): string;
     function IsNumericType(const AType: string): Boolean;
     function IsIntegerType(const AType: string): Boolean;
+    function IsAtomicIntType(const AType: string): Boolean;
+    function IsAtomicType(const AType: string): Boolean;
     function IsSetType(const AType: string): Boolean;
     function IsDynamicArrayType(const AType: string; out ElemType: string): Boolean;
     function IsArrayType(const AType: string; out ElemType: string; out IsFixed: Boolean; out FirstDim: Integer): Boolean;
@@ -55,8 +61,10 @@ type
     function SplitGenericType(const AType: string; out BaseName: string; Args: TStringList): Boolean;
     function SplitTupleTypes(const AType: string; Elems: TStringList): Boolean;
     function SplitFnType(const AType: string; ParamTypes: TStringList; out RetType: string): Boolean;
+    function SplitCFnType(const AType: string; ParamTypes: TStringList; out RetType: string): Boolean;
     function EnsureTupleRecord(ElemTypes: TStringList; ALine, ACol: Integer): string;
     function BuildFuncSignatureType(Func: TASTFunction): string;
+    function BuildCFuncSignatureType(Func: TASTFunction): string;
     function MangleTypeName(const AType: string): string;
     function SubstituteGenericType(const AType: string; GenericParams, ConcreteArgs: TStringList): string;
     function NormalizeTypeName(const AType: string): string;
@@ -98,7 +106,7 @@ type
     procedure CheckReturn(Ret: TASTReturnStmt);
     procedure CheckMatch(MatchStmt: TASTMatchStmt);
 
-    procedure RegisterConstants(AModule: TASTModule);
+    procedure RegisterConstants(AModule: TASTModule; LayoutOnly: Boolean = False);
     procedure RegisterTypes(AModule: TASTModule);
     procedure RegisterTraits(AModule: TASTModule);
     procedure RegisterImpls(AModule: TASTModule);
@@ -149,6 +157,7 @@ begin
   FLambdaCounter := 0;
   FSpawnCounter := 0;
   FFreestanding := False;
+  FInDirectUnionAssignTarget := False;
 end;
 
 destructor TDelSafeTypeChecker.Destroy;
@@ -169,11 +178,16 @@ end;
 
 procedure TDelSafeTypeChecker.CheckFreestandingType(const AType: string; ALine, ACol: Integer);
 var
-  T: string;
+  T, InnerT: string;
 begin
   if not FFreestanding then Exit;
   T := NormalizeTypeName(ResolveAliasType(AType));
   if T = '' then Exit;
+  if IsSpanType(T, InnerT) then
+  begin
+    CheckFreestandingType(InnerT, ALine, ACol);
+    Exit;
+  end;
   if T = 'String' then
     Error('E0950', 'Managed "String" requires heap/RTL and is forbidden in --freestanding mode (use "CStr" or fixed "array[N] of Char")', ALine, ACol);
   if Pos('array of ', T) = 1 then
@@ -184,6 +198,8 @@ begin
     Error('E0950', Format('Heap-allocated "%s" requires heap/RTL and is forbidden in --freestanding mode', [T]), ALine, ACol);
   if (Pos('Task<', T) = 1) or (Pos('Channel<', T) = 1) then
     Error('E0950', Format('OS concurrency type "%s" is forbidden in --freestanding mode', [T]), ALine, ACol);
+  if Pos('fn(', T) = 1 then
+    Error('E0950', 'Closure "fn(...)" requires heap/runtime and is forbidden in --freestanding mode (use "cdecl procedure/function")', ALine, ACol);
 end;
 
 function TDelSafeTypeChecker.IsFreestandingAllowedBuiltin(const AName: string): Boolean;
@@ -193,7 +209,128 @@ begin
             SameText(AName, 'Min') or SameText(AName, 'Max') or SameText(AName, 'Clamp') or
             SameText(AName, 'Assert') or SameText(AName, 'PtrFromAddr') or SameText(AName, 'AddrOf') or
             SameText(AName, 'VolatileRead') or SameText(AName, 'VolatileWrite') or
+            SameText(AName, 'AlignOf') or SameText(AName, 'OffsetOf') or
+            SameText(AName, 'SpanFromPtr') or SameText(AName, 'SpanFromArray') or
+            SameText(AName, 'AsSpan') or SameText(AName, 'SubSpan') or
+            SameText(AName, 'BitMask') or SameText(AName, 'BitTest') or
+            SameText(AName, 'BitSet') or SameText(AName, 'BitClear') or
+            SameText(AName, 'BitExtract') or SameText(AName, 'BitInsert') or
+            SameText(AName, 'AtomicLoad') or SameText(AName, 'AtomicStore') or
+            SameText(AName, 'AtomicExchange') or SameText(AName, 'AtomicFetchAdd') or
+            SameText(AName, 'AtomicFetchSub') or SameText(AName, 'AtomicCompareExchange') or
+            SameText(AName, 'MemoryFence') or SameText(AName, 'ReadFence') or
+            SameText(AName, 'WriteFence') or SameText(AName, 'CompilerFence') or
+            SameText(AName, 'CpuRelax') or
             SameText(AName, 'Length') or SameText(AName, 'Count') or SameText(AName, 'Default');
+end;
+
+function TDelSafeTypeChecker.IsUnionPodType(const AType: string; Depth: Integer): Boolean;
+var
+  T, Inner: string;
+  Sym: TSymbol;
+  Rec: TASTRecordDecl;
+  I, POf: Integer;
+begin
+  if Depth > 16 then Exit(False);
+  T := NormalizeTypeName(ResolveAliasType(Trim(AType)));
+  if T = '' then Exit(False);
+  if (T = 'Int8') or (T = 'Int16') or (T = 'Int32') or (T = 'Int64') or
+     (T = 'UInt8') or (T = 'UInt16') or (T = 'UInt32') or (T = 'UInt64') or
+     (T = 'USize') or (T = 'ISize') or
+     (T = 'Float32') or (T = 'Float64') or (T = 'Bool') or (T = 'Char') or
+     (T = 'Pointer') or (T = 'CStr') or (Pos('^', T) = 1) or (Pos('cfn(', T) = 1) then
+    Exit(True);
+  if IsSpanType(T, Inner) then
+    Exit(IsUnionPodType(Inner, Depth + 1));
+  if (Pos('array[', T) = 1) and (Pos('] of ', T) > 0) then
+  begin
+    POf := Pos('] of ', T);
+    Exit(IsUnionPodType(Copy(T, POf + 5, Length(T)), Depth + 1));
+  end;
+  if (T = 'String') or (Pos('array of ', T) = 1) or (Pos('map[', T) = 1) or
+     (Pos('Box<', T) = 1) or (Pos('Task<', T) = 1) or (Pos('Channel<', T) = 1) or
+     (Pos('fn(', T) = 1) or (Pos('Result<', T) = 1) or (Pos('Option<', T) = 1) then
+    Exit(False);
+  if Assigned(FSymbols) then
+  begin
+    Sym := FSymbols.ResolveTypeSymbol(T);
+    if Assigned(Sym) and (Sym.Kind = skType) and Assigned(Sym.Node) then
+    begin
+      if Sym.Node is TASTEnumDecl then
+        Exit(not TASTEnumDecl(Sym.Node).HasPayload);
+      if (Sym.Node is TASTSubrangeDecl) or (Sym.Node is TASTSetDecl) then
+        Exit(True);
+      if Sym.Node is TASTArrayDecl then
+        Exit((TASTArrayDecl(Sym.Node).Dims.Count > 0) and
+             IsUnionPodType(TASTArrayDecl(Sym.Node).ElemType, Depth + 1));
+      if Sym.Node is TASTRecordDecl then
+      begin
+        Rec := TASTRecordDecl(Sym.Node);
+        for I := 0 to Rec.Fields.Count - 1 do
+          if not IsUnionPodType(TASTRecordField(Rec.Fields[I]).TypeName, Depth + 1) then
+            Exit(False);
+        Exit(True);
+      end;
+    end;
+  end;
+  Result := False;
+end;
+
+function TDelSafeTypeChecker.IsSpanType(const AType: string; out ElemType: string): Boolean;
+var
+  S: string;
+begin
+  Result := False;
+  ElemType := '';
+  S := Trim(AType);
+  if (Length(S) > 6) and (Copy(S, 1, 5) = 'Span<') and (S[Length(S)] = '>') then
+  begin
+    ElemType := Trim(Copy(S, 6, Length(S) - 6));
+    Exit(True);
+  end;
+  if (Length(S) > 7) and (Copy(S, 1, 6) = 'Slice<') and (S[Length(S)] = '>') then
+  begin
+    ElemType := Trim(Copy(S, 7, Length(S) - 7));
+    Exit(True);
+  end;
+end;
+
+function TDelSafeTypeChecker.ExprUsesTypeLayout(Expr: TASTExpr): Boolean;
+var
+  Call: TASTCallExpr;
+  I: Integer;
+begin
+  Result := False;
+  if Expr = nil then Exit;
+  if Expr is TASTUnaryExpr then
+    Exit(ExprUsesTypeLayout(TASTUnaryExpr(Expr).Expr));
+  if Expr is TASTBinaryExpr then
+    Exit(ExprUsesTypeLayout(TASTBinaryExpr(Expr).Left) or ExprUsesTypeLayout(TASTBinaryExpr(Expr).Right));
+  if Expr is TASTCastExpr then
+    Exit(ExprUsesTypeLayout(TASTCastExpr(Expr).Expr));
+  if Expr is TASTMemberAccessExpr then
+    Exit(ExprUsesTypeLayout(TASTMemberAccessExpr(Expr).Target));
+  if Expr is TASTIndexExpr then
+  begin
+    if ExprUsesTypeLayout(TASTIndexExpr(Expr).Target) then Exit(True);
+    for I := 0 to TASTIndexExpr(Expr).Indices.Count - 1 do
+      if ExprUsesTypeLayout(TASTExpr(TASTIndexExpr(Expr).Indices[I])) then Exit(True);
+    Exit(False);
+  end;
+  if Expr is TASTIfExpr then
+    Exit(ExprUsesTypeLayout(TASTIfExpr(Expr).Condition) or
+         ExprUsesTypeLayout(TASTIfExpr(Expr).ThenExpr) or
+         ExprUsesTypeLayout(TASTIfExpr(Expr).ElseExpr));
+  if Expr is TASTCallExpr then
+  begin
+    Call := TASTCallExpr(Expr);
+    if SameText(Call.Callee, 'SizeOf') or SameText(Call.Callee, 'AlignOf') or SameText(Call.Callee, 'OffsetOf') then
+      Exit(True);
+    if Assigned(Call.CalleeExpr) and ExprUsesTypeLayout(Call.CalleeExpr) then Exit(True);
+    for I := 0 to Call.Args.Count - 1 do
+      if ExprUsesTypeLayout(TASTCallArg(Call.Args[I]).Expr) then Exit(True);
+    Exit(False);
+  end;
 end;
 
 function TDelSafeTypeChecker.ResolveAliasType(const AType: string): string;
@@ -238,6 +375,23 @@ begin
             (T = 'UInt8') or (T = 'UInt16') or (T = 'UInt32') or (T = 'UInt64') or
             (T = 'USize') or (T = 'ISize') or
             (T = 'IntLiteral');
+end;
+
+function TDelSafeTypeChecker.IsAtomicIntType(const AType: string): Boolean;
+var
+  T: string;
+begin
+  T := NormalizeTypeName(ResolveAliasType(AType));
+  Result := (T = 'Int32') or (T = 'UInt32') or (T = 'Int64') or (T = 'UInt64') or
+            (T = 'ISize') or (T = 'USize');
+end;
+
+function TDelSafeTypeChecker.IsAtomicType(const AType: string): Boolean;
+var
+  T: string;
+begin
+  T := NormalizeTypeName(ResolveAliasType(AType));
+  Result := IsAtomicIntType(T) or (T = 'Pointer') or ((Length(T) > 1) and (T[1] = '^'));
 end;
 
 function TDelSafeTypeChecker.IsSetType(const AType: string): Boolean;
@@ -538,6 +692,72 @@ begin
   Result := RetType <> '';
 end;
 
+function TDelSafeTypeChecker.SplitCFnType(const AType: string; ParamTypes: TStringList; out RetType: string): Boolean;
+var
+  T, Inner, Cur, AfterParen: string;
+  I, DepthParen, DepthAngle, DepthBracket, ClosePos, ArrowPos: Integer;
+begin
+  Result := False;
+  ParamTypes.Clear;
+  RetType := 'Void';
+  T := Trim(AType);
+  if Pos('cfn(', T) <> 1 then Exit;
+
+  DepthParen := 0;
+  ClosePos := 0;
+  for I := 4 to Length(T) do
+  begin
+    case T[I] of
+      '(': Inc(DepthParen);
+      ')':
+        begin
+          Dec(DepthParen);
+          if DepthParen = 0 then
+          begin
+            ClosePos := I;
+            Break;
+          end;
+        end;
+    end;
+  end;
+  if ClosePos = 0 then Exit;
+
+  AfterParen := Trim(Copy(T, ClosePos + 1, Length(T)));
+  ArrowPos := Pos('->', AfterParen);
+  if ArrowPos <> 1 then Exit;
+  RetType := Trim(Copy(AfterParen, 3, Length(AfterParen)));
+
+  Inner := Trim(Copy(T, 5, ClosePos - 5));
+  if Inner <> '' then
+  begin
+    DepthParen := 0;
+    DepthAngle := 0;
+    DepthBracket := 0;
+    Cur := '';
+    for I := 1 to Length(Inner) do
+    begin
+      case Inner[I] of
+        '<': Inc(DepthAngle);
+        '>': Dec(DepthAngle);
+        '(': Inc(DepthParen);
+        ')': Dec(DepthParen);
+        '[': Inc(DepthBracket);
+        ']': Dec(DepthBracket);
+      end;
+      if (Inner[I] = ',') and (DepthAngle = 0) and (DepthParen = 0) and (DepthBracket = 0) then
+      begin
+        ParamTypes.Add(Trim(Cur));
+        Cur := '';
+      end
+      else
+        Cur := Cur + Inner[I];
+    end;
+    if Trim(Cur) <> '' then
+      ParamTypes.Add(Trim(Cur));
+  end;
+  Result := RetType <> '';
+end;
+
 function TDelSafeTypeChecker.EnsureTupleRecord(ElemTypes: TStringList; ALine, ACol: Integer): string;
 var
   I: Integer;
@@ -597,6 +817,24 @@ begin
   Result := 'fn(' + PList + ') -> ' + RetT;
 end;
 
+function TDelSafeTypeChecker.BuildCFuncSignatureType(Func: TASTFunction): string;
+var
+  I: Integer;
+  PList, RetT: string;
+begin
+  PList := '';
+  for I := 0 to Func.Params.Count - 1 do
+  begin
+    if I > 0 then PList := PList + ', ';
+    PList := PList + NormalizeTypeName(TASTParam(Func.Params[I]).TypeName);
+  end;
+  if Func.IsProcedure then
+    RetT := 'Void'
+  else
+    RetT := NormalizeTypeName(Func.ReturnType);
+  Result := 'cfn(' + PList + ') -> ' + RetT;
+end;
+
 function TDelSafeTypeChecker.MangleTypeName(const AType: string): string;
 var
   T, BaseName, Res, RetT: string;
@@ -610,6 +848,8 @@ begin
     Exit('ptr_' + MangleTypeName(Copy(T, 2, Length(T))));
   if Pos('array of ', T) = 1 then
     Exit('arr_' + MangleTypeName(Copy(T, 10, Length(T))));
+  if IsSpanType(T, BaseName) then
+    Exit('Span_' + MangleTypeName(BaseName));
 
   Args := TStringList.Create;
   try
@@ -620,6 +860,18 @@ begin
       else
       begin
         Res := 'Fn';
+        for I := 0 to Args.Count - 1 do
+          Res := Res + '__' + MangleTypeName(Args[I]);
+      end;
+      Exit(Res + '__ret__' + MangleTypeName(RetT));
+    end;
+    if SplitCFnType(T, Args, RetT) then
+    begin
+      if Args.Count = 0 then
+        Res := 'CFn__void'
+      else
+      begin
+        Res := 'CFn';
         for I := 0 to Args.Count - 1 do
           Res := Res + '__' + MangleTypeName(Args[I]);
       end;
@@ -698,11 +950,25 @@ begin
     end;
   end;
 
+  if IsSpanType(T, ElemType) then
+    Exit('Span<' + NormalizeTypeName(SubstituteGenericType(ElemType, GenericParams, ConcreteArgs)) + '>');
+
   Args := TStringList.Create;
   try
     if SplitFnType(T, Args, RetT) then
     begin
       Result := 'fn(';
+      for I := 0 to Args.Count - 1 do
+      begin
+        if I > 0 then Result := Result + ', ';
+        Result := Result + SubstituteGenericType(Args[I], GenericParams, ConcreteArgs);
+      end;
+      Result := Result + ') -> ' + SubstituteGenericType(RetT, GenericParams, ConcreteArgs);
+      Exit;
+    end;
+    if SplitCFnType(T, Args, RetT) then
+    begin
+      Result := 'cfn(';
       for I := 0 to Args.Count - 1 do
       begin
         if I > 0 then Result := Result + ', ';
@@ -856,6 +1122,19 @@ begin
       Exit(Joined + ') -> ' + RetT);
     end;
 
+    if SplitCFnType(T, Args, RetT) then
+    begin
+      Joined := 'cfn(';
+      for I := 0 to Args.Count - 1 do
+      begin
+        Args[I] := NormalizeTypeName(Args[I]);
+        if I > 0 then Joined := Joined + ', ';
+        Joined := Joined + Args[I];
+      end;
+      RetT := NormalizeTypeName(RetT);
+      Exit(Joined + ') -> ' + RetT);
+    end;
+
     if SplitTupleTypes(T, Args) then
     begin
       AllResolved := Assigned(FSymbols);
@@ -888,6 +1167,9 @@ begin
         Joined := Joined + Args[I];
       end;
       Joined := Joined + '>';
+
+      if SameText(BaseName, 'Span') or SameText(BaseName, 'Slice') then
+        Exit('Span<' + Args[0] + '>');
 
       if SameText(BaseName, 'Option') or SameText(BaseName, 'Result') or
          SameText(BaseName, 'Box') or SameText(BaseName, 'Task') then
@@ -942,6 +1224,9 @@ begin
   if IsDynamicArrayType(F, FormalElem) and IsDynamicArrayType(A, ActualElem) then
     Exit(UnifyGenericTypes(FormalElem, ActualElem, GenericParams, Inferred));
 
+  if IsSpanType(F, FormalElem) and IsSpanType(A, ActualElem) then
+    Exit(UnifyGenericTypes(FormalElem, ActualElem, GenericParams, Inferred));
+
   if IsMapType(F, FormalKey, FormalVal) and IsMapType(A, ActualKey, ActualVal) then
     Exit(UnifyGenericTypes(FormalKey, ActualKey, GenericParams, Inferred) and
          UnifyGenericTypes(FormalVal, ActualVal, GenericParams, Inferred));
@@ -949,7 +1234,8 @@ begin
   FArgs := TStringList.Create;
   AArgs := TStringList.Create;
   try
-    if SplitFnType(F, FArgs, FormalRet) and SplitFnType(A, AArgs, ActualRet) and (FArgs.Count = AArgs.Count) then
+    if (SplitFnType(F, FArgs, FormalRet) and SplitFnType(A, AArgs, ActualRet) and (FArgs.Count = AArgs.Count)) or
+       (SplitCFnType(F, FArgs, FormalRet) and SplitCFnType(A, AArgs, ActualRet) and (FArgs.Count = AArgs.Count)) then
     begin
       Result := True;
       for I := 0 to FArgs.Count - 1 do
@@ -1024,16 +1310,20 @@ end;
 
 procedure TDelSafeTypeChecker.AnnotateMonadExpr(Expr: TASTExpr; const ExpectedType: string);
 var
-  T, ExpRet: string;
+  T, ExpRet, ElemT: string;
   Call: TASTCallExpr;
   IfE: TASTIfExpr;
   ME: TASTMatchExpr;
   Tup: TASTTupleLiteralExpr;
   Lam: TASTLambdaExpr;
+  UnE: TASTUnaryExpr;
+  SetL: TASTSetLiteralExpr;
   RecDecl: TASTRecordDecl;
   Sym: TSymbol;
+  FnNode: TASTFunction;
   ExpParams: TStringList;
-  I: Integer;
+  I, FirstD: Integer;
+  IsFixArr: Boolean;
 begin
   if not Assigned(Expr) then Exit;
   T := NormalizeTypeName(ResolveAliasType(ExpectedType));
@@ -1046,6 +1336,53 @@ begin
     begin
       TASTIdentifierExpr(Expr).Name := '__ValueNone';
       TASTIdentifierExpr(Expr).ResolvedMonadType := T;
+    end
+    else if (Pos('cfn(', T) = 1) and Assigned(FSymbols) then
+    begin
+      Sym := FSymbols.Resolve(TASTIdentifierExpr(Expr).Name);
+      if Assigned(Sym) and (Sym.Kind = skFunction) and (Sym.Node is TASTFunction) then
+      begin
+        FnNode := TASTFunction(Sym.Node);
+        if (FnNode.GenericParams.Count > 0) or (FnNode.GenericParam <> '') then
+          Error('E0308', Format('Generic routine "%s" cannot be used as C-ABI function pointer "%s"', [FnNode.Name, T]), Expr.Line, Expr.Col);
+        if FnNode.IsAsync then
+          Error('E0308', Format('Async routine "%s" cannot be used as C-ABI function pointer "%s"', [FnNode.Name, T]), Expr.Line, Expr.Col);
+        if not (FnNode.IsCdecl or FnNode.IsExport or (FnNode.IsExtern and ((FnNode.ExternAbi = 'c') or (FnNode.ExternAbi = 'asm')))) then
+          Error('E0308', Format('Routine "%s" must be marked "cdecl" (or "export cdecl") to convert to C-ABI function pointer "%s"',
+            [FnNode.Name, T]), Expr.Line, Expr.Col);
+        TASTIdentifierExpr(Expr).IsFnValueRef := True;
+        TASTIdentifierExpr(Expr).ResolvedFnType := BuildCFuncSignatureType(FnNode);
+      end;
+    end;
+  end
+  else if (Expr is TASTUnaryExpr) and (TASTUnaryExpr(Expr).Op = '@') then
+  begin
+    UnE := TASTUnaryExpr(Expr);
+    if (Pos('cfn(', T) = 1) and (UnE.Expr is TASTIdentifierExpr) and Assigned(FSymbols) then
+    begin
+      Sym := FSymbols.Resolve(TASTIdentifierExpr(UnE.Expr).Name);
+      if Assigned(Sym) and (Sym.Kind = skFunction) and (Sym.Node is TASTFunction) then
+      begin
+        FnNode := TASTFunction(Sym.Node);
+        if (FnNode.GenericParams.Count > 0) or (FnNode.GenericParam <> '') then
+          Error('E0308', Format('Generic routine "%s" cannot be used as C-ABI function pointer "%s"', [FnNode.Name, T]), Expr.Line, Expr.Col);
+        if FnNode.IsAsync then
+          Error('E0308', Format('Async routine "%s" cannot be used as C-ABI function pointer "%s"', [FnNode.Name, T]), Expr.Line, Expr.Col);
+        if not (FnNode.IsCdecl or FnNode.IsExport or (FnNode.IsExtern and ((FnNode.ExternAbi = 'c') or (FnNode.ExternAbi = 'asm')))) then
+          Error('E0308', Format('Routine "%s" must be marked "cdecl" (or "export cdecl") to convert to C-ABI function pointer "%s"',
+            [FnNode.Name, T]), Expr.Line, Expr.Col);
+        TASTIdentifierExpr(UnE.Expr).IsFnValueRef := True;
+        TASTIdentifierExpr(UnE.Expr).ResolvedFnType := BuildCFuncSignatureType(FnNode);
+      end;
+    end;
+  end
+  else if Expr is TASTSetLiteralExpr then
+  begin
+    SetL := TASTSetLiteralExpr(Expr);
+    if (not IsSetType(T)) and IsArrayType(T, ElemT, IsFixArr, FirstD) then
+    begin
+      for I := 0 to SetL.Elements.Count - 1 do
+        AnnotateMonadExpr(TASTExpr(SetL.Elements[I]), ElemT);
     end;
   end
   else if Expr is TASTTupleLiteralExpr then
@@ -1237,8 +1574,9 @@ begin
   for I := 0 to Call.Args.Count - 1 do
   begin
     Arg := TASTCallArg(Call.Args[I]);
-    ArgType := CheckExpr(Arg.Expr);
     ExpectedType := NormalizeTypeName(TASTRecordField(Fields[I]).TypeName);
+    AnnotateMonadExpr(Arg.Expr, ExpectedType);
+    ArgType := CheckExpr(Arg.Expr);
     AnnotateMonadExpr(Arg.Expr, ExpectedType);
     if not TypesAreCompatible(ExpectedType, ArgType) then
       Error('E0308', Format('Field "%s" of %s "%s" expects "%s", but got "%s"',
@@ -1296,9 +1634,9 @@ begin
   TArgs := TStringList.Create;
   SArgs := TStringList.Create;
   try
-    if SplitFnType(T, TArgs, TRet) and SplitFnType(S, SArgs, SRet) then
+    if (SplitFnType(T, TArgs, TRet) and SplitFnType(S, SArgs, SRet) and (TArgs.Count = SArgs.Count)) or
+       (SplitCFnType(T, TArgs, TRet) and SplitCFnType(S, SArgs, SRet) and (TArgs.Count = SArgs.Count)) then
     begin
-      if TArgs.Count <> SArgs.Count then Exit(False);
       for I := 0 to TArgs.Count - 1 do
         if not TypesAreCompatible(TArgs[I], SArgs[I]) then Exit(False);
       if SameText(TRet, 'Void') or SameText(SRet, 'Void') then
@@ -1331,15 +1669,17 @@ begin
   // Associative maps
   if IsMapType(T, TargetKey, TargetVal) and IsMapType(S, SourceKey, SourceVal) then
     Exit(TypesAreCompatible(TargetKey, SourceKey) and TypesAreCompatible(TargetVal, SourceVal));
-  // Pointers, CStr and nil
-  if (S = 'NilLiteral') and ((Pos('^', T) = 1) or (T = 'Pointer') or (T = 'CStr')) then Exit(True);
-  if (T = 'NilLiteral') and ((Pos('^', S) = 1) or (S = 'Pointer') or (S = 'CStr')) then Exit(True);
+  // Pointers, CStr, C-ABI function pointers, and nil
+  if (S = 'NilLiteral') and ((Pos('^', T) = 1) or (T = 'Pointer') or (T = 'CStr') or (Pos('cfn(', T) = 1)) then Exit(True);
+  if (T = 'NilLiteral') and ((Pos('^', S) = 1) or (S = 'Pointer') or (S = 'CStr') or (Pos('cfn(', S) = 1)) then Exit(True);
   if (T = 'CStr') and ((S = 'CStr') or (S = '^Char') or (S = 'String')) then Exit(True);
   if ((T = 'Pointer') and ((Pos('^', S) = 1) or (S = 'CStr'))) or ((S = 'Pointer') and ((Pos('^', T) = 1) or (T = 'CStr'))) then Exit(True);
   if (Pos('^', T) = 1) and (Pos('^', S) = 1) then
     Exit(TypesAreCompatible(Copy(T, 2, Length(T)), Copy(S, 2, Length(S))));
-  // Dynamic arrays
+  // Dynamic arrays and Spans
   if IsDynamicArrayType(T, TargetElem) and IsDynamicArrayType(S, SourceElem) then
+    Exit(TypesAreCompatible(TargetElem, SourceElem));
+  if IsSpanType(T, TargetElem) and IsSpanType(S, SourceElem) then
     Exit(TypesAreCompatible(TargetElem, SourceElem));
   // Generic integer literals are compatible with any integer type
   if (S = 'IntLiteral') and IsIntegerType(T) then Exit(True);
@@ -1458,7 +1798,12 @@ begin
   if (Sym.Kind = skFunction) and (Sym.Node is TASTFunction) then
   begin
     Id.IsFnValueRef := True;
-    Id.ResolvedFnType := BuildFuncSignatureType(TASTFunction(Sym.Node));
+    if Pos('cfn(', Id.ResolvedFnType) = 1 then
+      Exit(Id.ResolvedFnType);
+    if TASTFunction(Sym.Node).IsCdecl and (not TASTFunction(Sym.Node).IsExport) then
+      Id.ResolvedFnType := BuildCFuncSignatureType(TASTFunction(Sym.Node))
+    else
+      Id.ResolvedFnType := BuildFuncSignatureType(TASTFunction(Sym.Node));
     Exit(Id.ResolvedFnType);
   end;
   if (Sym.Kind = skEnumVariant) and (Sym.Node is TASTEnumVariant) and
@@ -1478,7 +1823,10 @@ var
   Field: TASTRecordField;
   InnerRecName, ResVal, ResErr, BaseG: string;
   GArgs: TStringList;
+  AllowUnionRead: Boolean;
 begin
+  AllowUnionRead := FInDirectUnionAssignTarget;
+  FInDirectUnionAssignTarget := False;
   // If target is an Identifier or Module.Enum, it may be a Module/Alias, Enum, or variable
   if (Acc.Target is TASTMemberAccessExpr) and
      (TASTMemberAccessExpr(Acc.Target).Target is TASTIdentifierExpr) and
@@ -1559,6 +1907,16 @@ begin
     end;
   end;
 
+  // Intrinsic Span<T> / Slice<T> properties (read-only .len and .ptr)
+  if IsSpanType(TargetType, InnerRecName) then
+  begin
+    if SameText(Acc.Member, 'len') then
+      Exit('USize');
+    if SameText(Acc.Member, 'ptr') then
+      Exit('^' + InnerRecName);
+    Error('E0599', Format('Type "%s" has no member named "%s"', [TargetType, Acc.Member]), Acc.Line, Acc.Col);
+  end;
+
   // Intrinsic Option properties (e.g., opt.is_some, opt.is_none, opt.value)
   if Pos('Option<', TargetType) = 1 then
   begin
@@ -1620,7 +1978,7 @@ begin
     end;
   end;
 
-  // Record member
+  // Record / Union member
   Sym := FSymbols.ResolveTypeSymbol(TargetType);
   if Assigned(Sym) and (Sym.Node is TASTRecordDecl) then
   begin
@@ -1631,6 +1989,8 @@ begin
       if SameText(Field.Name, Acc.Member) then
       begin
         CheckVisibility(Field.IsPublic, Field.SourceModule, RecDecl.Name + '.' + Field.Name, Acc.Line, Acc.Col);
+        if RecDecl.IsUnion and (not AllowUnionRead) and (FUnsafeDepth <= 0) then
+          Error('E0312', Format('Reading field "%s" of union "%s" requires an "unsafe ... end unsafe;" block', [Field.Name, RecDecl.Name]), Acc.Line, Acc.Col);
         Exit(Field.TypeName);
       end;
     end;
@@ -1786,6 +2146,8 @@ begin
       if Assigned(Sym) and (Sym.Kind = skFunction) then
       begin
         CheckVisibility(Sym.IsPublic, Sym.SourceModule, Sym.Name, Un.Line, Un.Col);
+        if Pos('cfn(', TASTIdentifierExpr(Un.Expr).ResolvedFnType) = 1 then
+          Exit(TASTIdentifierExpr(Un.Expr).ResolvedFnType);
         TASTIdentifierExpr(Un.Expr).IsFnValueRef := False;
         TASTIdentifierExpr(Un.Expr).ResolvedFnType := '';
         Exit('Pointer');
@@ -1840,8 +2202,8 @@ begin
   if SrcType = TgtType then
     Exit(TgtType);
 
-  IsSrcPtr := (Pos('^', SrcType) = 1) or (SrcType = 'Pointer') or (SrcType = 'CStr');
-  IsTgtPtr := (Pos('^', TgtType) = 1) or (TgtType = 'Pointer') or (TgtType = 'CStr');
+  IsSrcPtr := (Pos('^', SrcType) = 1) or (SrcType = 'Pointer') or (SrcType = 'CStr') or (Pos('cfn(', SrcType) = 1);
+  IsTgtPtr := (Pos('^', TgtType) = 1) or (TgtType = 'Pointer') or (TgtType = 'CStr') or (Pos('cfn(', TgtType) = 1);
 
   SrcSym := FSymbols.ResolveTypeSymbol(SrcType);
   IsSrcScalar := IsNumericType(SrcType) or (SrcType = 'IntLiteral') or (SrcType = 'FloatLiteral') or
@@ -2175,7 +2537,7 @@ begin
     CalleeT := NormalizeTypeName(ResolveAliasType(CheckExpr(Call.CalleeExpr)));
     FnParams := TStringList.Create;
     try
-      if not SplitFnType(CalleeT, FnParams, FnRet) then
+      if (not SplitFnType(CalleeT, FnParams, FnRet)) and (not SplitCFnType(CalleeT, FnParams, FnRet)) then
         Error('E0618', Format('Expression of type "%s" is not callable', [CalleeT]), Call.Line, Call.Col);
       if Call.Args.Count <> FnParams.Count then
         Error('E0061', Format('Callable of type "%s" expects %d arguments, but got %d',
@@ -2417,7 +2779,7 @@ begin
             CalleeT := NormalizeTypeName(ResolveAliasType(TASTRecordField(RecDecl.Fields[I]).TypeName));
             FnParams := TStringList.Create;
             try
-              if SplitFnType(CalleeT, FnParams, FnRet) then
+              if SplitFnType(CalleeT, FnParams, FnRet) or SplitCFnType(CalleeT, FnParams, FnRet) then
               begin
                 CheckVisibility(TASTRecordField(RecDecl.Fields[I]).IsPublic, RecDecl.SourceModule, RecDecl.Name + '.' + Call.Callee, Call.Line, Call.Col);
                 TASTCallArg(Call.Args[0]).Expr := nil;
@@ -2457,7 +2819,7 @@ begin
     CalleeT := NormalizeTypeName(ResolveAliasType(Sym.TypeName));
     FnParams := TStringList.Create;
     try
-      if SplitFnType(CalleeT, FnParams, FnRet) then
+      if SplitFnType(CalleeT, FnParams, FnRet) or SplitCFnType(CalleeT, FnParams, FnRet) then
       begin
         if Call.Args.Count <> FnParams.Count then
           Error('E0061', Format('Callable "%s" expects %d arguments, but got %d',
@@ -2609,6 +2971,8 @@ begin
       end;
     end;
 
+    if RecDecl.IsUnion then
+      Error('E0308', Format('Union "%s" cannot be constructed with positional field arguments; use Default(%s) or assign a field', [RecDecl.Name, RecDecl.Name]), Call.Line, Call.Col);
     ReorderAndCheckFields('Record', RecDecl.Name, RecDecl.Fields, Call);
     Exit(RecDecl.Name);
   end;
@@ -2740,7 +3104,8 @@ begin
       ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
       if (ArgType = 'String') and SameText(Call.Callee, 'Length') then
         Exit('UInt32')
-      else if IsDynamicArrayType(ArgType, ElemType) or IsMapType(ArgType, KeyType, ValType) or (Pos('array[', ArgType) = 1) or
+      else if IsDynamicArrayType(ArgType, ElemType) or IsSpanType(ArgType, ElemType) or
+              IsMapType(ArgType, KeyType, ValType) or (Pos('array[', ArgType) = 1) or
               (Assigned(FSymbols.Resolve(ArgType)) and (FSymbols.Resolve(ArgType).Node is TASTArrayDecl)) then
         Exit('Int32')
       else
@@ -3203,6 +3568,183 @@ begin
       Exit('Int32');
     end;
 
+    if SameText(Call.Callee, 'AlignOf') then
+    begin
+      if Call.GenericArgs.Count = 1 then
+      begin
+        if Call.Args.Count <> 0 then
+          Error('E0061', 'AlignOf<T>() takes no value arguments', Call.Line, Call.Col);
+        ExpectedType := NormalizeTypeName(Call.GenericArgs[0]);
+      end
+      else
+      begin
+        if Call.Args.Count <> 1 then
+          Error('E0061', 'AlignOf expects 1 type argument: AlignOf(TypeName) or AlignOf<T>()', Call.Line, Call.Col);
+        if not (TASTCallArg(Call.Args[0]).Expr is TASTIdentifierExpr) then
+          Error('E0308', 'Argument to "AlignOf" must be a valid type name', Call.Line, Call.Col);
+        ExpectedType := NormalizeTypeName(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name);
+      end;
+      if not FSymbols.ResolveType(ExpectedType) then
+        Error('E0412', Format('Unknown type "%s" in AlignOf', [ExpectedType]), Call.Line, Call.Col);
+      CheckFreestandingType(ExpectedType, Call.Line, Call.Col);
+      Exit('USize');
+    end;
+
+    if SameText(Call.Callee, 'OffsetOf') then
+    begin
+      if Call.Args.Count <> 2 then
+        Error('E0061', 'Function "OffsetOf" expects 2 arguments (RecordType, fieldName)', Call.Line, Call.Col);
+      if not (TASTCallArg(Call.Args[0]).Expr is TASTIdentifierExpr) then
+        Error('E0308', 'First argument to "OffsetOf" must be a record type name', Call.Line, Call.Col);
+      if not (TASTCallArg(Call.Args[1]).Expr is TASTIdentifierExpr) then
+        Error('E0308', 'Second argument to "OffsetOf" must be a field identifier', Call.Line, Call.Col);
+      ExpectedType := NormalizeTypeName(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name);
+      if not FSymbols.ResolveType(ExpectedType) then
+        Error('E0412', Format('Unknown record type "%s" in OffsetOf', [ExpectedType]), Call.Line, Call.Col);
+      CheckFreestandingType(ExpectedType, Call.Line, Call.Col);
+      Sym := FSymbols.ResolveTypeSymbol(ResolveAliasType(ExpectedType));
+      if (not Assigned(Sym)) or (Sym.Kind <> skType) or (not (Sym.Node is TASTRecordDecl)) then
+        Error('E0308', Format('First argument to "OffsetOf" must be a record type, got "%s"', [ExpectedType]), Call.Line, Call.Col);
+      ArgType := TASTIdentifierExpr(TASTCallArg(Call.Args[1]).Expr).Name;
+      ValType := '';
+      for I := 0 to TASTRecordDecl(Sym.Node).Fields.Count - 1 do
+      begin
+        if SameText(TASTRecordField(TASTRecordDecl(Sym.Node).Fields[I]).Name, ArgType) then
+        begin
+          ValType := TASTRecordField(TASTRecordDecl(Sym.Node).Fields[I]).Name;
+          Break;
+        end;
+      end;
+      if ValType = '' then
+        Error('E0599', Format('Record "%s" has no field named "%s"', [TASTRecordDecl(Sym.Node).Name, ArgType]), Call.Line, Call.Col);
+      Exit('USize');
+    end;
+
+    if SameText(Call.Callee, 'SpanFromPtr') then
+    begin
+      if FUnsafeDepth <= 0 then
+        Error('E0312', 'SpanFromPtr<T>(ptr, len) requires an "unsafe ... end unsafe;" block', Call.Line, Call.Col);
+      if Call.GenericArgs.Count <> 1 then
+        Error('E0061', 'SpanFromPtr requires 1 generic type argument, e.g. SpanFromPtr<UInt8>(ptr, len)', Call.Line, Call.Col);
+      if Call.Args.Count <> 2 then
+        Error('E0061', 'SpanFromPtr expects 2 arguments (ptr, len)', Call.Line, Call.Col);
+      ExpectedType := NormalizeTypeName(Call.GenericArgs[0]);
+      if not FSymbols.ResolveType(ExpectedType) then
+        Error('E0412', Format('Unknown element type "%s" in SpanFromPtr', [ExpectedType]), Call.Line, Call.Col);
+      CheckFreestandingType(ExpectedType, Call.Line, Call.Col);
+      ArgType := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
+      if (ArgType <> '^' + ExpectedType) and (ArgType <> '^' + NormalizeTypeName(ResolveAliasType(ExpectedType))) and
+         (ArgType <> 'Pointer') and (ArgType <> 'NilLiteral') then
+        Error('E0308', Format('Pointer argument to "SpanFromPtr<%s>" must have type "^%s" or Pointer, got: "%s"', [ExpectedType, ExpectedType, ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
+      if not (IsIntegerType(ArgType) or (ArgType = 'IntLiteral')) then
+        Error('E0308', Format('Length argument to "SpanFromPtr" must be an integer, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('Span<' + ExpectedType + '>');
+    end;
+
+    if SameText(Call.Callee, 'SpanFromArray') or SameText(Call.Callee, 'AsSpan') then
+    begin
+      if Call.Args.Count <> 1 then
+        Error('E0061', Format('Function "%s" expects 1 argument (array)', [Call.Callee]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      ElemType := '';
+      if IsDynamicArrayType(ArgType, ElemType) then
+      begin
+        // ElemType populated
+      end
+      else if (Pos('array[', ArgType) = 1) and (Pos('] of ', ArgType) > 0) then
+        ElemType := Trim(Copy(ArgType, Pos('] of ', ArgType) + 5, Length(ArgType)))
+      else
+      begin
+        Sym := FSymbols.Resolve(ArgType);
+        if Assigned(Sym) and (Sym.Kind = skType) and (Sym.Node is TASTArrayDecl) then
+          ElemType := TASTArrayDecl(Sym.Node).ElemType;
+      end;
+      if ElemType = '' then
+        Error('E0308', Format('Argument to "%s" must be a fixed or dynamic array, got: "%s"', [Call.Callee, ArgType]), Call.Line, Call.Col);
+      ElemType := NormalizeTypeName(ElemType);
+      CheckFreestandingType(ElemType, Call.Line, Call.Col);
+      Exit('Span<' + ElemType + '>');
+    end;
+
+    if SameText(Call.Callee, 'SubSpan') then
+    begin
+      if Call.Args.Count <> 3 then
+        Error('E0061', Format('Function "%s" expects 3 arguments (span, start, len)', [Call.Callee]), Call.Line, Call.Col);
+      ArgType := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
+      if not IsSpanType(ArgType, ElemType) then
+        Error('E0308', Format('First argument to "SubSpan" must be a Span<T>, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
+      if not (IsIntegerType(ArgType) or (ArgType = 'IntLiteral')) then
+        Error('E0308', Format('Second argument to "SubSpan" (start) must be integer, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[2]).Expr));
+      if not (IsIntegerType(ArgType) or (ArgType = 'IntLiteral')) then
+        Error('E0308', Format('Third argument to "SubSpan" (len) must be integer, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('Span<' + ElemType + '>');
+    end;
+
+    if SameText(Call.Callee, 'BitMask') then
+    begin
+      if Call.Args.Count <> 1 then
+        Error('E0061', 'Function "BitMask" expects 1 argument (width)', Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if not (IsIntegerType(ArgType) or (ArgType = 'IntLiteral')) then
+        Error('E0308', Format('Argument to "BitMask" must be an integer, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('UInt64');
+    end;
+
+    if SameText(Call.Callee, 'BitTest') then
+    begin
+      if Call.Args.Count <> 2 then
+        Error('E0061', 'Function "BitTest" expects 2 arguments (val, bit)', Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if not (IsIntegerType(ArgType) or (ArgType = 'IntLiteral')) then
+        Error('E0308', Format('First argument to "BitTest" must be an integer, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
+      if not (IsIntegerType(ArgType) or (ArgType = 'IntLiteral')) then
+        Error('E0308', Format('Second argument to "BitTest" must be an integer, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('Bool');
+    end;
+
+    if SameText(Call.Callee, 'BitSet') or SameText(Call.Callee, 'BitClear') then
+    begin
+      if Call.Args.Count <> 2 then
+        Error('E0061', Format('Function "%s" expects 2 arguments (val, bit)', [Call.Callee]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if not (IsIntegerType(ArgType) or (ArgType = 'IntLiteral')) then
+        Error('E0308', Format('First argument to "%s" must be an integer, got: "%s"', [Call.Callee, ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
+      if not (IsIntegerType(ArgType) or (ArgType = 'IntLiteral')) then
+        Error('E0308', Format('Second argument to "%s" must be an integer, got: "%s"', [Call.Callee, ArgType]), Call.Line, Call.Col);
+      Exit('UInt64');
+    end;
+
+    if SameText(Call.Callee, 'BitExtract') then
+    begin
+      if Call.Args.Count <> 3 then
+        Error('E0061', 'Function "BitExtract" expects 3 arguments (val, lsb, width)', Call.Line, Call.Col);
+      for I := 0 to 2 do
+      begin
+        ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[I]).Expr));
+        if not (IsIntegerType(ArgType) or (ArgType = 'IntLiteral')) then
+          Error('E0308', Format('Argument %d to "BitExtract" must be an integer, got: "%s"', [I + 1, ArgType]), Call.Line, Call.Col);
+      end;
+      Exit('UInt64');
+    end;
+
+    if SameText(Call.Callee, 'BitInsert') then
+    begin
+      if Call.Args.Count <> 4 then
+        Error('E0061', 'Function "BitInsert" expects 4 arguments (val, lsb, width, fieldVal)', Call.Line, Call.Col);
+      for I := 0 to 3 do
+      begin
+        ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[I]).Expr));
+        if not (IsIntegerType(ArgType) or (ArgType = 'IntLiteral')) then
+          Error('E0308', Format('Argument %d to "BitInsert" must be an integer, got: "%s"', [I + 1, ArgType]), Call.Line, Call.Col);
+      end;
+      Exit('UInt64');
+    end;
+
     if SameText(Call.Callee, 'PtrFromAddr') then
     begin
       if FUnsafeDepth <= 0 then
@@ -3267,6 +3809,88 @@ begin
       ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
       if not TypesAreCompatible(ExpectedType, ArgType) then
         Error('E0308', Format('Value argument to "VolatileWrite<%s>" must be compatible with "%s", got: "%s"', [ExpectedType, ExpectedType, ArgType]), Call.Line, Call.Col);
+      Exit('Void');
+    end;
+
+    if (SameText(Call.Callee, 'AtomicLoad') or SameText(Call.Callee, 'AtomicStore') or
+        SameText(Call.Callee, 'AtomicExchange') or SameText(Call.Callee, 'AtomicFetchAdd') or
+        SameText(Call.Callee, 'AtomicFetchSub') or SameText(Call.Callee, 'AtomicCompareExchange')) then
+    begin
+      if (Call.GenericArgs.Count = 0) and Assigned(FModule) then
+      begin
+        FuncNode := nil;
+        for I := 0 to FModule.Functions.Count - 1 do
+          if SameText(TASTFunction(FModule.Functions[I]).Name, Call.Callee) then
+          begin
+            FuncNode := TASTFunction(FModule.Functions[I]);
+            if not FuncNode.IsInterfaceDecl then Break;
+          end;
+        if Assigned(FuncNode) then
+        begin
+          if Call.Args.Count <> FuncNode.Params.Count then
+            Error('E0061', Format('Function "%s" expects %d arguments, but got %d',
+              [FuncNode.Name, FuncNode.Params.Count, Call.Args.Count]), Call.Line, Call.Col);
+          for I := 0 to Call.Args.Count - 1 do
+          begin
+            Arg := TASTCallArg(Call.Args[I]);
+            ExpectedType := NormalizeTypeName(TASTParam(FuncNode.Params[I]).TypeName);
+            AnnotateMonadExpr(Arg.Expr, ExpectedType);
+            ArgType := CheckExpr(Arg.Expr);
+            AnnotateMonadExpr(Arg.Expr, ExpectedType);
+            if not TypesAreCompatible(ExpectedType, ArgType) then
+              Error('E0308', Format('Argument %d of function "%s" expects "%s", but got "%s"',
+                [I + 1, FuncNode.Name, ExpectedType, ArgType]), Arg.Line, Arg.Col);
+          end;
+          if FuncNode.IsAsync then
+            Exit('Task<' + NormalizeTypeName(FuncNode.ReturnType) + '>');
+          Exit(NormalizeTypeName(FuncNode.ReturnType));
+        end;
+      end;
+      if FUnsafeDepth <= 0 then
+        Error('E0312', Format('%s<T>(...) requires an "unsafe ... end unsafe;" block', [Call.Callee]), Call.Line, Call.Col);
+      if Call.GenericArgs.Count <> 1 then
+        Error('E0061', Format('%s requires 1 generic type argument, e.g. %s<UInt32>(...)', [Call.Callee, Call.Callee]), Call.Line, Call.Col);
+      if SameText(Call.Callee, 'AtomicLoad') then K := 1
+      else if SameText(Call.Callee, 'AtomicCompareExchange') then K := 3
+      else K := 2;
+      if Call.Args.Count <> K then
+        Error('E0061', Format('%s expects %d argument(s)', [Call.Callee, K]), Call.Line, Call.Col);
+      ExpectedType := NormalizeTypeName(Call.GenericArgs[0]);
+      if not FSymbols.ResolveType(ExpectedType) then
+        Error('E0412', Format('Unknown target type "%s" in %s', [ExpectedType, Call.Callee]), Call.Line, Call.Col);
+      CheckFreestandingType(ExpectedType, Call.Line, Call.Col);
+      if SameText(Call.Callee, 'AtomicFetchAdd') or SameText(Call.Callee, 'AtomicFetchSub') then
+      begin
+        if not IsAtomicIntType(ExpectedType) then
+          Error('E0308', Format('"%s" only supports atomic integer types (Int32, UInt32, Int64, UInt64, ISize, USize), got: "%s"', [Call.Callee, ExpectedType]), Call.Line, Call.Col);
+      end
+      else if not IsAtomicType(ExpectedType) then
+        Error('E0308', Format('"%s" does not support type "%s" (expected Int32, UInt32, Int64, UInt64, ISize, USize, Pointer, or ^T)', [Call.Callee, ExpectedType]), Call.Line, Call.Col);
+
+      ArgType := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
+      if (ArgType <> '^' + ExpectedType) and (ArgType <> '^' + NormalizeTypeName(ResolveAliasType(ExpectedType))) then
+        Error('E0308', Format('Pointer argument to "%s<%s>" must have type "^%s", got: "%s"', [Call.Callee, ExpectedType, ExpectedType, ArgType]), Call.Line, Call.Col);
+
+      for I := 1 to K - 1 do
+      begin
+        ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[I]).Expr));
+        if not TypesAreCompatible(ExpectedType, ArgType) then
+          Error('E0308', Format('Argument %d to "%s<%s>" must be compatible with "%s", got: "%s"', [I + 1, Call.Callee, ExpectedType, ExpectedType, ArgType]), Call.Line, Call.Col);
+      end;
+
+      if SameText(Call.Callee, 'AtomicStore') then Exit('Void')
+      else if SameText(Call.Callee, 'AtomicCompareExchange') then Exit('Bool')
+      else Exit(ExpectedType);
+    end;
+
+    if SameText(Call.Callee, 'MemoryFence') or SameText(Call.Callee, 'ReadFence') or
+       SameText(Call.Callee, 'WriteFence') or SameText(Call.Callee, 'CompilerFence') or
+       SameText(Call.Callee, 'CpuRelax') then
+    begin
+      if Call.GenericArgs.Count <> 0 then
+        Error('E0061', Format('"%s" does not take generic type arguments', [Call.Callee]), Call.Line, Call.Col);
+      if Call.Args.Count <> 0 then
+        Error('E0061', Format('Function "%s" expects 0 arguments', [Call.Callee]), Call.Line, Call.Col);
       Exit('Void');
     end;
 
@@ -4248,6 +4872,16 @@ begin
     Exit(Copy(TargetType, 2, Length(TargetType)));
   end;
 
+  if IsSpanType(TargetType, ElemType) then
+  begin
+    if Idx.Indices.Count <> 1 then
+      Error('E0061', Format('Span indexing expects exactly 1 index, found %d', [Idx.Indices.Count]), Idx.Line, Idx.Col);
+    IdxType := CheckExpr(TASTExpr(Idx.Indices[0]));
+    if not (IsIntegerType(IdxType) or (IdxType = 'IntLiteral')) then
+      Error('E0308', Format('Span index must be integer, found: "%s"', [IdxType]), Idx.Line, Idx.Col);
+    Exit(ElemType);
+  end;
+
   if IsMapType(TargetType, KeyType, ValType) then
   begin
     if Idx.Indices.Count <> 1 then
@@ -4347,7 +4981,13 @@ var
   IsFixed: Boolean;
   DimN, I: Integer;
 begin
-  TargetType := NormalizeTypeName(CheckExpr(Assign.Target));
+  if Assign.Target is TASTMemberAccessExpr then
+    FInDirectUnionAssignTarget := True;
+  try
+    TargetType := NormalizeTypeName(CheckExpr(Assign.Target));
+  finally
+    FInDirectUnionAssignTarget := False;
+  end;
   AnnotateMonadExpr(Assign.Expr, TargetType);
   ValueType := CheckExpr(Assign.Expr);
   AnnotateMonadExpr(Assign.Expr, TargetType);
@@ -4355,8 +4995,11 @@ begin
   if (Assign.Expr is TASTSetLiteralExpr) and (not IsSetType(TargetType)) and IsArrayType(TargetType, ElemType, IsFixed, DimN) then
   begin
     for I := 0 to TASTSetLiteralExpr(Assign.Expr).Elements.Count - 1 do
+    begin
+      AnnotateMonadExpr(TASTExpr(TASTSetLiteralExpr(Assign.Expr).Elements[I]), ElemType);
       if not TypesAreCompatible(ElemType, CheckExpr(TASTExpr(TASTSetLiteralExpr(Assign.Expr).Elements[I]))) then
         Error('E0308', Format('Array literal element %d is incompatible with "%s"', [I + 1, ElemType]), Assign.Line, Assign.Col);
+    end;
   end
   else if not TypesAreCompatible(TargetType, ValueType) then
     Error('E0308', Format('Cannot assign "%s" to variable of type "%s"', [ValueType, TargetType]), Assign.Line, Assign.Col);
@@ -4376,6 +5019,11 @@ begin
   begin
     if ResolveAliasType(CheckExpr(TASTIndexExpr(Assign.Target).Target)) = 'CStr' then
       Error('E0384', 'Cannot mutate read-only CStr element', Assign.Line, Assign.Col);
+  end
+  else if Assign.Target is TASTMemberAccessExpr then
+  begin
+    if IsSpanType(NormalizeTypeName(ResolveAliasType(CheckExpr(TASTMemberAccessExpr(Assign.Target).Target))), ElemType) then
+      Error('E0308', Format('Span fields "ptr" and "len" are read-only (cannot assign to "%s")', [TASTMemberAccessExpr(Assign.Target).Member]), Assign.Line, Assign.Col);
   end;
 end;
 
@@ -4464,6 +5112,10 @@ begin
       begin
         // ElemType populated
       end
+      else if IsSpanType(ColType, ElemType) then
+      begin
+        // ElemType populated
+      end
       else if ColType = 'String' then
         ElemType := 'Char'
       else if Pos('array[', ColType) = 1 then
@@ -4526,6 +5178,9 @@ var
 begin
   if not Assigned(FCurrentFunction) then
     Error('E0572', '"return" statement outside of a function body', Ret.Line, Ret.Col);
+
+  if FCurrentFunction.IsNoReturn then
+    Error('E0308', Format('"@noreturn" procedure "%s" cannot contain a "return" statement', [FCurrentFunction.Name]), Ret.Line, Ret.Col);
 
   if FCurrentFunction.IsProcedure then
   begin
@@ -5009,7 +5664,7 @@ begin
     Error('E0310', '"continue" can only be used inside a loop (for, while, repeat)', ContStmt.Line, ContStmt.Col);
 end;
 
-procedure TDelSafeTypeChecker.RegisterConstants(AModule: TASTModule);
+procedure TDelSafeTypeChecker.RegisterConstants(AModule: TASTModule; LayoutOnly: Boolean);
 var
   I: Integer;
   ConstDecl: TASTConstDecl;
@@ -5019,6 +5674,7 @@ begin
   for I := 0 to AModule.Constants.Count - 1 do
   begin
     ConstDecl := TASTConstDecl(AModule.Constants[I]);
+    if ExprUsesTypeLayout(ConstDecl.ValueExpr) <> LayoutOnly then Continue;
     ValType := CheckExpr(ConstDecl.ValueExpr);
     if ConstDecl.DeclaredType <> '' then
     begin
@@ -5061,6 +5717,18 @@ begin
     if Node is TASTRecordDecl then
     begin
       Rec := TASTRecordDecl(Node);
+      if Rec.IsUnion then
+      begin
+        if Rec.Fields.Count = 0 then
+          Error('E0308', Format('Union "%s" must declare at least one field', [Rec.Name]), Rec.Line, Rec.Col);
+        if Rec.Derives.Count > 0 then
+          Error('E0308', Format('"@derive" is not supported on union "%s"', [Rec.Name]), Rec.Line, Rec.Col);
+        for J := 0 to Rec.Fields.Count - 1 do
+          if not IsUnionPodType(TASTRecordField(Rec.Fields[J]).TypeName) then
+            Error('E0308', Format('Union "%s" field "%s" has non-POD/managed type "%s"',
+              [Rec.Name, TASTRecordField(Rec.Fields[J]).Name, TASTRecordField(Rec.Fields[J]).TypeName]),
+              TASTRecordField(Rec.Fields[J]).Line, TASTRecordField(Rec.Fields[J]).Col);
+      end;
       if FFreestanding then
         for J := 0 to Rec.Fields.Count - 1 do
           CheckFreestandingType(TASTRecordField(Rec.Fields[J]).TypeName, TASTRecordField(Rec.Fields[J]).Line, TASTRecordField(Rec.Fields[J]).Col);
@@ -5223,8 +5891,11 @@ begin
        IsArrayType(VarDecl.TypeName, ElemType, IsFixed, DimN) then
     begin
       for I := 0 to TASTSetLiteralExpr(VarDecl.InitialExpr).Elements.Count - 1 do
+      begin
+        AnnotateMonadExpr(TASTExpr(TASTSetLiteralExpr(VarDecl.InitialExpr).Elements[I]), ElemType);
         if not TypesAreCompatible(ElemType, CheckExpr(TASTExpr(TASTSetLiteralExpr(VarDecl.InitialExpr).Elements[I]))) then
           Error('E0308', Format('Array literal element %d is incompatible with "%s"', [I + 1, ElemType]), VarDecl.Line, VarDecl.Col);
+      end;
     end
     else if not TypesAreCompatible(VarDecl.TypeName, VarInitType) then
       Error('E0308', Format('Initializer for "%s" expects "%s", but got "%s"',
@@ -5300,6 +5971,24 @@ begin
     Error('E0950', Format('"async" routine "%s" requires OS threading/runtime and is forbidden in --freestanding mode', [Func.Name]), Func.Line, Func.Col);
   if FFreestanding and Func.IsExtern and (Func.ExternLib <> '') and (Func.ExternAbi <> 'asm') then
     Error('E0950', Format('External dynamic library "%s" on "%s" is forbidden in --freestanding mode', [Func.ExternLib, Func.Name]), Func.Line, Func.Col);
+  if Func.IsNoReturn and (not Func.IsProcedure) and (not SameText(Func.ReturnType, 'Void')) then
+    Error('E0308', Format('"@noreturn" can only be applied to procedures (got return type "%s" on "%s")', [Func.ReturnType, Func.Name]), Func.Line, Func.Col);
+  if Func.IsNaked then
+  begin
+    if Func.IsAsync then
+      Error('E0308', Format('"@naked" cannot be combined with "async" on "%s"', [Func.Name]), Func.Line, Func.Col);
+    if Func.LocalVars.Count > 0 then
+      Error('E0308', Format('"@naked" routine "%s" cannot declare local variables', [Func.Name]), Func.Line, Func.Col);
+    if (Func.Requires.Count > 0) or (Func.Ensures.Count > 0) then
+      Error('E0308', Format('"@naked" routine "%s" cannot declare contracts', [Func.Name]), Func.Line, Func.Col);
+    if not Func.IsExtern then
+    begin
+      for I := 0 to Func.Body.Count - 1 do
+        if not (TObject(Func.Body[I]) is TASTAsmStmt) then
+          Error('E0308', Format('"@naked" routine "%s" may only contain inline "asm ... end asm;" blocks', [Func.Name]),
+            TASTNode(Func.Body[I]).Line, TASTNode(Func.Body[I]).Col);
+    end;
+  end;
   FSymbols.EnterScope;
   try
     if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
@@ -5607,7 +6296,8 @@ begin
       SubstituteGenericInExpr(CallE.CalleeExpr, GenericParams, ConcreteArgs);
     for I := 0 to CallE.GenericArgs.Count - 1 do
       CallE.GenericArgs[I] := NormalizeTypeName(SubstituteGenericType(CallE.GenericArgs[I], GenericParams, ConcreteArgs));
-    if (SameText(CallE.Callee, 'Default') or SameText(CallE.Callee, 'SizeOf')) and
+    if (SameText(CallE.Callee, 'Default') or SameText(CallE.Callee, 'SizeOf') or
+        SameText(CallE.Callee, 'AlignOf') or SameText(CallE.Callee, 'OffsetOf')) and
        (CallE.Args.Count > 0) and (TASTCallArg(CallE.Args[0]).Expr is TASTIdentifierExpr) then
     begin
       TASTIdentifierExpr(TASTCallArg(CallE.Args[0]).Expr).Name :=
@@ -5921,8 +6611,9 @@ var
 begin
   FModule := AModule;
   FCurrentSourceModule := '';
-  RegisterConstants(AModule);
+  RegisterConstants(AModule, False);
   RegisterTypes(AModule);
+  RegisterConstants(AModule, True);
   NormalizeModuleSignatures(AModule);
   RegisterTraits(AModule);
   RegisterImpls(AModule);

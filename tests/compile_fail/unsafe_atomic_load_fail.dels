@@ -1,0 +1,12 @@
+// expect-error: E0312
+module unsafe_atomic_load_fail;
+
+program Main;
+var
+    counter: UInt32;
+    v: UInt32;
+begin
+    counter := 42;
+    v := AtomicLoad<UInt32>(@counter);
+    PrintLn("unreachable");
+end unsafe_atomic_load_fail.

@@ -1,0 +1,13 @@
+// expect-error: E0308
+module noreturn_with_return_fail;
+
+@noreturn
+procedure BadHalt is
+begin
+    return;
+end BadHalt;
+
+program Main;
+begin
+    BadHalt();
+end noreturn_with_return_fail.

@@ -1,0 +1,94 @@
+module cabi_fnptr_and_attrs_test;
+
+type
+    TUnaryOp = cdecl function(x: Int32) return Int32;
+    TNotify = extern c procedure(x: Int32);
+    TNoArgProc = cdecl procedure;
+    THandlerSlot = packed record
+        tag: UInt32;
+        op: TUnaryOp;
+        notify: TNotify;
+    end record;
+
+var
+    gNotified: Int32 = 0;
+
+cdecl function AddTen(x: Int32) return Int32 is
+begin
+    return x + 10;
+end AddTen;
+
+cdecl function MulTwo(x: Int32) return Int32 is
+begin
+    return x * 2;
+end MulTwo;
+
+cdecl procedure RecordNotify(x: Int32) is
+begin
+    gNotified := gNotified + x;
+end RecordNotify;
+
+@naked
+cdecl procedure NakedStub is
+begin
+    asm
+        nop
+        ret
+    end asm;
+end NakedStub;
+
+@noreturn
+cdecl procedure SpinForever is
+begin
+    while true do
+    end while;
+end SpinForever;
+
+program Main;
+var
+    op: TUnaryOp;
+    op2: TUnaryOp;
+    maybeCb: TUnaryOp;
+    slot: THandlerSlot;
+    table: array[2] of TUnaryOp;
+    addr: USize;
+    roundtrip: TUnaryOp;
+    stubPtr: TNoArgProc;
+    tableSum: Int32;
+begin
+    Assert(maybeCb = nil, "cdecl function pointer local must default-init to nil");
+    maybeCb := AddTen;
+    Assert(maybeCb <> nil, "assigned cdecl function pointer must not be nil");
+    Assert(maybeCb(1) = 11, "direct fn value indirect call");
+
+    op := AddTen;
+    op2 := @MulTwo;
+    Assert(op(5) = 15, "op(5) should equal 15");
+    Assert(op2(7) = 14, "op2(7) should equal 14");
+
+    slot := THandlerSlot(1, MulTwo, @RecordNotify);
+    Assert(slot.tag = 1, "packed record tag mismatch");
+    Assert(slot.op(6) = 12, "packed record cdecl function pointer call failed");
+    slot.notify(30);
+    Assert(gNotified = 30, "packed record extern c procedure callback failed");
+
+    table := [AddTen, @MulTwo];
+    tableSum := table[0](3) + table[1](4);
+    Assert(tableSum = 21, "array of cdecl function pointers failed");
+
+    unsafe
+        addr := op as USize;
+        roundtrip := addr as TUnaryOp;
+    end unsafe;
+    Assert(roundtrip(20) = 30, "unsafe USize round-trip cast failed");
+
+    NakedStub();
+    stubPtr := NakedStub;
+    stubPtr();
+
+    if false then
+        SpinForever();
+    end if;
+
+    PrintLn("cabi_fnptr_and_attrs_test: OK");
+end cabi_fnptr_and_attrs_test.

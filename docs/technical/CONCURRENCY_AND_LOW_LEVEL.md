@@ -26,6 +26,28 @@ An `async` routine compiles to a task-returning wrapper (`specialize TDelSafeTas
 - Dereferencing (`ptr^`), pointer indexing (`ptr[i]`), `PtrFromAddr<T>(addr)`, `VolatileRead<T>(ptr)`, `VolatileWrite<T>(ptr, val)`, and casting integers or unrelated pointers to `^T`/`Pointer`/`CStr` via `as` outside `unsafe ... end unsafe;` are rejected at compile time with Error `E0312`. `VolatileRead`/`VolatileWrite` lower to `*(volatile T*)` in C99 and `{$PUSH}{$OPTIMIZATION OFF}` typed accessors in Free Pascal; `@align(N)` (power-of-two) and `@section("...")` emit `__attribute__((aligned(N), section("...")))` in C99 and `{$CODEALIGN ...}` directives in Free Pascal.
 - Use `extern asm` (optionally `extern asm "sym_name"`) to link assembly-defined symbols (`cdecl; external name '...'` in Pascal, `__asm__` in C99).
 
+### 3.1 Low-Level Routine Attributes & Typed C-ABI Function Pointers (Phase 62.3)
+
+- **`@noreturn`:** Marks non-returning halt/panic routines (`DelSafePanic`, scheduler idle/abort loops) using `noreturn;` in Free Pascal and `__attribute__((noreturn))` in C99 (returning a value inside `@noreturn` is rejected).
+- **`@naked`:** Emits prologue/epilogue-free interrupt/ISR stubs (`nostackframe; assembler;` in Free Pascal implementation bodies; `__attribute__((naked))` basic `asm` in C99), enforcing assembly-only bodies with no local variables or contracts.
+- **Typed C-ABI Function Pointers:** Direct C-calling-convention function/procedure pointer types (`cdecl procedure(...)`, `cdecl function(...) return T`, `extern c procedure|function(...)`) carry Copy semantics with zero heap closure thunk allocation (`TDelSafeCFn_*` in FPC, typed function pointers in C99). They work inside `packed record`, fixed arrays, variables, indirect calls, and `unsafe` `USize` casts in both hosted and `--freestanding` modes.
+
+### 3.2 Freestanding Atomics & Memory Fences (Phase 62.4)
+
+- **Raw Pointer Atomics (gated by `unsafe` via `E0312`):** `AtomicLoad<T>(ptr)`, `AtomicStore<T>(ptr, val)`, `AtomicExchange<T>(ptr, val)`, `AtomicCompareExchange<T>(ptr, expected, desired)` (supporting `Int32`, `UInt32`, `Int64`, `UInt64`, `ISize`, `USize`, `Pointer`, and typed pointers `^T`), plus `AtomicFetchAdd<T>(ptr, delta)` and `AtomicFetchSub<T>(ptr, delta)` (supporting atomic integer types only; `E0308` otherwise). Calls without generic type arguments continue to resolve cleanly to `std/sync.dels` (`AtomicInt32`).
+- **Safe Barriers & Spin Hint:** `MemoryFence()`, `ReadFence()`, `WriteFence()`, `CompilerFence()`, and `CpuRelax()` are permitted outside `unsafe` and in `--freestanding` mode.
+- **Backend Lowering:** Emits zero-header GCC/Clang built-ins (`__atomic_load_n`, `__atomic_store_n`, `__atomic_exchange_n`, `__atomic_fetch_add`/`_sub`, `__atomic_compare_exchange_n`, `__atomic_thread_fence`, `__atomic_signal_fence`, and x86/ARM `pause`/`yield`) in C99 without `<stdatomic.h>` or `<pthread.h>`, and `{$IFDEF CPUX86_64}` inline Intel assembly (`mov`/`lfence`, `xchg`, `lock xadd`, `lock cmpxchg`, `mfence`/`sfence`/`pause`) with portable FPC `Interlocked*`/`ReadBarrier`/`WriteBarrier`/`ReadWriteBarrier` fallbacks elsewhere.
+
+### 3.3 Zero-Allocation Views (`Span<T>` / `Slice<T>`) & Layout Introspection (Phase 62.5)
+
+- **`Span<T>` (`Slice<T>` alias):** Non-owning `(ptr, len)` view with Copy semantics and full `--freestanding` compatibility. Construct via `SpanFromArray(arr)` / `arr.AsSpan()` on fixed/dynamic arrays or `unsafe { SpanFromPtr<T>(ptr, len) }`, slice with bounds-checked `SubSpan(s, start, len)` / `s.SubSpan(start, len)`, index via bounds-checked `s[i]`, iterate with `for x in s do`, and query `Length(s)` / `Count(s)` or read-only `s.len` / `s.ptr`.
+- **Layout Introspection:** `AlignOf(T)` / `AlignOf<T>()` and `OffsetOf(RecordType, field)` evaluate with compile-time layout accuracy (`__alignof__` / `offsetof` in C99; `P<Rec>(nil)^` probe/field offsets and `@align(N)` propagation in Free Pascal), supporting `const` table definitions (`const MY_OFF = OffsetOf(MyRec, field);`).
+
+### 3.4 POD Unions & Bit-Layout Intrinsics (Phase 62.6)
+
+- **`union` & `packed union`:** Declared with `type U = [packed] union ... end union;` (supporting `@packed` and `@align(N)`), POD Copy semantics, safe zero-initialization (`Default(U)` in FPC / `{0}` in C99), safe direct top-level field writes, and `unsafe`-gated field reads (`E0312`). Managed fields and positional constructors are rejected (`E0308`). Emits `typedef union` in C99 and `case Integer of` variant records in Free Pascal.
+- **64-Bit Bit-Layout Helpers:** `BitMask(width)`, `BitTest(val, bit)`, `BitSet(val, bit)`, `BitClear(val, bit)`, `BitExtract(val, lsb, width)`, and `BitInsert(val, lsb, width, fieldVal)` are available in both hosted and `--freestanding` modes for page-table entries, GDT/IDT descriptors, and hardware registers.
+
 ---
 
 ## 3.5. Freestanding / Bare-Metal Profile (`--freestanding`)
