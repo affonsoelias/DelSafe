@@ -49,20 +49,21 @@ The official DelSafe compiler (`delsafec`) is implemented in **Free Pascal** as 
 - **`uDelSafeIncremental.pas`**: SHA-256 transitive dependency graph caching under `.delsafe/cache/build/` (`--incremental`).
 - **`uDelSafeEmitterPascal.pas`**: Emits idiomatic Object Pascal programs and `--unit` files (plus shared `uDelSafeRuntime.pas`), bare-metal `--unit --freestanding` units (no `SysUtils`, `DelSafePanic` contract/assertion lowering), and Pas2JS (`--target=js`) code.
 - **`uDelSafeEmitterC.pas`**: Emits portable C99 (plus `wasm32` target via Clang), Win32/POSIX threads, atomics, channels, bare-metal `--unit --freestanding` paired `.h`/`.c` zero-libc units (`static` private isolation, `DelSafePanic`), and conservative `-masm=intel` inline `asm` lowering (`E0951`).
-- **`uDelSafeToolchain.pas`**: Cross-platform host detection for `fpc`, GCC/MSYS2 UCRT64, `clang`, `lld`, `pkg-config`, `pas2js`, direct `.a`/`.lib` static archive linking, and transitive Windows DLL bundling.
+- **`uDelSafeToolchain.pas`**: Cross-platform host detection for `fpc`, GCC/MSYS2 UCRT64, `clang`, `lld`, `pkg-config`, `pas2js`, direct `.a`/`.lib` static archive linking, transitive Windows DLL bundling, sanitizer capability probing (`ProbeSanitizerFlags`, `ProbeLibFuzzerSupport`, `-O1` instrumentation overrides, Windows MinGW trap-mode UBSan fallback), and exact stdout capture (`RunProcessCaptureExact`).
 
 ### Developer Tooling & Ecosystem Subsystems
 - **`uDelSafeProject.pas`** & **`uDelSafeRegistry.pas`**: `delsafe.json` manifest, `delsafe.lock` lockfiles, `delsafec new`, `pkg` commands (`add`, `add-sys`, `add-fpc`, `audit`, `search`, `publish`).
 - **`uDelSafeLSP.pas`** & **`uDelSafeJSONDiag.pas`**: Language Server Protocol engine (`delsafec lsp`) and `--emit-json-diag` schema output.
 - **`uDelSafeFormatter.pas`**, **`uDelSafeLinter.pas`**, & **`uDelSafeDoc.pas`**: Canonical formatter (`fmt`), static linter (`lint` rules `L001`–`L007` with 3-level `delsafe.json` + `lint.overrides` + `@allow(...)` config, recursive directory scanning, and `--fix`), and HTML/Markdown/doctest generator (`doc`).
-- **`uDelSafeBenchmark.pas`**, **`uDelSafeProfiler.pas`**, & **`uDelSafeHeaderGen.pas`**: Multi-backend benchmark harness (`bench`), heap leak profiler (`profile`), and complete C99/C++ header emitter (`emit-header` supporting `DELSAFE_STDCALL`, `@repr(C)`/`packed`/`@align`, `union`, fixed arrays, `cfn` pointers, `DelSafeSpan_<T>`, literal `#define`s, variadics `, ...`, and `@link_name`).
+- **`uDelSafeBenchmark.pas`**, **`uDelSafeProfiler.pas`**, **`uDelSafeFuzzer.pas`**, & **`uDelSafeHeaderGen.pas`**: Multi-backend benchmark harness (`bench`), heap leak profiler (`profile`), C99 fuzzing harness generator (`fuzz`: Clang `libFuzzer` `LLVMFuzzerTestOneInput` and portable `--replay` corpus runner), and complete C99/C++ header emitter (`emit-header` supporting `DELSAFE_STDCALL`, `@repr(C)`/`packed`/`@align`, `union`, fixed arrays, `cfn` pointers, `DelSafeSpan_<T>`, literal `#define`s, variadics `, ...`, and `@link_name`).
 - **`uDelSafeUpgrade.pas`** & **`uDelSafeBootstrap.pas`**: Self-updater with SHA-256 verification and atomic rollback (`upgrade` / `channel`), plus Stage 1–3 self-hosting bootstrapper (`bootstrap`).
 
 ---
 
-## 3. Integrated Test Runner Architecture (`tests/`)
+## 3. Integrated Test Runner, Differential Parity & Fuzzing (`tests/`)
 
-`compiler/delsafec.lpr` (`HandleProjectTest` and `EmitFreestandingUnitToMemory`) discovers all `*_test.dels` and `*_fail.dels` files under `tests/` (excluding helper modules in `tests/fixtures/`) and executes three test modes across Free Pascal and C99:
-1. **`tests/language/`**: Compiles and runs native binaries (`Assert` exit status `0`).
+`compiler/delsafec.lpr` (`HandleProjectTest`, `HandleDifferentialTest`, `HandleFuzzCommand`, and `EmitFreestandingUnitToMemory`) discovers all `*_test.dels` and `*_fail.dels` files under `tests/` (excluding helper/fuzz modules in `tests/fixtures/` and `tests/fuzz/`) and executes four verification modes across Free Pascal and C99:
+1. **`tests/language/`**: Compiles and runs native binaries (`Assert` exit status `0`, optionally instrumented via `--sanitize=address|undefined|all` on C99).
 2. **`tests/compile_fail/`**: Compiles failing inputs and asserts case-insensitive substring matches from `// expect-error:` directives.
 3. **`tests/freestanding/`**: Runs in-memory `--unit --freestanding` emissions (`InterfaceOnly` dependency resolution) for Pascal and C99 (`.c` + `.h`) without requiring external cross-binutils, validating `// target:`, `// expect-error:`, `// expect-emit-*`, `// forbid-emit-*`, `// expect-header-c:`, and `// forbid-header-c:`.
+4. **Differential Testing (`--diff`) & Seed-Corpus Fuzzing (`fuzz`):** `test --diff` runs both Free Pascal and C99 targets and asserts byte-for-byte identical stdout, exit codes, freestanding parity, and error messages; `tests/fuzz/` holds JSON/HTTP fuzz targets and deterministic regression corpora replayed under sanitizers (`delsafec fuzz ... --replay`) or live Clang `libFuzzer` in CI (`hardening-and-diff`).

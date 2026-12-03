@@ -50,6 +50,12 @@ type
 function DetectToolchain: TToolchainInfo;
 procedure PrintDoctorReport;
 function RunCommandCapture(const ExePath, Params: string; const ExtraPathDir: string; var OutText: string): Integer;
+function RunProcessCaptureExact(const ExePath, Params: string; const ExtraPathDir: string; out OutText: string;
+                                NormalizeCRLF: Boolean = True; CaptureStdErr: Boolean = False;
+                                const ExtraEnvName: string = ''; const ExtraEnvVal: string = ''): Integer;
+function ProbeSanitizerFlags(const CompilerType, SanitizeMode: string; const Info: TToolchainInfo;
+                             OutFlags: TStrings; out NoteOrErr: string): Boolean;
+function ProbeLibFuzzerSupport(const Info: TToolchainInfo; out ErrMsg: string): Boolean;
 function GetMSYS2PackagePrefix(const Subsystem: string): string;
 function MapLibToMSYS2Package(const LibName, Subsystem: string): string;
 function ResolvePkgConfigLib(const LibName: string; const Info: TToolchainInfo;
@@ -138,12 +144,16 @@ begin
     List.Add(CurToken);
 end;
 
-function RunCommandCapture(const ExePath, Params: string; const ExtraPathDir: string; var OutText: string): Integer;
+function RunCommandCaptureRaw(const ExePath, Params: string; const ExtraPathDir: string;
+                              CaptureStdErr, TrimOut, NormalizeCRLF: Boolean; out OutText: string;
+                              const ExtraEnvName: string = ''; const ExtraEnvVal: string = ''): Integer;
 var
   Proc: TProcess;
   Buffer: array[0..2047] of Byte;
   BytesRead: LongInt;
   StringStream: TStringStream;
+  I, EnvCnt: Integer;
+  EnvLine, RawOut: string;
   {$IFDEF MSWINDOWS}
   OldPath: string;
   PathChanged: Boolean;
@@ -161,7 +171,10 @@ begin
     Proc.Executable := ExePath;
     Proc.Parameters.Clear;
     SplitCmdParams(Params, Proc.Parameters);
-    Proc.Options := [poUsePipes, poStderrToOutPut];
+    if CaptureStdErr then
+      Proc.Options := [poUsePipes, poStderrToOutPut]
+    else
+      Proc.Options := [poUsePipes];
     Proc.ShowWindow := swoNone;
 
     {$IFDEF MSWINDOWS}
@@ -173,10 +186,23 @@ begin
     end;
     {$ENDIF}
 
+    if (ExtraEnvName <> '') and (SysUtils.GetEnvironmentVariable(ExtraEnvName) = '') then
+    begin
+      EnvCnt := SysUtils.GetEnvironmentVariableCount;
+      for I := 1 to EnvCnt do
+      begin
+        EnvLine := SysUtils.GetEnvironmentString(I);
+        if EnvLine <> '' then
+          Proc.Environment.Add(EnvLine);
+      end;
+      Proc.Environment.Add(ExtraEnvName + '=' + ExtraEnvVal);
+    end;
+
     try
       Proc.Execute;
 
-      while Proc.Running or (Proc.Output.NumBytesAvailable > 0) do
+      while Proc.Running or (Proc.Output.NumBytesAvailable > 0) or
+            ((not CaptureStdErr) and Assigned(Proc.Stderr) and (Proc.Stderr.NumBytesAvailable > 0)) do
       begin
         if Proc.Output.NumBytesAvailable > 0 then
         begin
@@ -184,12 +210,20 @@ begin
           if BytesRead > 0 then
             StringStream.WriteBuffer(Buffer[0], BytesRead);
         end
+        else if (not CaptureStdErr) and Assigned(Proc.Stderr) and (Proc.Stderr.NumBytesAvailable > 0) then
+          Proc.Stderr.Read(Buffer[0], SizeOf(Buffer))
         else
           Sleep(10);
       end;
 
       Result := Proc.ExitStatus;
-      OutText := Trim(StringStream.DataString);
+      RawOut := StringStream.DataString;
+      if NormalizeCRLF then
+        RawOut := StringReplace(RawOut, #13#10, #10, [rfReplaceAll]);
+      if TrimOut then
+        OutText := Trim(RawOut)
+      else
+        OutText := RawOut;
     except
       on E: Exception do
       begin
@@ -205,6 +239,18 @@ begin
     StringStream.Free;
     Proc.Free;
   end;
+end;
+
+function RunCommandCapture(const ExePath, Params: string; const ExtraPathDir: string; var OutText: string): Integer;
+begin
+  Result := RunCommandCaptureRaw(ExePath, Params, ExtraPathDir, True, True, False, OutText);
+end;
+
+function RunProcessCaptureExact(const ExePath, Params: string; const ExtraPathDir: string; out OutText: string;
+                                NormalizeCRLF: Boolean = True; CaptureStdErr: Boolean = False;
+                                const ExtraEnvName: string = ''; const ExtraEnvVal: string = ''): Integer;
+begin
+  Result := RunCommandCaptureRaw(ExePath, Params, ExtraPathDir, CaptureStdErr, False, NormalizeCRLF, OutText, ExtraEnvName, ExtraEnvVal);
 end;
 
 function DetectToolchain: TToolchainInfo;
@@ -1183,6 +1229,179 @@ begin
   end;
 end;
 
+var
+  SanProbeCacheKeys: array of string;
+  SanProbeCacheFlags: array of string;
+  SanProbeCacheNotes: array of string;
+  SanProbeCacheOk: array of Boolean;
+
+function HasSanitizerFlags(Flags: TStrings): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if not Assigned(Flags) then Exit;
+  for I := 0 to Flags.Count - 1 do
+    if Pos('-fsanitize=', LowerCase(Trim(Flags[I]))) > 0 then
+      Exit(True);
+end;
+
+procedure AppendSpaceFlags(Dest: TStrings; const FlagsStr: string);
+var
+  Tokens: TStringList;
+  I: Integer;
+begin
+  if not Assigned(Dest) then Exit;
+  Tokens := TStringList.Create;
+  try
+    SplitCmdParams(FlagsStr, Tokens);
+    for I := 0 to Tokens.Count - 1 do
+      if (Tokens[I] <> '') and (Dest.IndexOf(Tokens[I]) < 0) then
+        Dest.Add(Tokens[I]);
+  finally
+    Tokens.Free;
+  end;
+end;
+
+function ProbeCompileTempC(const CompilerExe, ExtraPathDir, CCode, FlagsStr: string; out OutLog: string): Boolean;
+var
+  TmpSrc, TmpExe, Params: string;
+  SL: TStringList;
+  Code: Integer;
+begin
+  Result := False;
+  OutLog := '';
+  if CompilerExe = '' then Exit;
+  TmpSrc := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'delsafe_probe_' + IntToStr(Random(999999)) + '.c';
+  TmpExe := ChangeFileExt(TmpSrc, {$IFDEF MSWINDOWS}'.exe'{$ELSE}'.out'{$ENDIF});
+  SL := TStringList.Create;
+  try
+    SL.Text := CCode;
+    SL.SaveToFile(TmpSrc);
+    Params := Format('%s "%s" -o "%s"', [FlagsStr, TmpSrc, TmpExe]);
+    Code := RunCommandCapture(CompilerExe, Params, ExtraPathDir, OutLog);
+    Result := (Code = 0) and FileExists(TmpExe);
+  finally
+    SL.Free;
+    if FileExists(TmpSrc) then SysUtils.DeleteFile(TmpSrc);
+    if FileExists(TmpExe) then SysUtils.DeleteFile(TmpExe);
+  end;
+end;
+
+function ProbeSanitizerFlags(const CompilerType, SanitizeMode: string; const Info: TToolchainInfo;
+                             OutFlags: TStrings; out NoteOrErr: string): Boolean;
+var
+  CompNorm, ModeNorm, CacheKey, CompilerExe, CandFlags, TrapFlags, ProbeLog: string;
+  I: Integer;
+  Ok: Boolean;
+begin
+  NoteOrErr := '';
+  CompNorm := LowerCase(Trim(CompilerType));
+  if CompNorm <> 'clang' then CompNorm := 'gcc';
+  ModeNorm := LowerCase(Trim(SanitizeMode));
+  if (ModeNorm = 'asan') then ModeNorm := 'address'
+  else if (ModeNorm = 'ubsan') then ModeNorm := 'undefined'
+  else if (ModeNorm = 'address,undefined') or (ModeNorm = 'undefined,address') then ModeNorm := 'all';
+
+  if (ModeNorm <> 'address') and (ModeNorm <> 'undefined') and (ModeNorm <> 'all') then
+  begin
+    NoteOrErr := Format('Invalid sanitizer mode "%s". Expected: address, undefined, or all.', [SanitizeMode]);
+    Exit(False);
+  end;
+
+  CacheKey := CompNorm + '|' + ModeNorm;
+  for I := 0 to Length(SanProbeCacheKeys) - 1 do
+  begin
+    if SanProbeCacheKeys[I] = CacheKey then
+    begin
+      NoteOrErr := SanProbeCacheNotes[I];
+      if SanProbeCacheOk[I] then
+        AppendSpaceFlags(OutFlags, SanProbeCacheFlags[I]);
+      Exit(SanProbeCacheOk[I]);
+    end;
+  end;
+
+  if CompNorm = 'clang' then
+    CompilerExe := Info.ClangPath
+  else
+    CompilerExe := Info.GCCPath;
+
+  if CompilerExe = '' then
+  begin
+    NoteOrErr := Format('C compiler "%s" was not found on PATH for --sanitize=%s.', [CompNorm, ModeNorm]);
+    Exit(False);
+  end;
+
+  if ModeNorm = 'address' then
+    CandFlags := '-fsanitize=address -fno-omit-frame-pointer -g'
+  else if ModeNorm = 'undefined' then
+    CandFlags := '-fsanitize=undefined -fno-omit-frame-pointer -g'
+  else
+    CandFlags := '-fsanitize=address,undefined -fno-omit-frame-pointer -g';
+
+  Ok := ProbeCompileTempC(CompilerExe, Info.MSYS2BinDir,
+    'int main(void) { volatile int x = 1; return x - 1; }', CandFlags, ProbeLog);
+
+  if (not Ok) and (ModeNorm = 'undefined') then
+  begin
+    {$IFDEF MSWINDOWS}
+    if CompNorm = 'clang' then
+      TrapFlags := '-fsanitize=undefined -fsanitize-trap=undefined -fno-omit-frame-pointer -g'
+    else
+      TrapFlags := '-fsanitize=undefined -fsanitize-undefined-trap-on-error -fno-omit-frame-pointer -g';
+    if ProbeCompileTempC(CompilerExe, Info.MSYS2BinDir,
+         'int main(void) { volatile int x = 1; return x - 1; }', TrapFlags, ProbeLog) then
+    begin
+      CandFlags := TrapFlags;
+      Ok := True;
+      NoteOrErr := 'Windows MinGW lacks libubsan runtime; using trap-mode UBSan';
+    end;
+    {$ENDIF}
+  end;
+
+  if not Ok then
+  begin
+    {$IFDEF MSWINDOWS}
+    NoteOrErr := Format('Host compiler "%s" does not support --sanitize=%s (%s). On Windows MinGW use --sanitize=undefined (trap-mode UBSan), or run --sanitize=all on Linux/macOS.', [CompNorm, ModeNorm, Trim(ProbeLog)]);
+    {$ELSE}
+    NoteOrErr := Format('Host compiler "%s" failed sanitizer probe for --sanitize=%s: %s', [CompNorm, ModeNorm, Trim(ProbeLog)]);
+    {$ENDIF}
+  end;
+
+  I := Length(SanProbeCacheKeys);
+  SetLength(SanProbeCacheKeys, I + 1);
+  SetLength(SanProbeCacheFlags, I + 1);
+  SetLength(SanProbeCacheNotes, I + 1);
+  SetLength(SanProbeCacheOk, I + 1);
+  SanProbeCacheKeys[I] := CacheKey;
+  if Ok then SanProbeCacheFlags[I] := CandFlags else SanProbeCacheFlags[I] := '';
+  SanProbeCacheNotes[I] := NoteOrErr;
+  SanProbeCacheOk[I] := Ok;
+
+  if Ok then
+    AppendSpaceFlags(OutFlags, CandFlags);
+  Result := Ok;
+end;
+
+function ProbeLibFuzzerSupport(const Info: TToolchainInfo; out ErrMsg: string): Boolean;
+var
+  ProbeLog: string;
+begin
+  ErrMsg := '';
+  if not Info.ClangFound then
+  begin
+    ErrMsg := 'Clang is required for libFuzzer fuzzing (use --replay to run corpus replay with UBSan).';
+    Exit(False);
+  end;
+  Result := ProbeCompileTempC(Info.ClangPath, Info.MSYS2BinDir,
+    '#include <stddef.h>' + LineEnding +
+    '#include <stdint.h>' + LineEnding +
+    'int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) { (void)data; (void)size; return 0; }',
+    '-O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer,address,undefined', ProbeLog);
+  if not Result then
+    ErrMsg := 'Host Clang does not include libFuzzer runtime (-fsanitize=fuzzer). Pass --replay for deterministic corpus replay under sanitizers, or run live fuzzing on Linux/macOS.' + LineEnding + 'Probe details: ' + Trim(ProbeLog);
+end;
+
 function FormatCLibFlags(Libs: TStrings): string;
 var
   I: Integer;
@@ -1257,7 +1476,15 @@ begin
 
   ExtraLibs := ExtraLibs + FormatCLibFlags(Libs);
 
-  if ReleaseMode then
+  if HasSanitizerFlags(ExtraCFlags) then
+  begin
+    {$IFDEF MSWINDOWS}
+    Params := Format('-O1%s%s%s "%s"%s -o "%s"%s -lws2_32 -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
+    {$ELSE}
+    Params := Format('-O1%s%s%s "%s"%s -o "%s"%s -pthread -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
+    {$ENDIF}
+  end
+  else if ReleaseMode then
   begin
     {$IFDEF MSWINDOWS}
     Params := Format('-O3 -flto -s%s%s%s "%s"%s -o "%s"%s -lws2_32 -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
@@ -1335,7 +1562,15 @@ begin
 
   ExtraLibs := ExtraLibs + FormatCLibFlags(Libs);
 
-  if ReleaseMode then
+  if HasSanitizerFlags(ExtraCFlags) then
+  begin
+    {$IFDEF MSWINDOWS}
+    Params := Format('-O1%s%s%s "%s"%s -o "%s"%s -lws2_32 -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
+    {$ELSE}
+    Params := Format('-O1%s%s%s "%s"%s -o "%s"%s -pthread -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
+    {$ENDIF}
+  end
+  else if ReleaseMode then
   begin
     {$IFDEF MSWINDOWS}
     Params := Format('-O3 -flto -s%s%s%s "%s"%s -o "%s"%s -lws2_32 -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);

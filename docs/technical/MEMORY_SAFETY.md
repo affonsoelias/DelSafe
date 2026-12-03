@@ -66,3 +66,12 @@ In DelSafe, **no regular variable can ever be null**.
 ## 5. Explicit Low-Level Boundary (`unsafe` & `asm`)
 
 Raw pointer dereferencing (`ptr^` on `^T`) is rejected outside an explicit `unsafe ... end unsafe;` block (`E0312`), and Intel-syntax inline assembly requires `asm ... end asm;`, isolating low-level hardware and FFI operations from safe application code.
+
+---
+
+## 6. Independent C99 Verification (ASan/UBSan, Fuzzing & Differential Testing)
+
+To independently certify the emitted C99 code and runtime helpers at runtime:
+- **Sanitizers (`--sanitize=address|undefined|all`):** `delsafec build`, `run`, `test`, and `fuzz` can compile C99 binaries with `-O1 -fno-omit-frame-pointer -g` plus ASan/UBSan instrumentation (automatically using MinGW trap-mode UBSan on Windows when `libubsan` is unavailable).
+- **Fuzzing & Deterministic Regression Replay (`delsafec fuzz`):** Targets parsers and decoders (such as `tests/fuzz/json_parser_fuzz.dels` and `http_parser_fuzz.dels`) via Clang `libFuzzer` (`-fsanitize=fuzzer,address,undefined`) on Linux/macOS and cross-platform `--replay` over seed corpora in `tests/fuzz/corpus/`.
+- **Dual-Backend Differential Testing (`delsafec test --diff`):** Executes identical tests across Free Pascal and GCC C99 and asserts matching compile errors, exit codes, and byte-for-byte stdout parity, enforced continuously by the `hardening-and-diff` Linux CI gate (`.github/workflows/ci.yml`).

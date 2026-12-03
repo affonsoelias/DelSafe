@@ -100,3 +100,27 @@ jobs:
             $env:USERPROFILE = $oldProfile
             Remove-Item -Recurse -Force $tmpHome -ErrorAction SilentlyContinue
           }
+
+  hardening-and-diff:
+    name: C99 Hardening & Differential Testing
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Free Pascal, GCC, Clang & native deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fpc gcc clang build-essential pkg-config libsqlite3-dev
+
+      - name: Build compiler and run hardening gates
+        run: |
+          chmod +x build.sh
+          ./build.sh
+          ./bin/delsafec test --diff
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ./bin/delsafec test --target=c --sanitize=all
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ./bin/delsafec fuzz tests/fuzz/json_parser_fuzz.dels --replay
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ./bin/delsafec fuzz tests/fuzz/http_parser_fuzz.dels --replay
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ./bin/delsafec fuzz tests/fuzz/json_parser_fuzz.dels --time=5
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ./bin/delsafec fuzz tests/fuzz/http_parser_fuzz.dels --time=5

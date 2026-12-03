@@ -1,0 +1,36 @@
+module json_parser_fuzz;
+
+import JSON;
+
+interface
+
+export cdecl procedure FuzzTarget(input: String);
+
+implementation
+
+export cdecl procedure FuzzTarget(input: String) is
+var
+    sVal, arrVal, itemStr: String;
+    iVal, n, idx: Int32;
+    bVal: Bool;
+begin
+    Validate(borrow input);
+    HasKey(borrow input, "name");
+    sVal := "";
+    ExtractString(borrow input, "name", mut borrow sVal);
+    iVal := 0;
+    ExtractInt(borrow input, "count", mut borrow iVal);
+    bVal := false;
+    ExtractBool(borrow input, "ok", mut borrow bVal);
+    arrVal := "";
+    if ExtractArray(borrow input, "items", mut borrow arrVal) then
+        n := ArrayLength(borrow arrVal);
+        if n > 0 then
+            itemStr := "";
+            idx := 0;
+            ArrayGetString(borrow arrVal, idx, mut borrow itemStr);
+        end if;
+    end if;
+end FuzzTarget;
+
+end json_parser_fuzz.

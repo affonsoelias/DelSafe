@@ -111,7 +111,8 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the B
 | :--- | :--- |
 | `delsafec build` | Build the current project based on `delsafe.json` |
 | `delsafec run [file.dels]` | Compile and execute immediately |
-| `delsafec test [filter]` | Run language, compile-fail, and freestanding unit tests (`--target=pascal\|c\|all`) |
+| `delsafec test [filter]` | Run language, compile-fail, freestanding, differential (`--diff`), and C99 sanitizer (`--sanitize=address\|undefined\|all`) tests |
+| `delsafec fuzz <file>` | Build and run C99 fuzz harness via Clang `libFuzzer` or deterministic `--replay` under sanitizers |
 | `delsafec bench [filter]` | Run benchmark harness with multi-backend comparison |
 | `delsafec profile <file>` | Execution profiler and runtime memory leak audit (`--runs=N`, `--json`) |
 | `delsafec lint [path]` | Static linter (`L001`–`L007`, `--ptr-style=both\|intrinsic\|cast`, `--fix`, `--json`) |

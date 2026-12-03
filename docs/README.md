@@ -19,7 +19,7 @@ Practical manuals for writing, building, and maintaining applications in DelSafe
 - **[Beginner's Guide](user-guide/BEGINNERS_GUIDE.md):** Environment requirements (Free Pascal, MSYS2/GCC, Clang, `pkg-config`), quickstart, `delsafec --doctor`, and creating projects with `delsafec new`.
 - **[Syntax Cheatsheet](user-guide/SYNTAX_CHEATSHEET.md):** Concise reference for `program Main;`, `interface`/`implementation` Units, mandatory typed `end` closers, and `asm ... end asm;`.
 - **[Standard Library & Intrinsics](user-guide/STANDARD_LIBRARY.md):** Complete reference of all 10 `std/*.dels` modules (`Collections`, `FS`, `HTTP`, `IO`, `JSON`, `Math`, `Net`, `Strings`, `Sync`, `Time`) and built-in intrinsics.
-- **[CLI Reference Manual](user-guide/CLI_GUIDE.md):** Complete reference of all `delsafec` compiler commands (`new`, `build`, `run`, `test`, `bench`, `profile`, `lint`, `fmt`, `doc`, `emit`, `emit-header`, `upgrade`, `channel`).
+- **[CLI Reference Manual](user-guide/CLI_GUIDE.md):** Complete reference of all `delsafec` compiler commands (`new`, `build`, `run`, `test`, `fuzz`, `bench`, `profile`, `lint`, `fmt`, `doc`, `emit`, `emit-header`, `upgrade`, `channel`, `--sanitize`, `--diff`).
 - **[Package Manager](user-guide/PACKAGE_MANAGEMENT.md):** Managing Registry, Git, local, and native (`add-sys`, `add-fpc`) dependencies, `delsafe.lock`, and security audits.
 - **[Ownership & Borrowing Concepts](user-guide/OWNERSHIP_AND_BORROWING.md):** Practical guide to `take`, `borrow`, `mut borrow`, disjoint field borrows, `Box<T>`, and RAII `Drop`.
 
@@ -44,4 +44,4 @@ Project evolution, milestones, and design records:
 
 ### 5. [Testing & Verification](../tests/README.md)
 Automated multi-backend test suite guidelines:
-- **[Test Suite Guide](../tests/README.md):** Directory layout (`language/`, `compile_fail/`, `freestanding/`, `fixtures/`, `tooling/`), running `delsafec test`, and supported `//` test directives (`// target:`, `// expect-error:`, `// expect-emit-*`, `// expect-header-c:`).
+- **[Test Suite Guide](../tests/README.md):** Directory layout (`language/`, `compile_fail/`, `freestanding/`, `fuzz/`, `fixtures/`, `tooling/`), running `delsafec test` (`--target=all`, `--diff`, `--sanitize=...`), `delsafec fuzz --replay`, and supported `//` test directives.

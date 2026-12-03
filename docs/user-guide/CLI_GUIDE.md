@@ -35,9 +35,10 @@ delsafec build --target=js --html -o public/module.js
 - `--target=wasm`: Compiles directly to a standalone WebAssembly module (`.wasm`) via **Clang** (`clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export-all`).
 - `--target=js`: Compiles directly to modular JavaScript (`.js`) via **Pas2JS** (`pas2js -Jc`).
 
-### C Compiler Selection (`--cc` / `--c-compiler`):
+### C Compiler Selection (`--cc` / `--c-compiler`) & Sanitizers (`--sanitize`):
 - `--cc=gcc`: Uses GCC (e.g., MinGW-w64 UCRT64 on Windows).
 - `--cc=clang`: Uses Clang / LLVM (native C99 and WebAssembly cross-compilation).
+- `--sanitize=<address|undefined|all>`: Compiles C99 binaries with ASan/UBSan (`-O1 -fno-omit-frame-pointer -g`; automatically uses MinGW trap-mode UBSan on Windows when `libubsan` is unavailable). Supported across `build`, `run`, `test`, `fuzz`, and direct `.dels` compilation.
 
 ### Browser HTML Runner (`--html`):
 When `--html` is passed together with `--target=wasm` or `--target=js`, the compiler automatically generates a styled `.html` file with an embedded browser runner:
@@ -57,10 +58,11 @@ Runs the automated unit test suite under `tests/` (or executes a specific test f
 # Run all tests (*_test.dels / *_fail.dels in tests/)
 delsafec test
 
-# Run tests with the native C99 backend or both backends
+# Run tests with the native C99 backend, differential parity, or sanitizers
 delsafec test --target=c
 delsafec test --target=all
-delsafec test --both
+delsafec test --diff
+delsafec test --target=c --sanitize=undefined   # or --sanitize=all on Linux/macOS
 
 # Run dedicated bare-metal freestanding unit tests (FPC & C99 .h/.c)
 delsafec test freestanding --target=all
@@ -78,6 +80,17 @@ The test runner supports three modes:
 3. **`tests/freestanding/*_test.dels` / `*_fail.dels`**: Emits `--unit --freestanding` units in memory for Pascal and C99 (`.h` + `.c`) without requiring external cross-binutils, validating `// target:`, `// expect-error:`, `// expect-emit-pascal:`, `// forbid-emit-pascal:`, `// expect-emit-c:`, `// forbid-emit-c:`, `// expect-header-c:`, and `// forbid-header-c:`.
 
 See the [Test Suite Guide](../../tests/README.md) for templates and full directive reference.
+
+### `delsafec fuzz <target.dels> [options]`
+Builds and executes a C99 fuzz harness targeting an exported `FuzzTarget` / `FuzzInput` (or `--entry=<name>`) accepting `(Span<UInt8>)`, `(^UInt8; USize)`, `(String)`, or `(CStr)`:
+```bash
+# Deterministic seed-corpus replay under UBSan/ASan (works on Windows, Linux & macOS)
+delsafec fuzz tests/fuzz/json_parser_fuzz.dels --replay
+
+# Live Clang libFuzzer + ASan/UBSan execution (Linux / macOS)
+delsafec fuzz tests/fuzz/http_parser_fuzz.dels --time=10 --corpus=tests/fuzz/corpus/http_parser_fuzz
+```
+Supported flags: `--replay`, `--corpus=<dir>`, `--time=<sec>`, `--runs=<N>`, `--entry=<name>`, `--sanitize=<mode>`, and `--cc=<clang|gcc>`.
 
 ### `delsafec bench [filter] [function_filter] [options]`
 Runs the project's canonical benchmark suite (`benches/*_bench.dels` or explicitly specified `.dels` files):

@@ -31,7 +31,8 @@ uDelSafeDerives,
 uDelSafeLinter,
 uDelSafeProfiler,
 uDelSafeCfg,
-uDelSafeUpgrade;
+uDelSafeUpgrade,
+uDelSafeFuzzer;
 
 Procedure PrintBanner;
 Begin
@@ -60,6 +61,7 @@ Begin
   WriteLn('  test [filter]     Run unit tests (--target=pascal|c|all, --both)');
   WriteLn('  bench [filter]    Run benchmark suite (--compare to compare backends)');
   WriteLn('  profile <file>    Run profiling and memory audit (--runs=N, --json)');
+  WriteLn('  fuzz <file.dels>  Build and run C99 fuzz harness (--replay, --corpus=<dir>, --time=N)');
   WriteLn('  lint [path]       Run static code quality analysis (--fix, --json, --ptr-style=both|intrinsic|cast)');
   WriteLn('  fmt [path]        Format DelSafe code according to canonical rules (--check for CI/CD)');
   WriteLn('  doc [path]        Generate canonical project documentation (HTML, Markdown, and Doctests)');
@@ -92,7 +94,7 @@ Begin
   );
   WriteLn('  publish           Publish the current package to the official DelSafe Registry (--dry-run)');
   WriteLn('  search <query>    Search community packages available in the Registry');
-  WriteLn('  test [filter]     Run unit tests from the tests/ directory (--target=all)');
+  WriteLn('  test [filter]     Run unit tests from the tests/ directory (--target=all, --sanitize=..., --diff)');
   WriteLn(
       '  build             Compile the current project based on the delsafe.json manifest'
   );
@@ -120,6 +122,7 @@ Begin
   WriteLn('  --target=wasm     Compile generating WebAssembly binary (.wasm) via Clang');
   WriteLn('  --target=js       Compile generating JavaScript (.js) via Pas2JS');
   WriteLn('  --cc=<gcc|clang>  Select the native C compiler (default: gcc)');
+  WriteLn('  --sanitize=<mode> Enable C99 sanitizers: address, undefined, or all');
   WriteLn('  --backend=<name>  Override the target toolchain (e.g., clang, pas2js)');
   WriteLn('  --html            Generate minimal HTML wrapper to test .wasm or .js in the browser');
   WriteLn('  --check-only      Run syntax, type, and borrow checker analysis only');
@@ -257,6 +260,20 @@ Var
   GlobalEmitWasmManifest: Boolean = False;
   GlobalFreestanding: Boolean = False;
   GlobalFreestandingExplicit: Boolean = False;
+  GlobalSanitizeMode: string = '';
+  GlobalSanitizeNotePrinted: Boolean = False;
+
+Function NormalizeSanitizeMode(Const RawMode: String): String;
+Var
+  M: string;
+Begin
+  M := LowerCase(Trim(RawMode));
+  If (M = '') Or (M = 'none') Then Exit('');
+  If (M = 'address') Or (M = 'asan') Then Exit('address');
+  If (M = 'undefined') Or (M = 'ubsan') Then Exit('undefined');
+  If (M = 'all') Or (M = 'address,undefined') Or (M = 'undefined,address') Then Exit('all');
+  raise Exception.CreateFmt('Invalid --sanitize mode "%s". Expected: address, undefined, all, or none.', [RawMode]);
+End;
 
 Procedure InitGlobalPaths;
 Begin
@@ -489,6 +506,15 @@ Begin
   Else If Pos('--line-offset=', Arg) = 1 Then
   Begin
     GlobalLineOffset := StrToIntDef(Copy(Arg, 15, Length(Arg)), 0);
+  End
+  Else If (Arg = '--sanitize') Then
+  Begin
+    Inc(I);
+    If I <= ParamCount Then GlobalSanitizeMode := NormalizeSanitizeMode(ParamStr(I));
+  End
+  Else If Pos('--sanitize=', Arg) = 1 Then
+  Begin
+    GlobalSanitizeMode := NormalizeSanitizeMode(Copy(Arg, 12, Length(Arg)));
   End
   Else
     Result := False;
@@ -1390,10 +1416,22 @@ For I := 0 To ModuleNode.LinkDirectives.Count - 1 Do
 
 If ((Assigned(GlobalSystemLibs) And (GlobalSystemLibs.Count > 0)) Or
     (Assigned(GlobalPascalPackages) And (GlobalPascalPackages.Count > 0)) Or
-    (AutoSysLibs.Count > 0) Or GlobalBundleDlls) Then
+    (AutoSysLibs.Count > 0) Or GlobalBundleDlls Or
+    ((EffectiveTarget = 'c') And (GlobalSanitizeMode <> ''))) Then
 Begin
   TCInfo := DetectToolchain;
   HasTCInfo := True;
+End;
+
+If (EffectiveTarget = 'c') And (GlobalSanitizeMode <> '') Then
+Begin
+  If Not ProbeSanitizerFlags(EffectiveCComp, GlobalSanitizeMode, TCInfo, EffExtraCFlags, ResolveErr) Then
+    raise Exception.Create(ResolveErr);
+  If (ResolveErr <> '') And (Not GlobalSanitizeNotePrinted) Then
+  Begin
+    WriteLn('  [sanitize] Note: ' + ResolveErr);
+    GlobalSanitizeNotePrinted := True;
+  End;
 End;
 
 // Explicit system_libs / --sys-lib (strict pkg-config resolution)
@@ -2003,7 +2041,7 @@ Var
 Begin
   LowName := LowerCase(DirName);
   Result := (LowName = '.') Or (LowName = '..') Or
-            (LowName = 'fixtures') Or (LowName = 'lib') Or
+            (LowName = 'fixtures') Or (LowName = 'fuzz') Or (LowName = 'lib') Or
             (LowName = 'tooling') Or (LowName = 'bin') Or
             (LowName = 'generated') Or (LowName = '.delsafe') Or
             (LowName = 'docs') Or (LowName = 'benches') Or
@@ -2252,28 +2290,13 @@ Begin
   End;
 End;
 
-Function HandleProjectTest(Const Filter: String; TargetPascal: Boolean;
-                           Out OutPassed, OutFailed, OutTotal: Integer): Boolean;
+Procedure SetupProjectTestEnvironment(Out BaseDir, TestsDir: String);
 Var
   ProjConfig: TDelSafeProjectConfig;
-  TestsDir, RootBase, TestFile, TestExe, BaseDir, RelDisplay: string;
-  TestFiles, ExpectedErrs: TStringList;
-  ExpectedEmitPas, ForbiddenEmitPas, ExpectedEmitC, ForbiddenEmitC, ExpectedHdrC, ForbiddenHdrC: TStringList;
-  I, J, ExitCode: Integer;
-  PassedCount, FailedCount, RunCount: Integer;
-  StartTime, ElapsedTime: TDateTime;
-  ElapsedMs: Int64;
-  BackendName, FilterNorm, MissingSubstr, TargetFilter, EmittedBody, EmittedHdr, FailReason: string;
-  HasConfig, IsCompileFail, IsFreestanding, TargetMatches, AllMatched: Boolean;
+  I: Integer;
 Begin
-  OutPassed := 0;
-  OutFailed := 0;
-  OutTotal := 0;
-  Result := False;
-
   InitGlobalPaths;
-  HasConfig := LoadProjectConfig(ProjConfig);
-  If HasConfig Then
+  If LoadProjectConfig(ProjConfig) Then
   Begin
     RestoreProjectDependencies(ProjConfig);
     BaseDir := ProjConfig.RootDir;
@@ -2316,41 +2339,97 @@ Begin
     TestsDir := BaseDir;
   If DirectoryExists(TestsDir) And (GlobalIncludePaths.IndexOf(TestsDir) < 0) Then
     GlobalIncludePaths.Add(TestsDir);
+End;
+
+Function GatherTestFiles(Const Filter, TestsDir: String; OutFiles: TStringList): Boolean;
+Var
+  FilterNorm, RootBase: string;
+Begin
+  FilterNorm := LowerCase(NormalizeTestRelPath(Filter));
+  If (Filter <> '') And FileExists(Filter) Then
+    OutFiles.Add(ExpandFileName(Filter))
+  Else If (Filter <> '') And DirectoryExists(Filter) Then
+  Begin
+    RootBase := ExpandFileName(Filter);
+    CollectTestFiles(RootBase, RootBase, '', True, OutFiles);
+  End
+  Else
+    CollectTestFiles(TestsDir, TestsDir, FilterNorm, True, OutFiles);
+
+  OutFiles.Sort;
+  If OutFiles.Count = 0 Then
+  Begin
+    If Filter <> '' Then
+      WriteLn(Format('No tests found matching filter "%s".', [Filter]))
+    Else
+      WriteLn('No test files (*_test.dels / *_fail.dels) found in the "tests/" directory.');
+    Exit(False);
+  End;
+  Result := True;
+End;
+
+Function FindFirstLineMismatch(Const PasOut, COut: String): String;
+Var
+  LP, LC: TStringList;
+  I, MaxLines: Integer;
+  SP, SC: string;
+Begin
+  Result := '';
+  LP := TStringList.Create;
+  LC := TStringList.Create;
+  Try
+    LP.Text := PasOut;
+    LC.Text := COut;
+    If LP.Count > LC.Count Then MaxLines := LP.Count Else MaxLines := LC.Count;
+    For I := 0 To MaxLines - 1 Do
+    Begin
+      If I < LP.Count Then SP := LP[I] Else SP := '<EOF>';
+      If I < LC.Count Then SC := LC[I] Else SC := '<EOF>';
+      If SP <> SC Then
+        Exit(Format('line %d differs (FPC: "%s" vs C99: "%s")', [I + 1, SP, SC]));
+    End;
+  Finally
+    LC.Free;
+    LP.Free;
+  End;
+End;
+
+Function HandleProjectTest(Const Filter: String; TargetPascal: Boolean;
+                           Out OutPassed, OutFailed, OutTotal: Integer): Boolean;
+Var
+  TestsDir, TestFile, TestExe, BaseDir, RelDisplay, TestRunOut: string;
+  TestFiles, ExpectedErrs: TStringList;
+  ExpectedEmitPas, ForbiddenEmitPas, ExpectedEmitC, ForbiddenEmitC, ExpectedHdrC, ForbiddenHdrC: TStringList;
+  I, J, ExitCode: Integer;
+  PassedCount, FailedCount, RunCount: Integer;
+  StartTime, ElapsedTime: TDateTime;
+  ElapsedMs: Int64;
+  BackendName, MissingSubstr, TargetFilter, EmittedBody, EmittedHdr, FailReason: string;
+  IsCompileFail, IsFreestanding, TargetMatches, AllMatched: Boolean;
+Begin
+  OutPassed := 0;
+  OutFailed := 0;
+  OutTotal := 0;
+  Result := False;
+
+  SetupProjectTestEnvironment(BaseDir, TestsDir);
 
   TestFiles := TStringList.Create;
   Try
-    FilterNorm := LowerCase(NormalizeTestRelPath(Filter));
-
-    // 1. If the filter is a directly existing file
-    If (Filter <> '') And FileExists(Filter) Then
-    Begin
-      TestFiles.Add(ExpandFileName(Filter));
-    End
-    Else If (Filter <> '') And DirectoryExists(Filter) Then
-    Begin
-      RootBase := ExpandFileName(Filter);
-      CollectTestFiles(RootBase, RootBase, '', True, TestFiles);
-    End
-    Else
-    Begin
-      CollectTestFiles(TestsDir, TestsDir, FilterNorm, True, TestFiles);
-    End;
-
-    TestFiles.Sort;
-
-    If TestFiles.Count = 0 Then
-    Begin
-      If Filter <> '' Then
-        WriteLn(Format('No tests found matching filter "%s".', [Filter]))
-      Else
-        WriteLn('No test files (*_test.dels / *_fail.dels) found in the "tests/" directory.');
+    If Not GatherTestFiles(Filter, TestsDir, TestFiles) Then
       Exit(False);
-    End;
 
     If TargetPascal Then
       BackendName := 'Free Pascal'
     Else
-      BackendName := 'GCC C99';
+    Begin
+      If LowerCase(GlobalCCompiler) = 'clang' Then
+        BackendName := 'Clang C99'
+      Else
+        BackendName := 'GCC C99';
+      If GlobalSanitizeMode <> '' Then
+        BackendName := BackendName + ' [sanitize=' + GlobalSanitizeMode + ']';
+    End;
 
     WriteLn('========================================================');
     WriteLn('  DelSafe Test Runner - Unit Test Suite                  ');
@@ -2542,7 +2621,14 @@ Begin
           CompileFile(TestFile, TargetPascal, False, False, TestExe, True);
 
           StartTime := Now;
-          ExitCode := ExecuteProcess(TestExe, '');
+          If (Not TargetPascal) And (GlobalSanitizeMode <> '') Then
+          Begin
+            ExitCode := RunProcessCaptureExact(TestExe, '', '', TestRunOut, True, True, 'ASAN_OPTIONS', 'detect_leaks=0');
+            If Trim(TestRunOut) <> '' Then
+              Write(TrimRight(TestRunOut) + LineEnding);
+          End
+          Else
+            ExitCode := ExecuteProcess(TestExe, '');
           ElapsedTime := Now - StartTime;
           ElapsedMs := Round(ElapsedTime * 86400 * 1000);
 
@@ -2577,6 +2663,439 @@ Begin
     Result := (FailedCount = 0) And (RunCount > 0);
   Finally
     TestFiles.Free;
+  End;
+End;
+
+Function HandleDifferentialTest(Const Filter: String; Out OutPassed, OutFailed, OutTotal: Integer): Boolean;
+Var
+  BaseDir, TestsDir, TestFile, RelDisplay, MissingSubstr, TargetFilter: string;
+  TestExePas, TestExeC, PasOut, COut, PasErr, CErr, MismatchDetail, EmittedBody, EmittedHdr: string;
+  TestFiles, ExpectedErrs, DummyList: TStringList;
+  I, J, PasExit, CExit, PassedCount, FailedCount, RunCount, SkippedCount: Integer;
+  IsCompileFail, IsFreestanding, PasFailed, CFailed, ErrOk: Boolean;
+Begin
+  OutPassed := 0;
+  OutFailed := 0;
+  OutTotal := 0;
+  Result := False;
+
+  SetupProjectTestEnvironment(BaseDir, TestsDir);
+  TestFiles := TStringList.Create;
+  Try
+    If Not GatherTestFiles(Filter, TestsDir, TestFiles) Then
+      Exit(False);
+
+    WriteLn('========================================================');
+    WriteLn('  DelSafe Differential Test Runner (FPC vs C99)         ');
+    WriteLn('========================================================');
+
+    PassedCount := 0;
+    FailedCount := 0;
+    RunCount := 0;
+    SkippedCount := 0;
+
+    For I := 0 To TestFiles.Count - 1 Do
+    Begin
+      TestFile := TestFiles[I];
+      If Pos(LowerCase(IncludeTrailingPathDelimiter(TestsDir)), LowerCase(TestFile)) = 1 Then
+        RelDisplay := NormalizeTestRelPath(Copy(TestFile, Length(IncludeTrailingPathDelimiter(TestsDir)) + 1, Length(TestFile)))
+      Else
+        RelDisplay := ExtractFileName(TestFile);
+
+      IsCompileFail := EndsWithLower(TestFile, '_fail.dels') Or
+                       (Pos('compile_fail/', LowerCase(RelDisplay)) > 0);
+      IsFreestanding := (Pos('freestanding/', LowerCase(RelDisplay)) > 0) Or
+                        (Pos('/freestanding/', '/' + LowerCase(NormalizeTestRelPath(TestFile))) > 0);
+
+      If IsFreestanding Then
+      Begin
+        ExpectedErrs := TStringList.Create;
+        DummyList := TStringList.Create;
+        Try
+          ExtractTestDirectives(TestFile, TargetFilter, ExpectedErrs,
+                                DummyList, DummyList, DummyList, DummyList, DummyList, DummyList);
+          If TargetFilter <> '' Then
+          Begin
+            Inc(SkippedCount);
+            WriteLn(Format('  [DIFF-SKIP] %s (target=%s only)', [RelDisplay, TargetFilter]));
+            Continue;
+          End;
+          Inc(RunCount);
+          Write(Format('  [DIFF-FS] %s ... ', [RelDisplay]));
+          PasFailed := False; CFailed := False; PasErr := ''; CErr := '';
+          Try
+            EmitFreestandingUnitToMemory(TestFile, True, EmittedBody, EmittedHdr);
+          Except on E: Exception Do Begin PasFailed := True; PasErr := E.Message; End;
+          End;
+          Try
+            EmitFreestandingUnitToMemory(TestFile, False, EmittedBody, EmittedHdr);
+          Except on E: Exception Do Begin CFailed := True; CErr := E.Message; End;
+          End;
+          If IsCompileFail And PasFailed And CFailed Then
+          Begin
+            Inc(PassedCount);
+            WriteLn('PASS (identical error rejection)');
+          End
+          Else If (Not IsCompileFail) And (Not PasFailed) And (Not CFailed) Then
+          Begin
+            Inc(PassedCount);
+            WriteLn('PASS (freestanding emit parity)');
+          End
+          Else
+          Begin
+            Inc(FailedCount);
+            WriteLn(Format('DIVERGED! (FPC err="%s" vs C99 err="%s")', [PasErr, CErr]));
+          End;
+        Finally
+          DummyList.Free;
+          ExpectedErrs.Free;
+        End;
+      End
+      Else If IsCompileFail Then
+      Begin
+        Inc(RunCount);
+        Write(Format('  [DIFF-FAIL] %s ... ', [RelDisplay]));
+        ExpectedErrs := TStringList.Create;
+        Try
+          ExtractExpectedErrors(TestFile, ExpectedErrs);
+          PasFailed := False; CFailed := False; PasErr := ''; CErr := '';
+          Try
+            CompileFile(TestFile, True, True, False, '', True);
+          Except on E: Exception Do Begin PasFailed := True; PasErr := E.Message; End;
+          End;
+          Try
+            CompileFile(TestFile, False, True, False, '', True);
+          Except on E: Exception Do Begin CFailed := True; CErr := E.Message; End;
+          End;
+          ErrOk := PasFailed And CFailed;
+          MissingSubstr := '';
+          If ErrOk Then
+          Begin
+            For J := 0 To ExpectedErrs.Count - 1 Do
+              If (Pos(LowerCase(ExpectedErrs[J]), LowerCase(PasErr)) = 0) Or
+                 (Pos(LowerCase(ExpectedErrs[J]), LowerCase(CErr)) = 0) Then
+              Begin
+                ErrOk := False;
+                MissingSubstr := ExpectedErrs[J];
+                Break;
+              End;
+          End;
+          If ErrOk Then
+          Begin
+            Inc(PassedCount);
+            WriteLn('PASS (identical compile error)');
+          End
+          Else
+          Begin
+            Inc(FailedCount);
+            WriteLn(Format('DIVERGED! (missing="%s", FPC="%s", C99="%s")', [MissingSubstr, PasErr, CErr]));
+          End;
+        Finally
+          ExpectedErrs.Free;
+        End;
+      End
+      Else
+      Begin
+        Inc(RunCount);
+        TestExePas := BaseDir + PathDelim + 'bin' + PathDelim + 'tests' + PathDelim +
+                      ChangeFileExt(ExtractFileName(TestFile), '') + '_diff_pas.exe';
+        TestExeC := BaseDir + PathDelim + 'bin' + PathDelim + 'tests' + PathDelim +
+                    ChangeFileExt(ExtractFileName(TestFile), '') + '_diff_c.exe';
+        ForceDirectories(ExtractFileDir(TestExePas));
+        Write(Format('  [DIFF] %s ... ', [RelDisplay]));
+        Try
+          Try
+            CompileFile(TestFile, True, False, False, TestExePas, True);
+            CompileFile(TestFile, False, False, False, TestExeC, True);
+            PasExit := RunProcessCaptureExact(TestExePas, '', '', PasOut, True, False);
+            CExit := RunProcessCaptureExact(TestExeC, '', '', COut, True, False);
+            If (PasExit = 0) And (CExit = 0) And (PasOut = COut) Then
+            Begin
+              Inc(PassedCount);
+              WriteLn('PASS (identical stdout & exit=0)');
+            End
+            Else
+            Begin
+              Inc(FailedCount);
+              If PasExit <> CExit Then
+                WriteLn(Format('DIVERGED! (exit code FPC=%d vs C99=%d)', [PasExit, CExit]))
+              Else If (PasExit <> 0) or (CExit <> 0) Then
+                WriteLn(Format('FAIL! (non-zero exit FPC=%d, C99=%d)', [PasExit, CExit]))
+              Else
+              Begin
+                MismatchDetail := FindFirstLineMismatch(PasOut, COut);
+                WriteLn('DIVERGED! (' + MismatchDetail + ')');
+              End;
+            End;
+          Except
+            on E: Exception Do
+            Begin
+              Inc(FailedCount);
+              WriteLn('DIVERGED! (compile error: ' + E.Message + ')');
+            End;
+          End;
+        Finally
+          If FileExists(TestExePas) Then DeleteFile(TestExePas);
+          If FileExists(TestExeC) Then DeleteFile(TestExeC);
+        End;
+      End;
+    End;
+
+    WriteLn('========================================================');
+    WriteLn(Format('  Summary (Differential FPC vs C99): %d/%d identical | %d diverged | %d skipped',
+            [PassedCount, RunCount, FailedCount, SkippedCount]));
+    WriteLn('========================================================');
+
+    OutPassed := PassedCount;
+    OutFailed := FailedCount;
+    OutTotal := RunCount;
+    Result := (FailedCount = 0) And (RunCount > 0);
+  Finally
+    TestFiles.Free;
+  End;
+End;
+
+Function DetectFuzzEntryKind(Func: TASTFunction; Out Kind: TFuzzEntryKind; Out ErrMsg: string): Boolean;
+Var
+  P0, P1: TASTParam;
+  T0, T1: string;
+Begin
+  Result := False;
+  ErrMsg := '';
+  If Func.IsExtern Then
+  Begin
+    ErrMsg := Format('Fuzz entry "%s" cannot be an extern declaration.', [Func.Name]);
+    Exit;
+  End;
+  If Func.Params.Count = 1 Then
+  Begin
+    P0 := TASTParam(Func.Params[0]);
+    T0 := Trim(P0.TypeName);
+    If SameText(T0, 'Span<UInt8>') Or SameText(T0, 'Slice<UInt8>') Or SameText(T0, 'Span<Byte>') Then
+    Begin
+      Kind := fekSpanUInt8;
+      Exit(True);
+    End;
+    If SameText(T0, 'String') Or SameText(T0, 'CStr') Then
+    Begin
+      Kind := fekStringOrCStr;
+      Exit(True);
+    End;
+  End
+  Else If Func.Params.Count = 2 Then
+  Begin
+    P0 := TASTParam(Func.Params[0]);
+    P1 := TASTParam(Func.Params[1]);
+    T0 := Trim(P0.TypeName);
+    T1 := Trim(P1.TypeName);
+    If (SameText(T0, '^UInt8') Or SameText(T0, '^Byte') Or SameText(T0, 'Pointer')) And SameText(T1, 'USize') Then
+    Begin
+      Kind := fekPtrLen;
+      Exit(True);
+    End;
+  End;
+  ErrMsg := Format('Unsupported signature for fuzz entry "%s". Expected 1 parameter (Span<UInt8>, String, or CStr) or 2 parameters (^UInt8; USize).', [Func.Name]);
+End;
+
+Procedure HandleFuzzCommand;
+Var
+  FuzzFile, CorpusDir, EntryName, SanMode, CompChoice, BaseDir, DummyCfg: string;
+  Source, GeneratedC, DetectErr, NormLib: string;
+  TimeSec, MaxRuns, I: Integer;
+  ReplayMode, Ok: Boolean;
+  Arg: string;
+  Lexer: TDelSafeLexer;
+  Parser: TDelSafeParser;
+  ModuleNode: TASTModule;
+  Visited, DepFiles, EffIncludes, EffCSources, EffLibDirs, EffLibs, EffCFlags, AutoLibs: TStringList;
+  TypeChecker: TDelSafeTypeChecker;
+  BorrowChecker: TDelSafeBorrowChecker;
+  EmitterC: TDelSafeEmitterC;
+  TargetFunc, CandFunc: TASTFunction;
+  EntryKind: TFuzzEntryKind;
+  TCInfo: TToolchainInfo;
+  ResolveErr, ResolveHint: string;
+Begin
+  PrintBanner;
+  FuzzFile := '';
+  CorpusDir := '';
+  EntryName := '';
+  SanMode := GlobalSanitizeMode;
+  CompChoice := GlobalCCompiler;
+  ReplayMode := False;
+  TimeSec := 10;
+  MaxRuns := 0;
+
+  I := 2;
+  While I <= ParamCount Do
+  Begin
+    Arg := ParamStr(I);
+    If ParsePathFlag(Arg, I) Then
+    Begin
+      If GlobalSanitizeMode <> '' Then SanMode := GlobalSanitizeMode;
+      CompChoice := GlobalCCompiler;
+    End
+    Else If Arg = '--replay' Then ReplayMode := True
+    Else If Pos('--corpus=', Arg) = 1 Then CorpusDir := Copy(Arg, 10, Length(Arg))
+    Else If (Arg = '--corpus') And (I + 1 <= ParamCount) Then
+    Begin
+      Inc(I);
+      CorpusDir := ParamStr(I);
+    End
+    Else If Pos('--entry=', Arg) = 1 Then EntryName := Copy(Arg, 9, Length(Arg))
+    Else If (Arg = '--entry') And (I + 1 <= ParamCount) Then
+    Begin
+      Inc(I);
+      EntryName := ParamStr(I);
+    End
+    Else If Pos('--time=', Arg) = 1 Then TimeSec := StrToIntDef(Copy(Arg, 8, Length(Arg)), 10)
+    Else If (Arg = '--time') And (I + 1 <= ParamCount) Then
+    Begin
+      Inc(I);
+      TimeSec := StrToIntDef(ParamStr(I), 10);
+    End
+    Else If Pos('--runs=', Arg) = 1 Then MaxRuns := StrToIntDef(Copy(Arg, 8, Length(Arg)), 0)
+    Else If (Arg = '--runs') And (I + 1 <= ParamCount) Then
+    Begin
+      Inc(I);
+      MaxRuns := StrToIntDef(ParamStr(I), 0);
+    End
+    Else If (Length(Arg) > 0) And (Arg[1] <> '-') And (FuzzFile = '') Then
+      FuzzFile := Arg;
+    Inc(I);
+  End;
+
+  If FuzzFile = '' Then
+  Begin
+    WriteLn(ErrOutput, 'Usage: delsafec fuzz <target.dels> [--corpus=<dir>] [--time=<sec>] [--runs=<N>] [--replay] [--entry=<name>] [--sanitize=<mode>] [--cc=<clang|gcc>]');
+    Halt(1);
+  End;
+  FuzzFile := ExpandFileName(FuzzFile);
+  If Not FileExists(FuzzFile) Then
+  Begin
+    WriteLn(ErrOutput, 'Error: Fuzz target file not found: ', FuzzFile);
+    Halt(1);
+  End;
+
+  If CorpusDir = '' Then
+    CorpusDir := ExtractFileDir(FuzzFile) + PathDelim + 'corpus' + PathDelim + ChangeFileExt(ExtractFileName(FuzzFile), '');
+
+  SetupProjectTestEnvironment(BaseDir, DummyCfg);
+  If Not FindProjectRoot(BaseDir, DummyCfg) Then
+    BaseDir := GetCurrentDir;
+  BaseDir := ExcludeTrailingPathDelimiter(BaseDir);
+
+  Source := LoadFileContent(FuzzFile);
+  Lexer := TDelSafeLexer.Create(Source, 1);
+  Parser := TDelSafeParser.Create(Lexer);
+  ModuleNode := nil;
+  EffIncludes := TStringList.Create;
+  EffCSources := TStringList.Create;
+  EffLibDirs := TStringList.Create;
+  EffLibs := TStringList.Create;
+  EffCFlags := TStringList.Create;
+  AutoLibs := TStringList.Create;
+  DepFiles := TStringList.Create;
+  Visited := TStringList.Create;
+  Try
+    ModuleNode := Parser.ParseModule;
+    ApplyCfgToModule(ModuleNode, GetCurrentOSName, 'c', False, GlobalFreestanding);
+    DepFiles.Add(FuzzFile);
+    ResolveModuleImports(ModuleNode, ExtractFilePath(FuzzFile), Visited, DepFiles, False);
+
+    TypeChecker := TDelSafeTypeChecker.Create;
+    Try
+      TypeChecker.Freestanding := GlobalFreestanding;
+      TypeChecker.CheckModule(ModuleNode);
+      BorrowChecker := TDelSafeBorrowChecker.Create(TypeChecker.Symbols);
+      Try
+        BorrowChecker.CheckModule(ModuleNode);
+      Finally
+        BorrowChecker.Free;
+      End;
+    Finally
+      TypeChecker.Free;
+    End;
+
+    TargetFunc := nil;
+    For I := 0 To ModuleNode.Functions.Count - 1 Do
+    Begin
+      CandFunc := TASTFunction(ModuleNode.Functions[I]);
+      If (CandFunc.SourceModule <> '') Or CandFunc.IsExtern Then Continue;
+      If EntryName <> '' Then
+      Begin
+        If SameText(CandFunc.Name, EntryName) Then Begin TargetFunc := CandFunc; Break; End;
+      End
+      Else If SameText(CandFunc.Name, 'FuzzTarget') Or SameText(CandFunc.Name, 'FuzzInput') Then
+      Begin
+        TargetFunc := CandFunc;
+        Break;
+      End;
+    End;
+
+    If TargetFunc = nil Then
+    Begin
+      If EntryName <> '' Then
+        WriteLn(ErrOutput, Format('Error: Fuzz entry routine "%s" not found in "%s".', [EntryName, ExtractFileName(FuzzFile)]))
+      Else
+        WriteLn(ErrOutput, Format('Error: No FuzzTarget or FuzzInput routine found in "%s" (pass --entry=<name>).', [ExtractFileName(FuzzFile)]));
+      Halt(1);
+    End;
+
+    If Not DetectFuzzEntryKind(TargetFunc, EntryKind, DetectErr) Then
+    Begin
+      WriteLn(ErrOutput, 'Error: ', DetectErr);
+      Halt(1);
+    End;
+
+    // Ensure emitter retains entry function and does not synthesize a conflicting main()
+    TargetFunc.IsExport := True;
+
+    EmitterC := TDelSafeEmitterC.Create;
+    Try
+      GeneratedC := EmitterC.Generate(ModuleNode, GlobalFreestanding);
+    Finally
+      EmitterC.Free;
+    End;
+
+    If Assigned(GlobalIncludePaths) Then EffIncludes.AddStrings(GlobalIncludePaths);
+    If Assigned(GlobalCSources) Then EffCSources.AddStrings(GlobalCSources);
+    If Assigned(GlobalLibDirs) Then EffLibDirs.AddStrings(GlobalLibDirs);
+    If Assigned(GlobalLibs) Then EffLibs.AddStrings(GlobalLibs);
+    If Assigned(GlobalExtraCFlags) Then EffCFlags.AddStrings(GlobalExtraCFlags);
+
+    For I := 0 To ModuleNode.Functions.Count - 1 Do
+      If TASTFunction(ModuleNode.Functions[I]).IsExtern And
+         (TASTFunction(ModuleNode.Functions[I]).ExternAbi = 'c') And
+         (TASTFunction(ModuleNode.Functions[I]).ExternLib <> '') Then
+        CollectExternOrLinkLib(TASTFunction(ModuleNode.Functions[I]).ExternLib, FuzzFile, EffLibs, EffLibDirs, AutoLibs);
+    For I := 0 To ModuleNode.LinkDirectives.Count - 1 Do
+      CollectExternOrLinkLib(ModuleNode.LinkDirectives[I], FuzzFile, EffLibs, EffLibDirs, AutoLibs);
+
+    TCInfo := DetectToolchain;
+    For I := 0 To AutoLibs.Count - 1 Do
+    Begin
+      NormLib := AutoLibs[I];
+      If Not ResolvePkgConfigLib(NormLib, TCInfo, EffIncludes, EffCFlags, EffLibDirs, EffLibs, ResolveErr, ResolveHint) Then
+        AddUniqueLprStr(EffLibs, NormLib);
+    End;
+
+    Ok := RunFuzzHarness(GeneratedC, ModuleNode.Name, TargetFunc.Name, BaseDir,
+                         EntryKind, CorpusDir, ReplayMode, TimeSec, MaxRuns,
+                         SanMode, CompChoice, EffIncludes, EffCSources, EffLibDirs, EffLibs, EffCFlags);
+    If Ok Then Halt(0) Else Halt(1);
+  Finally
+    Visited.Free;
+    DepFiles.Free;
+    AutoLibs.Free;
+    EffCFlags.Free;
+    EffLibs.Free;
+    EffLibDirs.Free;
+    EffCSources.Free;
+    EffIncludes.Free;
+    If Assigned(ModuleNode) Then ModuleNode.Free;
+    Parser.Free;
+    Lexer.Free;
   End;
 End;
 
@@ -2856,7 +3375,7 @@ Var
   EmitSource, EmitOut, EmitOutDir, EmitKind, DisplaySrcFile: string;
   EmitManifest, EmitRelease: Boolean;
   UpgradeOpts: TUpgradeOptions;
-  OptionTargetAll, OkPas, OkC, TestOk: Boolean;
+  OptionTargetAll, OptionDiff, HasExplicitTarget, OkPas, OkC, TestOk: Boolean;
   PasPass, PasFail, PasTotal, CPass, CFail, CTotal: Integer;
 Begin
   InitGlobalPaths;
@@ -3799,13 +4318,30 @@ If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'search') Or (LowerCase(Para
     End;
   End;
 
-// 3. Check test command: test [filter] [--target=pascal|c|all] [--both]
+// Check fuzz command: fuzz <file.dels> [--corpus=<dir>] [--time=N] [--runs=N] [--replay]
+If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'fuzz') Then
+  Begin
+    Try
+      HandleFuzzCommand;
+    Except
+      on E: Exception Do
+      Begin
+        WriteLn(ErrOutput, 'Error during fuzzing: ', E.Message);
+        Halt(1);
+      End;
+    End;
+    Halt(0);
+  End;
+
+// 3. Check test command: test [filter] [--target=pascal|c|all] [--both] [--diff] [--sanitize=...]
 If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'test') Then
   Begin
     PrintBanner;
     FilterName := '';
     OptionTargetPascal := True;
     OptionTargetAll := False;
+    OptionDiff := False;
+    HasExplicitTarget := False;
     I := 2;
     While I <= ParamCount Do
       Begin
@@ -3814,19 +4350,41 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'test') Then
           Begin
             OptionTargetPascal := True;
             OptionTargetAll := False;
+            HasExplicitTarget := True;
           End
         Else If Arg = '--target=c' Then
           Begin
             OptionTargetPascal := False;
             OptionTargetAll := False;
+            HasExplicitTarget := True;
           End
         Else If (Arg = '--target=all') Or (Arg = '--both') Then
-          OptionTargetAll := True
-        Else If FilterName = '' Then FilterName := Arg;
+          Begin
+            OptionTargetAll := True;
+            HasExplicitTarget := True;
+          End
+        Else If (Arg = '--diff') Or (Arg = '--differential') Then
+          OptionDiff := True
+        Else If ParsePathFlag(Arg, I) Then
+          // Consumed by --sanitize, --cc, -I, -L, etc.
+        Else If (Length(Arg) > 0) And (Arg[1] <> '-') And (FilterName = '') Then
+          FilterName := Arg;
         Inc(I);
       End;
+
+    If (GlobalSanitizeMode <> '') And (Not HasExplicitTarget) And (Not OptionDiff) Then
+      OptionTargetPascal := False;
+
+    If (GlobalSanitizeMode <> '') And OptionTargetPascal And (Not OptionTargetAll) And (Not OptionDiff) Then
+      WriteLn('Warning: --sanitize=', GlobalSanitizeMode, ' only applies to C99 compilation (--target=c).');
+
     Try
-      If OptionTargetAll Then
+      If OptionDiff Then
+        Begin
+          TestOk := HandleDifferentialTest(FilterName, PasPass, PasFail, PasTotal);
+          If TestOk Then Halt(0) Else Halt(1);
+        End
+      Else If OptionTargetAll Then
         Begin
           OkPas := HandleProjectTest(FilterName, True, PasPass, PasFail, PasTotal);
           WriteLn('');

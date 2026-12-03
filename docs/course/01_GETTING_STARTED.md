@@ -110,7 +110,8 @@ The `delsafec` compiler comes equipped with built-in developer tools:
 | `delsafec new [name \| .]`             | Scaffolds a new project with `delsafe.json`, `src/`, and `tests/`.                                    |
 | `delsafec build` / `delsafec run`      | Compiles (or compiles and executes) the project configured in `delsafe.json`.                         |
 | `delsafec <file.dels> --check-only`    | Runs parsing, semantic analysis, and borrow checking without emitting binaries (fast validation).     |
-| `delsafec test [filter]`               | Automatically discovers and executes unit tests in `tests/` (`--target=pascal\|c\|all`).              |
+| `delsafec test [filter]`               | Automatically discovers and executes unit tests in `tests/` (`--target=pascal\|c\|all`, `--diff`, `--sanitize=...`). |
+| `delsafec fuzz <file.dels> [--replay]` | Builds and executes a C99 fuzz harness (`libFuzzer` or deterministic corpus replay under sanitizers).   |
 | `delsafec lint [path] [--fix]`         | Runs static code quality analysis and optionally cleans unused imports.                               |
 | `delsafec fmt [path]`                  | Canonical code formatter according to official style guidelines.                                      |
 | `delsafec doc [path]`                  | Generates HTML and Markdown documentation (`--test` runs embedded doctests).                          |

@@ -1,0 +1,251 @@
+unit uDelSafeFuzzer;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  SysUtils, Classes, uDelSafeToolchain;
+
+type
+  TFuzzEntryKind = (fekSpanUInt8, fekPtrLen, fekStringOrCStr);
+
+function BuildFuzzDriverC(const BaseCCode, EntryName: string; EntryKind: TFuzzEntryKind; ReplayMode: Boolean): string;
+function RunFuzzHarness(const BaseCCode, ModuleName, EntryName, BaseOutDir: string;
+                        EntryKind: TFuzzEntryKind; const CorpusDir: string;
+                        ReplayMode: Boolean; TimeSec, MaxRuns: Integer;
+                        const SanitizeMode, CompilerChoice: string;
+                        IncludePaths, ExtraCSources, LibDirs, Libs, ExtraCFlags: TStrings): Boolean;
+
+implementation
+
+procedure CollectFilesRecursive(const Dir: string; OutFiles: TStrings);
+var
+  SR: TSearchRec;
+  Path: string;
+begin
+  Path := IncludeTrailingPathDelimiter(Dir);
+  if FindFirst(Path + '*', faAnyFile, SR) = 0 then
+  begin
+    try
+      repeat
+        if (SR.Name = '.') or (SR.Name = '..') then Continue;
+        if (SR.Attr and faDirectory) <> 0 then
+          CollectFilesRecursive(Path + SR.Name, OutFiles)
+        else
+          OutFiles.Add(Path + SR.Name);
+      until FindNext(SR) <> 0;
+    finally
+      FindClose(SR);
+    end;
+  end;
+end;
+
+function BuildInvokeStmt(const EntryName: string; EntryKind: TFuzzEntryKind; const BufVar, SizeVar: string): string;
+begin
+  case EntryKind of
+    fekSpanUInt8:
+      Result :=
+        '    DelSafeSpan_UInt8 _delsafe_sp;' + LineEnding +
+        Format('    _delsafe_sp.ptr = (uint8_t*)%s;', [BufVar]) + LineEnding +
+        Format('    _delsafe_sp.len = (size_t)%s;', [SizeVar]) + LineEnding +
+        Format('    %s(_delsafe_sp);', [EntryName]);
+    fekPtrLen:
+      Result := Format('    %s((uint8_t*)%s, (uintptr_t)%s);', [EntryName, BufVar, SizeVar]);
+    fekStringOrCStr:
+      Result :=
+        Format('    char* _delsafe_str = (char*)malloc((size_t)%s + 1);', [SizeVar]) + LineEnding +
+        '    if (_delsafe_str) {' + LineEnding +
+        Format('        if (%s > 0) memcpy(_delsafe_str, %s, (size_t)%s);', [SizeVar, BufVar, SizeVar]) + LineEnding +
+        Format('        _delsafe_str[%s] = ''\0'';', [SizeVar]) + LineEnding +
+        Format('        %s((const char*)_delsafe_str);', [EntryName]) + LineEnding +
+        '        free(_delsafe_str);' + LineEnding +
+        '    }';
+  end;
+end;
+
+function BuildFuzzDriverC(const BaseCCode, EntryName: string; EntryKind: TFuzzEntryKind; ReplayMode: Boolean): string;
+var
+  Driver: string;
+begin
+  Driver := LineEnding +
+    '/* === DelSafe Integrated Fuzz Harness === */' + LineEnding +
+    '#include <stddef.h>' + LineEnding +
+    '#include <stdint.h>' + LineEnding +
+    '#include <stdio.h>' + LineEnding +
+    '#include <stdlib.h>' + LineEnding +
+    '#include <string.h>' + LineEnding + LineEnding;
+
+  if ReplayMode then
+  begin
+    Driver := Driver +
+      'static int _delsafe_replay_file(const char* path) {' + LineEnding +
+      '    FILE* f = fopen(path, "rb");' + LineEnding +
+      '    if (!f) { fprintf(stderr, "fuzz replay: cannot open %s\n", path); return 1; }' + LineEnding +
+      '    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 1; }' + LineEnding +
+      '    long sz = ftell(f);' + LineEnding +
+      '    if (sz < 0) sz = 0;' + LineEnding +
+      '    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 1; }' + LineEnding +
+      '    size_t n = (size_t)sz;' + LineEnding +
+      '    uint8_t* buf = (uint8_t*)malloc(n > 0 ? n : 1);' + LineEnding +
+      '    if (!buf) { fclose(f); return 1; }' + LineEnding +
+      '    if (n > 0) {' + LineEnding +
+      '        size_t got = fread(buf, 1, n, f);' + LineEnding +
+      '        if (got < n) n = got;' + LineEnding +
+      '    }' + LineEnding +
+      '    fclose(f);' + LineEnding +
+      BuildInvokeStmt(EntryName, EntryKind, 'buf', 'n') + LineEnding +
+      '    free(buf);' + LineEnding +
+      '    return 0;' + LineEnding +
+      '}' + LineEnding + LineEnding +
+      'int main(int argc, char** argv) {' + LineEnding +
+      '    int i;' + LineEnding +
+      '    for (i = 1; i < argc; i++) {' + LineEnding +
+      '        if (_delsafe_replay_file(argv[i]) != 0) return 1;' + LineEnding +
+      '    }' + LineEnding +
+      '    printf("Replayed %d corpus inputs (0 crashes)\n", argc > 1 ? (argc - 1) : 0);' + LineEnding +
+      '    return 0;' + LineEnding +
+      '}' + LineEnding;
+  end
+  else
+  begin
+    Driver := Driver +
+      'int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {' + LineEnding +
+      '    if (!data && size > 0) return 0;' + LineEnding +
+      BuildInvokeStmt(EntryName, EntryKind, 'data', 'size') + LineEnding +
+      '    return 0;' + LineEnding +
+      '}' + LineEnding;
+  end;
+
+  Result := BaseCCode + Driver;
+end;
+
+function RunFuzzHarness(const BaseCCode, ModuleName, EntryName, BaseOutDir: string;
+                        EntryKind: TFuzzEntryKind; const CorpusDir: string;
+                        ReplayMode: Boolean; TimeSec, MaxRuns: Integer;
+                        const SanitizeMode, CompilerChoice: string;
+                        IncludePaths, ExtraCSources, LibDirs, Libs, ExtraCFlags: TStrings): Boolean;
+var
+  Info: TToolchainInfo;
+  GenDir, BinDir, CFile, ExeFile, CompileLog, EffSanMode, EffComp, NoteOrErr, RunParams, RunOut: string;
+  CombinedSL, CorpusFiles, FlagsList: TStringList;
+  I, RunCode: Integer;
+begin
+  Result := False;
+  Info := DetectToolchain;
+
+  GenDir := IncludeTrailingPathDelimiter(BaseOutDir) + 'generated' + PathDelim + 'fuzz';
+  BinDir := IncludeTrailingPathDelimiter(BaseOutDir) + 'bin' + PathDelim + 'fuzz';
+  ForceDirectories(GenDir);
+  ForceDirectories(BinDir);
+
+  CFile := GenDir + PathDelim + ModuleName + '_fuzz.c';
+  ExeFile := BinDir + PathDelim + ModuleName + '_fuzz' + {$IFDEF MSWINDOWS}'.exe'{$ELSE}''{$ENDIF};
+
+  CombinedSL := TStringList.Create;
+  CorpusFiles := TStringList.Create;
+  FlagsList := TStringList.Create;
+  try
+    if Assigned(ExtraCFlags) then
+      FlagsList.AddStrings(ExtraCFlags);
+
+    if ReplayMode then
+    begin
+      if (CorpusDir = '') or (not DirectoryExists(CorpusDir)) then
+      begin
+        WriteLn(ErrOutput, 'Error: Fuzz corpus directory not found: ', CorpusDir);
+        Exit(False);
+      end;
+      CollectFilesRecursive(CorpusDir, CorpusFiles);
+      CorpusFiles.Sort;
+      if CorpusFiles.Count = 0 then
+      begin
+        WriteLn(ErrOutput, 'Error: No seed corpus files found in: ', CorpusDir);
+        Exit(False);
+      end;
+
+      EffSanMode := Trim(SanitizeMode);
+      if EffSanMode = '' then
+      begin
+        {$IFDEF MSWINDOWS}
+        EffSanMode := 'undefined';
+        {$ELSE}
+        EffSanMode := 'all';
+        {$ENDIF}
+      end;
+
+      EffComp := LowerCase(Trim(CompilerChoice));
+      if (EffComp <> 'clang') and (EffComp <> 'gcc') then EffComp := 'gcc';
+
+      if not ProbeSanitizerFlags(EffComp, EffSanMode, Info, FlagsList, NoteOrErr) then
+      begin
+        WriteLn(ErrOutput, 'Fuzz Replay Error: ', NoteOrErr);
+        Exit(False);
+      end;
+      if NoteOrErr <> '' then
+        WriteLn('  [fuzz] Note: ', NoteOrErr);
+    end
+    else
+    begin
+      if not ProbeLibFuzzerSupport(Info, NoteOrErr) then
+      begin
+        WriteLn(ErrOutput, 'Fuzzing Error: ', NoteOrErr);
+        Exit(False);
+      end;
+      EffComp := 'clang';
+      EffSanMode := Trim(SanitizeMode);
+      if (EffSanMode = '') or (LowerCase(EffSanMode) = 'all') then
+        FlagsList.Add('-fsanitize=fuzzer,address,undefined')
+      else
+        FlagsList.Add('-fsanitize=fuzzer,' + LowerCase(EffSanMode));
+      FlagsList.Add('-fno-omit-frame-pointer');
+      FlagsList.Add('-g');
+      if CorpusDir <> '' then
+        ForceDirectories(CorpusDir);
+    end;
+
+    CombinedSL.Text := BuildFuzzDriverC(BaseCCode, EntryName, EntryKind, ReplayMode);
+    CombinedSL.SaveToFile(CFile);
+
+    CompileLog := '';
+    if not CompileWithC(EffComp, CFile, ExeFile, CompileLog, False,
+                        IncludePaths, ExtraCSources, LibDirs, Libs, FlagsList) then
+    begin
+      WriteLn(ErrOutput, 'Fuzz harness C compilation failed:');
+      WriteLn(ErrOutput, CompileLog);
+      Exit(False);
+    end;
+
+    if ReplayMode then
+    begin
+      RunParams := '';
+      for I := 0 to CorpusFiles.Count - 1 do
+      begin
+        if I > 0 then RunParams := RunParams + ' ';
+        RunParams := RunParams + '"' + CorpusFiles[I] + '"';
+      end;
+      WriteLn(Format('  [fuzz-replay] %s (%s, %d seed inputs)...', [ModuleName, EffSanMode, CorpusFiles.Count]));
+    end
+    else
+    begin
+      RunParams := '"' + CorpusDir + '"';
+      if MaxRuns > 0 then
+        RunParams := RunParams + Format(' -runs=%d', [MaxRuns])
+      else
+        RunParams := RunParams + Format(' -max_total_time=%d', [TimeSec]);
+      RunParams := RunParams + ' -rss_limit_mb=1024 -max_len=4096';
+      WriteLn(Format('  [libFuzzer] %s (%ds max)...', [ModuleName, TimeSec]));
+    end;
+
+    RunCode := RunProcessCaptureExact(ExeFile, RunParams, Info.MSYS2BinDir, RunOut, True, True, 'ASAN_OPTIONS', 'detect_leaks=0');
+    if Trim(RunOut) <> '' then
+      WriteLn(TrimRight(RunOut));
+    Result := (RunCode = 0);
+  finally
+    FlagsList.Free;
+    CorpusFiles.Free;
+    CombinedSL.Free;
+  end;
+end;
+
+end.

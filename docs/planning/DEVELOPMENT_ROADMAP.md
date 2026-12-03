@@ -480,3 +480,66 @@ This document tracks the official development status of the compiler toolchain a
   - Enforce strict visibility mapping (`pub` in `interface`, `priv` hidden in `implementation`) on `emit pascal --unit`.
   - Add `delsafec emit pascal --lpk` to generate an installable Lazarus package (`.lpk`) bundling generated units and `uDelSafeRuntime.pas` (`--shared-runtime`).
   - Add optional `--pascal-helpers` emission generating Object Pascal `record helper` types so UFCS DelSafe methods (`user.ToJSON`) work with dot-notation in Free Pascal.
+
+---
+
+### ✅ Phase 68: C99 Safety Verification — Sanitizers (ASan/UBSan) & Fuzzing (Completed)
+
+> **Goal**: Independently verify memory safety, absence of undefined behavior, and parser/runtime resilience in C99 code emitted by `delsafec` across real-world workloads (such as Zephyr and systems libraries).
+
+- [x] **68.1 Sanitizer Build & Test Modes (`--sanitize=address|undefined|all`)**:
+  - Added `--sanitize=address|undefined|all` across `build`, `run`, `test`, `fuzz`, and standalone compilation in `compiler/delsafec.lpr`, plus toolchain probing and `-O1` debug-frame overrides (`ProbeSanitizerFlags`, `HasSanitizerFlags` in `uDelSafeToolchain.pas`, with automatic MinGW trap-mode UBSan fallback on Windows).
+  - Verified all 61 C99 tests passing under `--target=c --sanitize=undefined` on both GCC (`61/61`) and Clang.
+- [x] **68.2 Integrated Fuzzing Harness (`delsafec fuzz` / `libFuzzer`)**:
+  - Added `uDelSafeFuzzer.pas` (`LLVMFuzzerTestOneInput` for Clang `-fsanitize=fuzzer,address,undefined` and portable C99 `--replay` seed-corpus harness for all platforms including Windows).
+  - Created seed corpora and fuzz targets (`tests/fuzz/json_parser_fuzz.dels` with 4 seeds; `tests/fuzz/http_parser_fuzz.dels` with 5 seeds), both passing UBSan corpus replay with `0 crashes`.
+- [x] **68.3 Compiler & Runtime Hardening CI Gate**:
+  - Added the `hardening-and-diff` Linux workflow job in `.github/workflows/ci.yml` running `test --diff`, `test --target=c --sanitize=all`, `--replay`, and 5s `libFuzzer` runs on JSON and HTTP parser fuzz targets.
+- [x] **68.4 Dual-Backend Differential Testing (Free Pascal vs. C99)**:
+  - Added `delsafec test --diff` (`HandleDifferentialTest` and `RunProcessCaptureExact`), asserting identical compile diagnostics (`compile_fail/`), freestanding emit parity, exit codes, and byte-for-byte stdout (`60/60 identical | 0 diverged | 1 skipped`).
+
+---
+
+### 📋 Phase 69: Debugging Experience — C99 `#line` Source Maps & Native DWARF Debugging (Planned)
+
+> **Goal**: Enable breakpoints and stack traces directly on `.dels` source files in GDB, LLDB, and VS Code.
+
+- [ ] **69.1 C99 `#line` Source Directives (`uDelSafeEmitterC.pas`)**:
+  - Emit `#line <line> "<file.dels>"` directives under `--debug` / `-g` (with `--no-line-directives` opt-out) across functions, contracts, and derived methods.
+- [ ] **69.2 Native Debug Symbol Integration & IDE Recipes**:
+  - Wire `-g` DWARF emission on GCC/Clang and `-gl`/`-gw` on Free Pascal, with ready-to-use VS Code DAP/launch recipes for stepping through `.dels` code.
+
+---
+
+### 📋 Phase 70: Cross-Compilation Toolchain (`Windows -> Linux x86_64 / aarch64`) (Planned)
+
+> **Goal**: Produce Linux production binaries (e.g., Zephyr services for VPS and Oracle Cloud ARM) directly from Windows or macOS development machines.
+
+- [ ] **70.1 Cross-Target CLI Flags & Manifest Support**:
+  - Add `--os=linux|windows|macos`, `--arch=x86_64|aarch64`, and `--target-triple=...` flags across `delsafec build` and `delsafe.json`.
+- [ ] **70.2 Pluggable C Cross-Compiler Integration**:
+  - Integrate `zig cc`, Clang + sysroot, or container-backed build helpers supporting both static/musl and glibc linking workflows.
+
+---
+
+### 📋 Phase 71: Production Web & SaaS Standard Library (`std/datetime`, `std/utf8`, `std/http` HTTPS Client) (Planned)
+
+> **Goal**: Deliver core standard-library primitives needed by production web/SaaS backends and Zephyr.
+
+- [ ] **71.1 `std/datetime.dels`**:
+  - UTC timestamps, ISO-8601 parsing and formatting, duration arithmetic, and timezone/offset handling.
+- [ ] **71.2 `std/utf8.dels`**:
+  - UTF-8 validation, Unicode codepoint iteration, and safe character-aware slicing/length so accented and international text never corrupts on raw byte indexing.
+- [ ] **71.3 Outbound HTTPS Client (`std/http.dels`)**:
+  - Audited C FFI HTTPS client (`libcurl` / `OpenSSL` via `--sys-lib`) supporting TLS certificate verification, timeouts, custom headers, and JSON request/response helpers.
+
+---
+
+### 📋 Phase 72: Self-Hosted Compiler (`compiler/dels/`) Alignment & `v1.0` Stabilization (Planned)
+
+> **Goal**: Resolve the feature divergence between the bootstrap Pascal compiler (Phases 1–65) and the self-hosted `compiler/dels/` prototype (Phase 29) before `v1.0.0`.
+
+- [ ] **72.1 Architectural Alignment Decision**:
+  - Either bring `compiler/dels/` to full language parity (ADTs, traits, typed `end`, FFI, freestanding) or formally scope it as a minimal bootstrapping proof-of-concept while stabilizing `delsafec` for `v1.0.0`.
+- [ ] **72.2 Pre-`v1.0.0` Specification Freeze & CI Matrix**:
+  - Finalize language specification freeze, SemVer compatibility guarantees, and the full cross-platform CI verification matrix.

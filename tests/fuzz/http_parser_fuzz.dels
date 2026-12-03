@@ -1,0 +1,23 @@
+module http_parser_fuzz;
+
+import Net;
+
+interface
+
+export cdecl procedure FuzzTarget(input: String);
+
+implementation
+
+export cdecl procedure FuzzTarget(input: String) is
+var
+    req: HttpRequest;
+    resp: HttpResponse;
+begin
+    req := HttpRequest(method: "", path: "", body: "");
+    ParseHttpRequest(borrow input, mut borrow req);
+
+    resp := HttpResponse(status_code: 0, content_type: "", body: "");
+    ParseHttpResponse(borrow input, mut borrow resp);
+end FuzzTarget;
+
+end http_parser_fuzz.

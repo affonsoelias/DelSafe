@@ -11,6 +11,7 @@ This directory holds the automated test suite executed by `delsafec test` across
 - **`tests/compile_fail/`** — Negative tests (`*_fail.dels`) that must fail compilation with expected error codes/messages declared via `// expect-error: <code>`.
 - **`tests/freestanding/`** — Bare-metal `--unit --freestanding` tests (`*_test.dels` and `*_fail.dels`) executed in memory for Free Pascal and C99 (`.h` + `.c`) without requiring external cross-binutils.
 - **`tests/fixtures/`** — Shared helper units imported by tests (e.g. `import fixtures.freestanding_ports_helper;`). Because fixture filenames do not end in `_test.dels` or `_fail.dels`, they are not executed standalone.
+- **`tests/fuzz/`** — Integrated C99 parser/protocol fuzz targets (`json_parser_fuzz.dels`, `http_parser_fuzz.dels`) and deterministic seed regression corpora under `tests/fuzz/corpus/`.
 - **`tests/tooling/`** — Dedicated inputs for compiler tooling workflows such as `delsafec doc`, formatting, and diagnostics.
 
 ---
@@ -18,8 +19,18 @@ This directory holds the automated test suite executed by `delsafec test` across
 ## Running Tests
 
 ```bash
-# Run the full test suite across both Free Pascal and C99 (FPC 54/54 | C99 55/55)
+# Run the full test suite across both Free Pascal and C99 (FPC 60/60 | C99 61/61)
 delsafec test --target=all
+
+# Run Dual-Backend Differential Testing (asserts identical stdout, exit codes & errors)
+delsafec test --diff
+
+# Run the C99 test suite under UndefinedBehaviorSanitizer (or --sanitize=all on Linux/macOS)
+delsafec test --target=c --sanitize=undefined
+
+# Replay fuzz seed corpora under sanitizers (or omit --replay on Linux/macOS for libFuzzer)
+delsafec fuzz tests/fuzz/json_parser_fuzz.dels --replay
+delsafec fuzz tests/fuzz/http_parser_fuzz.dels --replay
 
 # Run only freestanding unit tests across both backends (FPC 2/2 | C99 3/3)
 delsafec test freestanding --target=all
