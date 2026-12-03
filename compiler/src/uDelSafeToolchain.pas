@@ -71,13 +71,15 @@ function ResolvePascalPackagePaths(const PkgName: string; const Info: TToolchain
 function InstallFpcPackage(const PkgName: string; const Info: TToolchainInfo; var OutputLog: string): Boolean;
 function CompileWithFPC(const PascalSource, OutExe: string; var OutputLog: string; ReleaseMode: Boolean = False;
                         UnitPaths: TStrings = nil; LibDirs: TStrings = nil; const UnitOutputDir: string = '';
-                        CompileUnitOnly: Boolean = False): Boolean;
+                        CompileUnitOnly: Boolean = False; DebugMode: Boolean = False): Boolean;
 function CompileWithGCC(const CSource, OutExe: string; var OutputLog: string; ReleaseMode: Boolean = False;
                         IncludePaths: TStrings = nil; ExtraCSources: TStrings = nil;
-                        LibDirs: TStrings = nil; Libs: TStrings = nil; ExtraCFlags: TStrings = nil): Boolean;
+                        LibDirs: TStrings = nil; Libs: TStrings = nil; ExtraCFlags: TStrings = nil;
+                        DebugMode: Boolean = False): Boolean;
 function CompileWithClang(const CSource, OutExe: string; var OutputLog: string; ReleaseMode: Boolean = False;
                           IncludePaths: TStrings = nil; ExtraCSources: TStrings = nil;
-                          LibDirs: TStrings = nil; Libs: TStrings = nil; ExtraCFlags: TStrings = nil): Boolean;
+                          LibDirs: TStrings = nil; Libs: TStrings = nil; ExtraCFlags: TStrings = nil;
+                          DebugMode: Boolean = False): Boolean;
 function CompileWithC(const CompilerType: string; const CSource, OutExe: string; var OutputLog: string; ReleaseMode: Boolean = False;
                       IncludePaths: TStrings = nil; ExtraCSources: TStrings = nil;
                       LibDirs: TStrings = nil; Libs: TStrings = nil; ExtraCFlags: TStrings = nil): Boolean;
@@ -1171,7 +1173,7 @@ end;
 
 function CompileWithFPC(const PascalSource, OutExe: string; var OutputLog: string; ReleaseMode: Boolean = False;
                         UnitPaths: TStrings = nil; LibDirs: TStrings = nil; const UnitOutputDir: string = '';
-                        CompileUnitOnly: Boolean = False): Boolean;
+                        CompileUnitOnly: Boolean = False; DebugMode: Boolean = False): Boolean;
 var
   Info: TToolchainInfo;
   Params, ExtraFlags: string;
@@ -1210,7 +1212,11 @@ begin
 
   if CompileUnitOnly then
   begin
-    if ReleaseMode then
+    if DebugMode and ReleaseMode then
+      Params := Format('-O2 -gw -gl -Cn%s "%s"', [ExtraFlags, PascalSource])
+    else if DebugMode then
+      Params := Format('-O- -gw -gl -Cn%s "%s"', [ExtraFlags, PascalSource])
+    else if ReleaseMode then
       Params := Format('-O3 -XX -Xs -Cn%s "%s"', [ExtraFlags, PascalSource])
     else
       Params := Format('-O2 -Cn%s "%s"', [ExtraFlags, PascalSource]);
@@ -1219,7 +1225,11 @@ begin
   end
   else
   begin
-    if ReleaseMode then
+    if DebugMode and ReleaseMode then
+      Params := Format('-O2 -gw -gl -FE"%s" -o"%s"%s "%s"', [ExtractFileDir(OutExe), ExtractFileName(OutExe), ExtraFlags, PascalSource])
+    else if DebugMode then
+      Params := Format('-O- -gw -gl -FE"%s" -o"%s"%s "%s"', [ExtractFileDir(OutExe), ExtractFileName(OutExe), ExtraFlags, PascalSource])
+    else if ReleaseMode then
       Params := Format('-O3 -XX -Xs -FE"%s" -o"%s"%s "%s"', [ExtractFileDir(OutExe), ExtractFileName(OutExe), ExtraFlags, PascalSource])
     else
       Params := Format('-O2 -FE"%s" -o"%s"%s "%s"', [ExtractFileDir(OutExe), ExtractFileName(OutExe), ExtraFlags, PascalSource]);
@@ -1423,7 +1433,8 @@ end;
 
 function CompileWithGCC(const CSource, OutExe: string; var OutputLog: string; ReleaseMode: Boolean = False;
                         IncludePaths: TStrings = nil; ExtraCSources: TStrings = nil;
-                        LibDirs: TStrings = nil; Libs: TStrings = nil; ExtraCFlags: TStrings = nil): Boolean;
+                        LibDirs: TStrings = nil; Libs: TStrings = nil; ExtraCFlags: TStrings = nil;
+                        DebugMode: Boolean = False): Boolean;
 var
   Info: TToolchainInfo;
   Params, ExtraIncludes, ExtraSources, ExtraLibs, ExtraFlags, SharedFlag: string;
@@ -1478,10 +1489,28 @@ begin
 
   if HasSanitizerFlags(ExtraCFlags) then
   begin
+    if DebugMode and (Pos(' -g', ' ' + ExtraFlags) = 0) then
+      ExtraFlags := ' -g' + ExtraFlags;
     {$IFDEF MSWINDOWS}
     Params := Format('-O1%s%s%s "%s"%s -o "%s"%s -lws2_32 -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
     {$ELSE}
     Params := Format('-O1%s%s%s "%s"%s -o "%s"%s -pthread -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
+    {$ENDIF}
+  end
+  else if DebugMode and ReleaseMode then
+  begin
+    {$IFDEF MSWINDOWS}
+    Params := Format('-O2 -g%s%s%s "%s"%s -o "%s"%s -lws2_32 -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
+    {$ELSE}
+    Params := Format('-O2 -g%s%s%s "%s"%s -o "%s"%s -pthread -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
+    {$ENDIF}
+  end
+  else if DebugMode then
+  begin
+    {$IFDEF MSWINDOWS}
+    Params := Format('-O0 -g%s%s%s "%s"%s -o "%s"%s -lws2_32 -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
+    {$ELSE}
+    Params := Format('-O0 -g%s%s%s "%s"%s -o "%s"%s -pthread -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
     {$ENDIF}
   end
   else if ReleaseMode then
@@ -1506,7 +1535,8 @@ end;
 
 function CompileWithClang(const CSource, OutExe: string; var OutputLog: string; ReleaseMode: Boolean = False;
                           IncludePaths: TStrings = nil; ExtraCSources: TStrings = nil;
-                          LibDirs: TStrings = nil; Libs: TStrings = nil; ExtraCFlags: TStrings = nil): Boolean;
+                          LibDirs: TStrings = nil; Libs: TStrings = nil; ExtraCFlags: TStrings = nil;
+                          DebugMode: Boolean = False): Boolean;
 var
   Info: TToolchainInfo;
   Params, ExtraIncludes, ExtraSources, ExtraLibs, ExtraFlags, SharedFlag: string;
@@ -1564,10 +1594,28 @@ begin
 
   if HasSanitizerFlags(ExtraCFlags) then
   begin
+    if DebugMode and (Pos(' -g', ' ' + ExtraFlags) = 0) then
+      ExtraFlags := ' -g' + ExtraFlags;
     {$IFDEF MSWINDOWS}
     Params := Format('-O1%s%s%s "%s"%s -o "%s"%s -lws2_32 -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
     {$ELSE}
     Params := Format('-O1%s%s%s "%s"%s -o "%s"%s -pthread -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
+    {$ENDIF}
+  end
+  else if DebugMode and ReleaseMode then
+  begin
+    {$IFDEF MSWINDOWS}
+    Params := Format('-O2 -g%s%s%s "%s"%s -o "%s"%s -lws2_32 -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
+    {$ELSE}
+    Params := Format('-O2 -g%s%s%s "%s"%s -o "%s"%s -pthread -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
+    {$ENDIF}
+  end
+  else if DebugMode then
+  begin
+    {$IFDEF MSWINDOWS}
+    Params := Format('-O0 -g%s%s%s "%s"%s -o "%s"%s -lws2_32 -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
+    {$ELSE}
+    Params := Format('-O0 -g%s%s%s "%s"%s -o "%s"%s -pthread -lm', [SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs]);
     {$ENDIF}
   end
   else if ReleaseMode then

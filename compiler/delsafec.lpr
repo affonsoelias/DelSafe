@@ -131,6 +131,8 @@ Begin
   WriteLn('  --incremental     Enable incremental compilation based on SHA-256 hashes');
   WriteLn('  --force           Force full recompilation ignoring the object cache');
   WriteLn('  --release         Release mode: optimize AST and enable -O3, DCE, and symbol stripping');
+  WriteLn('  --debug, -g       Debug mode: emit DWARF symbols (-g / -gw -gl) and C99 #line .dels source maps');
+  WriteLn('  --no-line-directives  Disable C99 #line directives when compiling with --debug / -g');
   WriteLn('  --opt, -O         Enable AST optimizer (Constant Folding and Dead Code Elimination)');
   WriteLn('  --dump-tokens     Display the Lexer token list');
   WriteLn('  --dump-ast        Display the Abstract Syntax Tree (AST)');
@@ -264,6 +266,8 @@ Var
   GlobalFreestandingExplicit: Boolean = False;
   GlobalSanitizeMode: string = '';
   GlobalSanitizeNotePrinted: Boolean = False;
+  GlobalDebugMode: Boolean = False;
+  GlobalNoLineDirectives: Boolean = False;
 
 Function NormalizeSanitizeMode(Const RawMode: String): String;
 Var
@@ -518,6 +522,14 @@ Begin
   Begin
     GlobalSanitizeMode := NormalizeSanitizeMode(Copy(Arg, 12, Length(Arg)));
   End
+  Else If (Arg = '--debug') Or (Arg = '-g') Then
+  Begin
+    GlobalDebugMode := True;
+  End
+  Else If (Arg = '--no-line-directives') Then
+  Begin
+    GlobalNoLineDirectives := True;
+  End
   Else
     Result := False;
 End;
@@ -663,7 +675,8 @@ Procedure CollectModuleImports(TargetMod: TASTModule; Const BaseDir: String;
                                AllModVars: TFPList = nil;
                                InitProcs: TStringList = nil;
                                FiniProcs: TStringList = nil;
-                               InterfaceOnly: Boolean = False);
+                               InterfaceOnly: Boolean = False;
+                               ModuleFiles: TStringList = nil);
 
 Var 
   I, J, K: Integer;
@@ -701,11 +714,13 @@ Begin
       SubParser := TDelSafeParser.Create(SubLexer);
       Try
         SubMod := SubParser.ParseModule;
+        If Assigned(ModuleFiles) And (SubMod.Name <> '') Then
+          ModuleFiles.Values[SubMod.Name] := ExpandFileName(ModPath);
         ApplyCfgToModule(SubMod, GetCurrentOSName, 'pascal', False, GlobalFreestanding);
         Try
           CollectModuleImports(SubMod, ExtractFilePath(ModPath), Visited,
           AllTypes, AllTraits, AllImpls, AllFuncs, PascalImports, DependencyFiles,
-          AllConsts, AllModVars, InitProcs, FiniProcs, InterfaceOnly);
+          AllConsts, AllModVars, InitProcs, FiniProcs, InterfaceOnly, ModuleFiles);
 
           // Strict 1:1 Validation of Imported Modules (Phase 13)
           ExpectedName := ModName;
@@ -890,7 +905,7 @@ Begin
   Try
     CollectModuleImports(TargetMod, BaseDir, Visited, AllTypes, AllTraits,
                          AllImpls, AllFuncs, TargetMod.PascalImports, DependencyFiles,
-                         AllConsts, AllModVars, InitList, FiniList, InterfaceOnly);
+                         AllConsts, AllModVars, InitList, FiniList, InterfaceOnly, TargetMod.ModuleFiles);
     For I := AllConsts.Count - 1 Downto 0 Do
       TargetMod.Constants.Insert(0, TASTNode(AllConsts[I]));
     For I := AllModVars.Count - 1 Downto 0 Do
@@ -1207,6 +1222,12 @@ Begin
     TargetBackendStr := EffectiveTarget + '-release'
   Else
     TargetBackendStr := EffectiveTarget;
+  If GlobalDebugMode Then
+  Begin
+    TargetBackendStr := TargetBackendStr + '-debug';
+    If GlobalNoLineDirectives Then
+      TargetBackendStr := TargetBackendStr + '-noline';
+  End;
 
   If OutputExeName <> '' Then
     FinalExe := OutputExeName
@@ -1285,6 +1306,10 @@ Begin
   Parser := TDelSafeParser.Create(Lexer);
   Try
     ModuleNode := Parser.ParseModule;
+    If GlobalSourceFileDisplay <> '' Then
+      ModuleNode.SourceFile := ExpandFileName(GlobalSourceFileDisplay)
+    Else
+      ModuleNode.SourceFile := ExpandFileName(SourceFile);
     // Cross-Platform Conditional Compilation (@cfg) - Phase 40
     ApplyCfgToModule(ModuleNode, GetCurrentOSName, EffectiveTarget, ReleaseMode, GlobalFreestanding);
 
@@ -1619,7 +1644,7 @@ Begin
   IntermediateFile := GenDir + PathDelim + ChangeFileExt(ExtractFileName(SourceFile), '.c');
   EmitterC := TDelSafeEmitterC.Create;
   Try
-    GeneratedCode := EmitterC.Generate(ModuleNode, GlobalFreestanding);
+    GeneratedCode := EmitterC.Generate(ModuleNode, GlobalFreestanding, False, GlobalDebugMode And (Not GlobalNoLineDirectives));
   Finally
     EmitterC.Free;
   End;
@@ -1637,14 +1662,22 @@ Begin
     WriteLn(Format('[4/4] Transpiling to C99 -> "%s"', [ExtractFileName(IntermediateFile)]));
     If EffectiveCComp = 'clang' Then
     Begin
-      If ReleaseMode Then
+      If GlobalDebugMode And ReleaseMode Then
+        WriteLn('      Invoking Clang [DEBUG+OPT Mode: -O2 -g]...')
+      Else If GlobalDebugMode Then
+        WriteLn('      Invoking Clang [DEBUG Mode: -O0 -g]...')
+      Else If ReleaseMode Then
         WriteLn('      Invoking Clang [RELEASE Mode: -O3 -flto -s]...')
       Else
         WriteLn('      Invoking Clang...');
     End
     Else
     Begin
-      If ReleaseMode Then
+      If GlobalDebugMode And ReleaseMode Then
+        WriteLn('      Invoking GCC [DEBUG+OPT Mode: -O2 -g]...')
+      Else If GlobalDebugMode Then
+        WriteLn('      Invoking GCC [DEBUG Mode: -O0 -g]...')
+      Else If ReleaseMode Then
         WriteLn('      Invoking GCC [RELEASE Mode: -O3 -flto -s]...')
       Else
         WriteLn('      Invoking GCC...');
@@ -1653,9 +1686,9 @@ Begin
 
   CompileLog := '';
   If EffectiveCComp = 'clang' Then
-    Success := CompileWithClang(IntermediateFile, FinalExe, CompileLog, ReleaseMode, EffIncludes, GlobalCSources, EffLibDirs, EffLibs, EffExtraCFlags)
+    Success := CompileWithClang(IntermediateFile, FinalExe, CompileLog, ReleaseMode, EffIncludes, GlobalCSources, EffLibDirs, EffLibs, EffExtraCFlags, GlobalDebugMode)
   Else
-    Success := CompileWithGCC(IntermediateFile, FinalExe, CompileLog, ReleaseMode, EffIncludes, GlobalCSources, EffLibDirs, EffLibs, EffExtraCFlags);
+    Success := CompileWithGCC(IntermediateFile, FinalExe, CompileLog, ReleaseMode, EffIncludes, GlobalCSources, EffLibDirs, EffLibs, EffExtraCFlags, GlobalDebugMode);
 
   If Success Then
   Begin
@@ -1721,14 +1754,18 @@ Begin
   If Not SilentBanner Then
   Begin
     WriteLn(Format('[4/4] Transpiling to Object Pascal -> "%s"', [ExtractFileName(IntermediateFile)]));
-    If ReleaseMode Then
+    If GlobalDebugMode And ReleaseMode Then
+      WriteLn('      Invoking Free Pascal (fpc) [DEBUG+OPT Mode: -O2 -gw -gl]...')
+    Else If GlobalDebugMode Then
+      WriteLn('      Invoking Free Pascal (fpc) [DEBUG Mode: -O- -gw -gl]...')
+    Else If ReleaseMode Then
       WriteLn('      Invoking Free Pascal (fpc) [RELEASE Mode: -O3 -XX -Xs]...')
     Else
       WriteLn('      Invoking Free Pascal (fpc)...');
   End;
 
   CompileLog := '';
-  Success := CompileWithFPC(IntermediateFile, FinalExe, CompileLog, ReleaseMode, EffPasUnits, EffLibDirs, GlobalOutPascalUnitDir, GlobalAsUnit);
+  Success := CompileWithFPC(IntermediateFile, FinalExe, CompileLog, ReleaseMode, EffPasUnits, EffLibDirs, GlobalOutPascalUnitDir, GlobalAsUnit, GlobalDebugMode);
   If Success Then
   Begin
     If GlobalAsUnit Then
@@ -1828,6 +1865,10 @@ Begin
   Parser := TDelSafeParser.Create(Lexer);
   Try
     ModuleNode := Parser.ParseModule;
+    If GlobalSourceFileDisplay <> '' Then
+      ModuleNode.SourceFile := ExpandFileName(GlobalSourceFileDisplay)
+    Else
+      ModuleNode.SourceFile := ExpandFileName(SourceFile);
     TargetExt := 'pascal';
     if not TargetPascal then TargetExt := 'c';
     ApplyCfgToModule(ModuleNode, GetCurrentOSName, TargetExt, False, Freestanding);
@@ -1884,7 +1925,7 @@ Begin
     Begin
       EmitterC := TDelSafeEmitterC.Create;
       Try
-        GeneratedCode := EmitterC.Generate(ModuleNode, Freestanding, AsUnit);
+        GeneratedCode := EmitterC.Generate(ModuleNode, Freestanding, AsUnit, GlobalDebugMode And (Not GlobalNoLineDirectives));
         If AsUnit And Freestanding And (Not ToStdout) Then
           HeaderCode := EmitterC.GenerateHeader(ModuleNode, Freestanding);
       Finally
@@ -2223,6 +2264,10 @@ Begin
   Parser := TDelSafeParser.Create(Lexer);
   Try
     ModuleNode := Parser.ParseModule;
+    If GlobalSourceFileDisplay <> '' Then
+      ModuleNode.SourceFile := ExpandFileName(GlobalSourceFileDisplay)
+    Else
+      ModuleNode.SourceFile := ExpandFileName(SourceFile);
     TargetExt := 'pascal';
     If Not TargetPascal Then
       TargetExt := 'c';
@@ -3083,6 +3128,7 @@ Begin
   Visited := TStringList.Create;
   Try
     ModuleNode := Parser.ParseModule;
+    ModuleNode.SourceFile := ExpandFileName(FuzzFile);
     ApplyCfgToModule(ModuleNode, GetCurrentOSName, 'c', False, GlobalFreestanding);
     DepFiles.Add(FuzzFile);
     ResolveModuleImports(ModuleNode, ExtractFilePath(FuzzFile), Visited, DepFiles, False);

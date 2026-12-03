@@ -1,0 +1,58 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "DelSafe: Debug Current File (C99 / GDB)",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${fileDirname}/${fileBasenameNoExtension}",
+      "args": [],
+      "stopAtEntry": false,
+      "cwd": "${fileDirname}",
+      "environment": [],
+      "externalConsole": false,
+      "MIMode": "gdb",
+      "preLaunchTask": "delsafec: build debug (C99)",
+      "windows": {
+        "program": "${fileDirname}\\${fileBasenameNoExtension}.exe",
+        "miDebuggerPath": "C:\\msys64\\ucrt64\\bin\\gdb.exe"
+      },
+      "setupCommands": [
+        {
+          "description": "Enable pretty-printing for gdb",
+          "text": "-enable-pretty-printing",
+          "ignoreFailures": true
+        }
+      ]
+    },
+    {
+      "name": "DelSafe: Debug Current File (C99 / CodeLLDB)",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${fileDirname}/${fileBasenameNoExtension}",
+      "args": [],
+      "cwd": "${fileDirname}",
+      "preLaunchTask": "delsafec: build debug (C99 Clang)",
+      "windows": {
+        "program": "${fileDirname}\\${fileBasenameNoExtension}.exe"
+      }
+    },
+    {
+      "name": "DelSafe: Debug Current File (Free Pascal / GDB)",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${fileDirname}/${fileBasenameNoExtension}",
+      "args": [],
+      "stopAtEntry": false,
+      "cwd": "${fileDirname}",
+      "environment": [],
+      "externalConsole": false,
+      "MIMode": "gdb",
+      "preLaunchTask": "delsafec: build debug (Pascal)",
+      "windows": {
+        "program": "${fileDirname}\\${fileBasenameNoExtension}.exe",
+        "miDebuggerPath": "C:\\msys64\\ucrt64\\bin\\gdb.exe"
+      }
+    }
+  ]
+}

@@ -619,6 +619,8 @@ type
     CImports: TStringList;
     LinkDirectives: TStringList;
     LintAllows: TStringList;
+    SourceFile: string;
+    ModuleFiles: TStringList;
     Constants: TASTNodeList;   // TASTConstDecl
     ModuleVars: TASTNodeList;  // Module/unit-level TASTVarDecl
     Types: TASTNodeList;       // TASTRecordDecl, TASTEnumDecl
@@ -2165,6 +2167,8 @@ begin
   CImports := TStringList.Create;
   LinkDirectives := TStringList.Create;
   LintAllows := TStringList.Create;
+  SourceFile := '';
+  ModuleFiles := TStringList.Create;
   Constants := TASTNodeList.Create;
   ModuleVars := TASTNodeList.Create;
   Types := TASTNodeList.Create;
@@ -2186,6 +2190,7 @@ begin
   CImports.Free;
   LinkDirectives.Free;
   LintAllows.Free;
+  ModuleFiles.Free;
   Constants.Free;
   ModuleVars.Free;
   Types.Free;

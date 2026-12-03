@@ -500,14 +500,14 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 69: Debugging Experience — C99 `#line` Source Maps & Native DWARF Debugging (Planned)
+### ✅ Phase 69: Debugging Experience — C99 `#line` Source Maps & Native DWARF Debugging (Completed)
 
 > **Goal**: Enable breakpoints and stack traces directly on `.dels` source files in GDB, LLDB, and VS Code.
 
-- [ ] **69.1 C99 `#line` Source Directives (`uDelSafeEmitterC.pas`)**:
-  - Emit `#line <line> "<file.dels>"` directives under `--debug` / `-g` (with `--no-line-directives` opt-out) across functions, contracts, and derived methods.
-- [ ] **69.2 Native Debug Symbol Integration & IDE Recipes**:
-  - Wire `-g` DWARF emission on GCC/Clang and `-gl`/`-gw` on Free Pascal, with ready-to-use VS Code DAP/launch recipes for stepping through `.dels` code.
+- [x] **69.1 C99 `#line` Source Directives (`uDelSafeEmitterC.pas`)**:
+  - Added per-module `.dels` source file tracking on `TASTModule` (`SourceFile` / `ModuleFiles`) and emitted normalized `#line <line> "<file.dels>"` directives under `--debug` / `-g` (with `--no-line-directives` opt-out) across functions, `impl`/derived methods, lambdas, `main`, `contract require`/`ensure` checks, and statements, verified across multi-file imports (`helper_mod.dels` + `debug_demo.dels`).
+- [x] **69.2 Native Debug Symbol Integration & IDE Recipes**:
+  - Wired `-O0 -g` (`-O2 -g` when combined with `--release`) for GCC/Clang and `-O- -gw -gl` (`-O2 -gw -gl` with `--release`) for Free Pascal in `uDelSafeToolchain.pas`, verified DWARF `.dels` line tables via `objdump --dwarf=decodedline` (`51` C99 matches / `48` FPC matches) and live GDB `.dels` breakpoints/backtraces, and added `.vscode/tasks.json`, `.vscode/launch.json` (GDB, CodeLLDB, Pascal DAP), and `docs/user-guide/DEBUGGING.md`.
 
 ---
 

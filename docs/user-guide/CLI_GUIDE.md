@@ -35,9 +35,11 @@ delsafec build --target=js --html -o public/module.js
 - `--target=wasm`: Compiles directly to a standalone WebAssembly module (`.wasm`) via **Clang** (`clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export-all`).
 - `--target=js`: Compiles directly to modular JavaScript (`.js`) via **Pas2JS** (`pas2js -Jc`).
 
-### C Compiler Selection (`--cc` / `--c-compiler`) & Sanitizers (`--sanitize`):
+### C Compiler Selection (`--cc` / `--c-compiler`), Debug Info (`--debug` / `-g`), & Sanitizers (`--sanitize`):
 - `--cc=gcc`: Uses GCC (e.g., MinGW-w64 UCRT64 on Windows).
 - `--cc=clang`: Uses Clang / LLVM (native C99 and WebAssembly cross-compilation).
+- `--debug` / `-g`: Emits DWARF debug symbols (`-O0 -g` for GCC/Clang, `-O- -gw -gl` for FPC; keeps optimizations without stripping when paired with `--release`) and C99 `#line <line> "<file.dels>"` source maps so GDB, LLDB, and VS Code break and unwind stack traces directly in `.dels` files. See the [Debugging Guide](DEBUGGING.md).
+- `--no-line-directives`: Suppresses C99 `#line` emission under `--debug` / `-g` when stepping through generated `.c` code instead of `.dels`.
 - `--sanitize=<address|undefined|all>`: Compiles C99 binaries with ASan/UBSan (`-O1 -fno-omit-frame-pointer -g`; automatically uses MinGW trap-mode UBSan on Windows when `libubsan` is unavailable). Supported across `build`, `run`, `test`, `fuzz`, and direct `.dels` compilation.
 
 ### Browser HTML Runner (`--html`):

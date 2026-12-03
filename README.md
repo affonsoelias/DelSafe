@@ -109,7 +109,7 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the B
 
 | Command | Description |
 | :--- | :--- |
-| `delsafec build` | Build the current project based on `delsafe.json` |
+| `delsafec build` | Build the current project based on `delsafe.json` (`--debug` / `-g` for DWARF + `.dels` `#line` maps) |
 | `delsafec run [file.dels]` | Compile and execute immediately |
 | `delsafec test [filter]` | Run language, compile-fail, freestanding, differential (`--diff`), and C99 sanitizer (`--sanitize=address\|undefined\|all`) tests |
 | `delsafec fuzz <file>` | Build and run C99 fuzz harness via Clang `libFuzzer` or deterministic `--replay` under sanitizers |

@@ -47,8 +47,16 @@ type
     FSpawns: TFPList;
     FFreestanding: Boolean;
     FAsUnit: Boolean;
+    FEmitLineDirectives: Boolean;
+    FSuppressLineDirectives: Boolean;
+    FLastLineDirNum: Integer;
+    FLastLineDirFile: string;
 
     procedure Emit(const Line: string = '');
+    function NormalizeLineDirectivePath(const RawPath: string): string;
+    function ResolveSourceFileForModule(const ASourceMod: string): string;
+    procedure ResetLineDirectiveState;
+    procedure EmitLineDirective(ALine: Integer; const ASourceMod: string = '');
     procedure IncIndent;
     procedure DecIndent;
     function IndentStr: string;
@@ -167,7 +175,7 @@ type
     constructor Create;
     destructor Destroy; override;
     function GenerateHeader(AModule: TASTModule; Freestanding: Boolean = False): string;
-    function Generate(AModule: TASTModule; Freestanding: Boolean = False; AsUnit: Boolean = False): string;
+    function Generate(AModule: TASTModule; Freestanding: Boolean = False; AsUnit: Boolean = False; EmitLineDirectives: Boolean = False): string;
   end;
 
 implementation
@@ -205,6 +213,10 @@ begin
   FChanTags := TStringList.Create;
   FChanElems := TStringList.Create;
   FSpawns := TFPList.Create;
+  FEmitLineDirectives := False;
+  FSuppressLineDirectives := False;
+  FLastLineDirNum := -1;
+  FLastLineDirFile := '';
 end;
 
 destructor TDelSafeEmitterC.Destroy;
@@ -2536,6 +2548,48 @@ begin
   end;
 end;
 
+function TDelSafeEmitterC.NormalizeLineDirectivePath(const RawPath: string): string;
+begin
+  Result := StringReplace(RawPath, '\', '/', [rfReplaceAll]);
+  Result := StringReplace(Result, '"', '\"', [rfReplaceAll]);
+end;
+
+function TDelSafeEmitterC.ResolveSourceFileForModule(const ASourceMod: string): string;
+begin
+  Result := '';
+  if Assigned(FModule) then
+  begin
+    if (ASourceMod <> '') and Assigned(FModule.ModuleFiles) then
+      Result := FModule.ModuleFiles.Values[ASourceMod];
+    if Result = '' then
+      Result := FModule.SourceFile;
+    if (Result = '') and (FModule.Name <> '') then
+      Result := FModule.Name + '.dels';
+  end;
+  if Result = '' then
+    Result := 'module.dels';
+end;
+
+procedure TDelSafeEmitterC.ResetLineDirectiveState;
+begin
+  FLastLineDirNum := -1;
+  FLastLineDirFile := '';
+end;
+
+procedure TDelSafeEmitterC.EmitLineDirective(ALine: Integer; const ASourceMod: string = '');
+var
+  NormPath: string;
+begin
+  if (not FEmitLineDirectives) or FSuppressLineDirectives or FInHeaderEmit or (ALine <= 0) then
+    Exit;
+  NormPath := NormalizeLineDirectivePath(ResolveSourceFileForModule(ASourceMod));
+  if (ALine = FLastLineDirNum) and (NormPath = FLastLineDirFile) then
+    Exit;
+  FOutput.Add(Format('#line %d "%s"', [ALine, NormPath]));
+  FLastLineDirNum := ALine;
+  FLastLineDirFile := NormPath;
+end;
+
 procedure TDelSafeEmitterC.EmitLambdaAndThunkDecls(ForwardOnly: Boolean);
 var
   I, J: Integer;
@@ -2624,12 +2678,15 @@ begin
       end
       else
       begin
+        if L.Line > 0 then
+          EmitLineDirective(L.Line, L.SourceModule);
         Emit(Format('static %s __delsafe_lambda_%d(%s) {', [CRet, L.LambdaId, ParamDecls]));
         IncIndent;
         OldFunc := FCurrentFunc;
         OldProg := FProgramBlock;
         OldScope := FCurrentScopeList;
         TempFunc := TASTFunction.Create(L.Line, L.Col, '__delsafe_lambda_' + IntToStr(L.LambdaId), RetType);
+        TempFunc.SourceModule := L.SourceModule;
         OldBody := TempFunc.Body;
         try
           for J := 0 to L.Params.Count - 1 do
@@ -6609,9 +6666,13 @@ var
   Lines: TStringList;
   LineStr: string;
   I, J, BIdx, BCount: Integer;
-  TName, KeyT, ValT, ColStr, ColType, ElemT, LoopId, MatchedType, ExprStr, Prefix, CondStr, BindStmt, BindVarType, BName, BType, TargetT: string;
+  TName, KeyT, ValT, ColStr, ColType, ElemT, LoopId, MatchedType, ExprStr, Prefix, CondStr, BindStmt, BindVarType, BName, BType, TargetT, SrcMod: string;
   IsWild: Boolean;
 begin
+  SrcMod := Stmt.SourceModule;
+  if (SrcMod = '') and Assigned(FCurrentFunc) then
+    SrcMod := FCurrentFunc.SourceModule;
+  EmitLineDirective(Stmt.Line, SrcMod);
   if Stmt is TASTVarDeclStmt then
   begin
     for I := 0 to TASTVarDeclStmt(Stmt).Decls.Count - 1 do
@@ -6845,12 +6906,15 @@ begin
             EmitActiveDefers(0);
           if Assigned(FCurrentFunc) then
             for J := 0 to FCurrentFunc.Ensures.Count - 1 do
+            begin
+              EmitLineDirective(TASTExpr(FCurrentFunc.Ensures[J]).Line, FCurrentFunc.SourceModule);
               if FFreestanding then
                 Emit(Format('if (!(%s)) { %s; }', [
                   EmitExpr(TASTExpr(FCurrentFunc.Ensures[J])),
                   EmitFreestandingPanicCall(EscapeCString('Post-condition (ensure) violation in ' + FCurrentFunc.Name), FModule.Name, TASTExpr(FCurrentFunc.Ensures[J]).Line)]))
               else
                 Emit(Format('assert(%s);', [EmitExpr(TASTExpr(FCurrentFunc.Ensures[J]))]));
+            end;
           if FRaiiNames.Count > 0 then
             EmitActiveRaii(0);
           if FTryDepth > 0 then
@@ -6864,12 +6928,15 @@ begin
             EmitActiveDefers(0);
           if Assigned(FCurrentFunc) then
             for J := 0 to FCurrentFunc.Ensures.Count - 1 do
+            begin
+              EmitLineDirective(TASTExpr(FCurrentFunc.Ensures[J]).Line, FCurrentFunc.SourceModule);
               if FFreestanding then
                 Emit(Format('if (!(%s)) { %s; }', [
                   EmitExpr(TASTExpr(FCurrentFunc.Ensures[J])),
                   EmitFreestandingPanicCall(EscapeCString('Post-condition (ensure) violation in ' + FCurrentFunc.Name), FModule.Name, TASTExpr(FCurrentFunc.Ensures[J]).Line)]))
               else
                 Emit(Format('assert(%s);', [EmitExpr(TASTExpr(FCurrentFunc.Ensures[J]))]));
+            end;
           if FRaiiNames.Count > 0 then
             EmitActiveRaii(0);
           if FTryDepth > 0 then
@@ -6883,12 +6950,15 @@ begin
           EmitActiveDefers(0);
         if Assigned(FCurrentFunc) then
           for J := 0 to FCurrentFunc.Ensures.Count - 1 do
+          begin
+            EmitLineDirective(TASTExpr(FCurrentFunc.Ensures[J]).Line, FCurrentFunc.SourceModule);
             if FFreestanding then
               Emit(Format('if (!(%s)) { %s; }', [
                 EmitExpr(TASTExpr(FCurrentFunc.Ensures[J])),
                 EmitFreestandingPanicCall(EscapeCString('Post-condition (ensure) violation in ' + FCurrentFunc.Name), FModule.Name, TASTExpr(FCurrentFunc.Ensures[J]).Line)]))
             else
               Emit(Format('assert(%s);', [EmitExpr(TASTExpr(FCurrentFunc.Ensures[J]))]));
+          end;
         if FRaiiNames.Count > 0 then
           EmitActiveRaii(0);
         if FTryDepth > 0 then
@@ -7789,6 +7859,7 @@ begin
   if Func.IsExport and SameText(Func.ExportAbi, 'stdcall') then
     ModStr := 'DELSAFE_STDCALL ';
 
+  EmitLineDirective(Func.Line, Func.SourceModule);
   if Func.IsAsync then
     Emit(Format('%s%s %s%s(%s) {', [ExportPrefix, EmitTypeRef('Task<' + Func.ReturnType + '>'), ModStr, Func.Name, ParamListStr]))
   else if (Func.ReturnType = 'Void') or (Func.ReturnType = '') then
@@ -7809,12 +7880,15 @@ begin
 
   // Pre-condition Asserts
   for I := 0 to Func.Requires.Count - 1 do
+  begin
+    EmitLineDirective(TASTExpr(Func.Requires[I]).Line, Func.SourceModule);
     if FFreestanding then
       Emit(Format('if (!(%s)) { %s; }', [
         EmitExpr(TASTExpr(Func.Requires[I])),
         EmitFreestandingPanicCall(EscapeCString('Pre-condition (require) violation in ' + Func.Name), FModule.Name, TASTExpr(Func.Requires[I]).Line)]))
     else
       Emit(Format('assert(%s);', [EmitExpr(TASTExpr(Func.Requires[I]))]));
+  end;
 
   // Local Variables
   if (Func.ReturnType <> 'Void') and (Func.ReturnType <> '') and (not Func.IsAsync) then
@@ -7864,12 +7938,15 @@ begin
   if (Func.Body.Count = 0) or not (Func.Body[Func.Body.Count - 1] is TASTReturnStmt) then
   begin
     for I := 0 to Func.Ensures.Count - 1 do
+    begin
+      EmitLineDirective(TASTExpr(Func.Ensures[I]).Line, Func.SourceModule);
       if FFreestanding then
         Emit(Format('if (!(%s)) { %s; }', [
           EmitExpr(TASTExpr(Func.Ensures[I])),
           EmitFreestandingPanicCall(EscapeCString('Post-condition (ensure) violation in ' + Func.Name), FModule.Name, TASTExpr(Func.Ensures[I]).Line)]))
       else
         Emit(Format('assert(%s);', [EmitExpr(TASTExpr(Func.Ensures[I]))]));
+    end;
     if FRaiiNames.Count > 0 then
       EmitActiveRaii(0);
   end;
@@ -7901,6 +7978,7 @@ var
 begin
   FCurrentFunc := nil;
   FProgramBlock := Prog;
+  EmitLineDirective(Prog.Line, Prog.SourceModule);
   Emit('int main(int argc, char* argv[]) {');
   IncIndent;
   if FNeedCliArgs then
@@ -8009,6 +8087,8 @@ begin
   FOutput.Clear;
   FIndent := 0;
   FLoopCounter := 0;
+  FSuppressLineDirectives := False;
+  ResetLineDirectiveState;
 
   GuardName := 'DELSAFE_' + UpperCase(AModule.Name) + '_H';
   Emit('// Code automatically generated by the DelSafe Compiler (delsafec)');
@@ -8253,7 +8333,7 @@ begin
   end;
 end;
 
-function TDelSafeEmitterC.Generate(AModule: TASTModule; Freestanding: Boolean; AsUnit: Boolean): string;
+function TDelSafeEmitterC.Generate(AModule: TASTModule; Freestanding: Boolean; AsUnit: Boolean; EmitLineDirectives: Boolean): string;
 var
   I, J, UsedConstCount, UsedTypeCount, UsedOptCount, UsedResCount: Integer;
   Func: TASTFunction;
@@ -8273,9 +8353,14 @@ begin
   FFreestanding := Freestanding;
   FAsUnit := AsUnit;
   FModule := AModule;
+  FEmitLineDirectives := EmitLineDirectives;
+  FSuppressLineDirectives := True;
+  ResetLineDirectiveState;
   FOutput.Clear;
   FIndent := 0;
   FLoopCounter := 0;
+  FSuppressLineDirectives := False;
+  ResetLineDirectiveState;
   FNeedCliArgs := False;
   MapTags := TStringList.Create;
   MapKeys := TStringList.Create;
@@ -8633,6 +8718,8 @@ begin
   FOutput.Clear;
   FIndent := 0;
   FLoopCounter := 0;
+  FSuppressLineDirectives := False;
+  ResetLineDirectiveState;
 
   Emit('// Code automatically generated by the DelSafe Compiler (delsafec)');
   if FFreestanding and FAsUnit then

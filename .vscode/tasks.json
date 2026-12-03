@@ -1,0 +1,82 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "delsafec: build debug (C99)",
+      "type": "shell",
+      "command": "${workspaceFolder}/bin/delsafec",
+      "args": [
+        "${file}",
+        "--target=c",
+        "--debug",
+        "-o",
+        "${fileDirname}/${fileBasenameNoExtension}${execExt}"
+      ],
+      "windows": {
+        "command": "${workspaceFolder}\\bin\\delsafec.exe",
+        "args": [
+          "${file}",
+          "--target=c",
+          "--debug",
+          "-o",
+          "${fileDirname}\\${fileBasenameNoExtension}.exe"
+        ]
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "delsafec: build debug (C99 Clang)",
+      "type": "shell",
+      "command": "${workspaceFolder}/bin/delsafec",
+      "args": [
+        "${file}",
+        "--target=c",
+        "--cc=clang",
+        "--debug",
+        "-o",
+        "${fileDirname}/${fileBasenameNoExtension}${execExt}"
+      ],
+      "windows": {
+        "command": "${workspaceFolder}\\bin\\delsafec.exe",
+        "args": [
+          "${file}",
+          "--target=c",
+          "--cc=clang",
+          "--debug",
+          "-o",
+          "${fileDirname}\\${fileBasenameNoExtension}.exe"
+        ]
+      },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "delsafec: build debug (Pascal)",
+      "type": "shell",
+      "command": "${workspaceFolder}/bin/delsafec",
+      "args": [
+        "${file}",
+        "--target=pascal",
+        "--debug",
+        "-o",
+        "${fileDirname}/${fileBasenameNoExtension}${execExt}"
+      ],
+      "windows": {
+        "command": "${workspaceFolder}\\bin\\delsafec.exe",
+        "args": [
+          "${file}",
+          "--target=pascal",
+          "--debug",
+          "-o",
+          "${fileDirname}\\${fileBasenameNoExtension}.exe"
+        ]
+      },
+      "group": "build",
+      "problemMatcher": []
+    }
+  ]
+}
