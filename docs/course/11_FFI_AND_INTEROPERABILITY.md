@@ -462,9 +462,26 @@ When bridging between DelSafe and foreign code, follow these three golden rules:
 ---
 
 ## 🏁 Summary
-- **For headers and Pascal units:** Combine `import c "<header.h>"` / `import pascal UnitName` with strict typed `extern c` / `extern pascal` declarations (`E0425` catches undeclared foreign calls).
+- **For headers and Pascal units:** Combine `import c "<header.h>"` / `import pascal UnitName` with strict typed `extern c` / `extern pascal` declarations (`E0425` catches undeclared foreign calls), or generate binding units automatically with `delsafec bindgen`.
 - **For native C libraries & static archives:** Use `extern c "<lib>"` (with `@link_name`, `...` variadics, `@repr(C)`, and `import link "libfoo.a"` for `.a`/`.lib` static archives).
 - **For safety:** Protect foreign C routines with DelSafe `contract require` and explicit `CStrToString` / `StringAsCStr` conversions.
 - **For exporting:** Use `export cdecl` / `export stdcall` (`@link_name` optional) and generate complete C99/C++ headers with `delsafec emit-header`.
+
+---
+
+## ⚙️ Automated Binding Generation (`delsafec bindgen`)
+
+Instead of transcribing large `.h` headers or `.pas` unit interfaces by hand, use `delsafec bindgen` to generate typed DelSafe modules automatically:
+
+```bash
+# C header -> DelSafe unit (uses host clang AST JSON):
+delsafec bindgen include/mylib.h --lib=libmylib.a --module=mylib_bindings -Iinclude -o mylib_bindings.dels
+
+# Free Pascal unit -> DelSafe wrapper unit (--pascal optional for .pas/.pp/.inc):
+delsafec bindgen --pascal PasDemo.pas --module=pasdemo_bindings -o pasdemo_bindings.dels
+```
+
+- **C Headers:** Emits `#define` literal constants, enums, `@repr(C)` / `@repr(C, packed)` records, fixed-size arrays, unions, opaque handle stubs, `cdecl` function-pointer aliases, variadic `...` declarations, `import link`, and `extern c` prototypes compatible with both `--target=pascal` and `--target=c`.
+- **Pascal Units:** Emits `import pascal <Unit>` and `extern pascal` routines mapping `const`/`var` parameters to `borrow`/`mut borrow` and `PChar` to `CStr`.
 
 ➡️ **Next:** **[Chapter 12: Modules, Multi-File Projects & Package Management](12_MODULES_PACKAGES_AND_DEPENDENCIES.md)**

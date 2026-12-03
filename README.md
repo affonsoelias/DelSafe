@@ -120,6 +120,7 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the B
 | `delsafec emit pascal --unit` | Emit clean Free Pascal unit for external consumption (add `--freestanding` for bare-metal) |
 | `delsafec emit c --unit --freestanding` | Emit zero-libc bare-metal C99 `.h`/`.c` unit pair (Clang/GCC `-masm=intel`) |
 | `delsafec emit-header <file>` | Generate C header (`.h`) for C/C++ FFI |
+| `delsafec bindgen <file>` | Auto-generate DelSafe FFI bindings (`.dels`) from a C `.h` header (`clang` AST) or Pascal `.pas` unit (`--pascal`) |
 | `delsafec lsp` | Launch Language Server Protocol engine |
 | `delsafec channel [stable\|nightly]` | View or switch the active release channel (`~/.delsafe/config.json`) |
 | `delsafec upgrade` | Upgrade toolchain (`--check`, `--nightly`, `--from-source`, `--rollback`) |

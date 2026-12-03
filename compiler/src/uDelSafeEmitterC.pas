@@ -7055,7 +7055,10 @@ begin
     Field := TASTRecordField(Rec.Fields[I]);
     if IsFixedArrayType(Field.TypeName) then
       HasFixedArr := True;
-    CtorParams := CtorParams + Format('%s a_%s', [EmitTypeRef(Field.TypeName), Field.Name]);
+    if Pos('array[', LowerCase(Trim(Field.TypeName))) = 1 then
+      CtorParams := CtorParams + Format('const void* a_%s', [Field.Name])
+    else
+      CtorParams := CtorParams + Format('%s a_%s', [EmitTypeRef(Field.TypeName), Field.Name]);
     CtorInit := CtorInit + Format('.%s = a_%s', [Field.Name, Field.Name]);
     if I < Rec.Fields.Count - 1 then
     begin

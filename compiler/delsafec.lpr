@@ -32,7 +32,8 @@ uDelSafeLinter,
 uDelSafeProfiler,
 uDelSafeCfg,
 uDelSafeUpgrade,
-uDelSafeFuzzer;
+uDelSafeFuzzer,
+uDelSafeBindgen;
 
 Procedure PrintBanner;
 Begin
@@ -66,6 +67,7 @@ Begin
   WriteLn('  fmt [path]        Format DelSafe code according to canonical rules (--check for CI/CD)');
   WriteLn('  doc [path]        Generate canonical project documentation (HTML, Markdown, and Doctests)');
   WriteLn('  emit-header <file> Generate ANSI C/C++-compatible C header (.h)');
+  WriteLn('  bindgen <file>    Generate DelSafe Unit bindings from a C header (.h) or Pascal unit (--pascal)');
   WriteLn('  channel [name]    View or switch the active release channel (stable, nightly)');
   WriteLn('  upgrade           Upgrade the DelSafe compiler toolchain (--check, --binary, --from-source, --rollback)');
   WriteLn('  clean             Clean project build artifacts (bin/ and generated/)');
@@ -2897,6 +2899,88 @@ Begin
   ErrMsg := Format('Unsupported signature for fuzz entry "%s". Expected 1 parameter (Span<UInt8>, String, or CStr) or 2 parameters (^UInt8; USize).', [Func.Name]);
 End;
 
+Procedure HandleBindgenCommand;
+Var
+  Opts: TBindgenOptions;
+  I: Integer;
+  Arg, Val, ErrMsg, Ext: string;
+Begin
+  Opts.InputFile := '';
+  Opts.OutputFile := '';
+  Opts.ModuleName := '';
+  Opts.LibName := '';
+  Opts.IsPascal := False;
+  Opts.ToStdout := False;
+  Opts.IncludePaths := TStringList.Create;
+  Try
+    I := 2;
+    While I <= ParamCount Do
+    Begin
+      Arg := ParamStr(I);
+      If (Arg = '--pascal') Or (Arg = '-p') Then
+        Opts.IsPascal := True
+      Else If Arg = '--stdout' Then
+        Opts.ToStdout := True
+      Else If (Arg = '-o') And (I + 1 <= ParamCount) Then
+      Begin
+        Inc(I);
+        Opts.OutputFile := ParamStr(I);
+      End
+      Else If Pos('--out=', Arg) = 1 Then
+        Opts.OutputFile := Copy(Arg, 7, Length(Arg))
+      Else If (Arg = '--module') And (I + 1 <= ParamCount) Then
+      Begin
+        Inc(I);
+        Opts.ModuleName := ParamStr(I);
+      End
+      Else If Pos('--module=', Arg) = 1 Then
+        Opts.ModuleName := Copy(Arg, 10, Length(Arg))
+      Else If (Arg = '--lib') And (I + 1 <= ParamCount) Then
+      Begin
+        Inc(I);
+        Opts.LibName := ParamStr(I);
+      End
+      Else If Pos('--lib=', Arg) = 1 Then
+        Opts.LibName := Copy(Arg, 7, Length(Arg))
+      Else If (Arg = '-I') And (I + 1 <= ParamCount) Then
+      Begin
+        Inc(I);
+        Opts.IncludePaths.Add(ParamStr(I));
+      End
+      Else If (Copy(Arg, 1, 2) = '-I') And (Length(Arg) > 2) Then
+      Begin
+        Val := Copy(Arg, 3, Length(Arg));
+        If (Length(Val) > 0) And (Val[1] = '=') Then Val := Copy(Val, 2, Length(Val));
+        Opts.IncludePaths.Add(Val);
+      End
+      Else If (Length(Arg) > 0) And (Arg[1] <> '-') And (Opts.InputFile = '') Then
+        Opts.InputFile := Arg;
+      Inc(I);
+    End;
+
+    If Not Opts.ToStdout Then
+      PrintBanner;
+
+    If Opts.InputFile = '' Then
+    Begin
+      WriteLn(ErrOutput, 'Usage: delsafec bindgen <header.h | Unit.pas> [-o <out.dels>] [--pascal] [--module=<name>] [--lib=<lib>] [-I <dir>] [--stdout]');
+      Halt(1);
+    End;
+
+    Ext := LowerCase(ExtractFileExt(Opts.InputFile));
+    If (Ext = '.pas') Or (Ext = '.pp') Or (Ext = '.inc') Then
+      Opts.IsPascal := True;
+
+    If Not HandleBindgen(Opts, ErrMsg) Then
+    Begin
+      WriteLn(ErrOutput, 'Bindgen Error: ', ErrMsg);
+      Halt(1);
+    End;
+  Finally
+    Opts.IncludePaths.Free;
+  End;
+End;
+
 Procedure HandleFuzzCommand;
 Var
   FuzzFile, CorpusDir, EntryName, SanMode, CompChoice, BaseDir, DummyCfg: string;
@@ -4316,6 +4400,21 @@ If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'search') Or (LowerCase(Para
           Halt(1);
         End;
     End;
+  End;
+
+// Check bindgen command: bindgen <header.h | Unit.pas> [-o <out.dels>] [--pascal] [--module=<name>] [--lib=<lib>] [-I <dir>] [--stdout]
+If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'bindgen') Then
+  Begin
+    Try
+      HandleBindgenCommand;
+    Except
+      on E: Exception Do
+      Begin
+        WriteLn(ErrOutput, 'Bindgen Error: ', E.Message);
+        Halt(1);
+      End;
+    End;
+    Halt(0);
   End;
 
 // Check fuzz command: fuzz <file.dels> [--corpus=<dir>] [--time=N] [--runs=N] [--replay]
