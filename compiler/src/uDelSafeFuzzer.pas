@@ -66,10 +66,132 @@ end;
 
 function BuildFuzzDriverC(const BaseCCode, EntryName: string; EntryKind: TFuzzEntryKind; ReplayMode: Boolean): string;
 var
-  Driver: string;
+  SL: TStringList;
+  I, Depth, WasmEndifLine, LastIncludeLine, InsertIdx: Integer;
+  TrimL,TrackerCode, Driver, ModifiedBase: string;
+  InWasmIf: Boolean;
 begin
+  WasmEndifLine := -1;
+  LastIncludeLine := -1;
+  Depth := 0;
+  InWasmIf := False;
+
+  SL := TStringList.Create;
+  try
+    SL.Text := BaseCCode;
+    for I := 0 to SL.Count - 1 do
+    begin
+      TrimL := Trim(SL[I]);
+      if Pos('#include ', TrimL) = 1 then
+        LastIncludeLine := I;
+      if (not InWasmIf) and (Pos('#if defined(__wasm__)', TrimL) = 1) then
+      begin
+        InWasmIf := True;
+        Depth := 1;
+      end
+      else if InWasmIf then
+      begin
+        if (Pos('#if', TrimL) = 1) then
+          Inc(Depth)
+        else if (Pos('#endif', TrimL) = 1) then
+        begin
+          Dec(Depth);
+          if Depth <= 0 then
+          begin
+            WasmEndifLine := I;
+            InWasmIf := False;
+            Break;
+          end;
+        end;
+      end;
+    end;
+
+    if WasmEndifLine >= 0 then
+      InsertIdx := WasmEndifLine + 1
+    else if LastIncludeLine >= 0 then
+      InsertIdx := LastIncludeLine + 1
+    else
+      InsertIdx := 0;
+    if InsertIdx > SL.Count then InsertIdx := SL.Count;
+
+    TrackerCode :=
+      '/* === DelSafe Per-Iteration Fuzz Allocation Tracker === */' + LineEnding +
+      'static void** _delsafe_fuzz_ptrs = NULL;' + LineEnding +
+      'static size_t _delsafe_fuzz_cnt = 0;' + LineEnding +
+      'static size_t _delsafe_fuzz_cap = 0;' + LineEnding +
+      'static int _delsafe_fuzz_tracking = 0;' + LineEnding +
+      'static void _delsafe_fuzz_record(void* p) {' + LineEnding +
+      '    if (!p || !_delsafe_fuzz_tracking) return;' + LineEnding +
+      '    if (_delsafe_fuzz_cnt >= _delsafe_fuzz_cap) {' + LineEnding +
+      '        size_t nc = _delsafe_fuzz_cap ? (_delsafe_fuzz_cap * 2) : 256;' + LineEnding +
+      '        void** np = (void**)realloc(_delsafe_fuzz_ptrs, nc * sizeof(void*));' + LineEnding +
+      '        if (!np) return;' + LineEnding +
+      '        _delsafe_fuzz_ptrs = np;' + LineEnding +
+      '        _delsafe_fuzz_cap = nc;' + LineEnding +
+      '    }' + LineEnding +
+      '    _delsafe_fuzz_ptrs[_delsafe_fuzz_cnt++] = p;' + LineEnding +
+      '}' + LineEnding +
+      'static void _delsafe_fuzz_unrecord(void* p) {' + LineEnding +
+      '    if (!p || !_delsafe_fuzz_tracking) return;' + LineEnding +
+      '    for (size_t i = _delsafe_fuzz_cnt; i > 0; i--) {' + LineEnding +
+      '        if (_delsafe_fuzz_ptrs[i - 1] == p) {' + LineEnding +
+      '            _delsafe_fuzz_ptrs[i - 1] = _delsafe_fuzz_ptrs[--_delsafe_fuzz_cnt];' + LineEnding +
+      '            return;' + LineEnding +
+      '        }' + LineEnding +
+      '    }' + LineEnding +
+      '}' + LineEnding +
+      'static void* _delsafe_fuzz_malloc(size_t sz) {' + LineEnding +
+      '    void* p = malloc(sz);' + LineEnding +
+      '    _delsafe_fuzz_record(p);' + LineEnding +
+      '    return p;' + LineEnding +
+      '}' + LineEnding +
+      'static void* _delsafe_fuzz_calloc(size_t n, size_t sz) {' + LineEnding +
+      '    void* p = calloc(n, sz);' + LineEnding +
+      '    _delsafe_fuzz_record(p);' + LineEnding +
+      '    return p;' + LineEnding +
+      '}' + LineEnding +
+      'static void* _delsafe_fuzz_realloc(void* p, size_t sz) {' + LineEnding +
+      '    if (sz == 0) { _delsafe_fuzz_unrecord(p); return realloc(p, 0); }' + LineEnding +
+      '    void* np = realloc(p, sz);' + LineEnding +
+      '    if (np) {' + LineEnding +
+      '        if (p) _delsafe_fuzz_unrecord(p);' + LineEnding +
+      '        _delsafe_fuzz_record(np);' + LineEnding +
+      '    }' + LineEnding +
+      '    return np;' + LineEnding +
+      '}' + LineEnding +
+      'static void _delsafe_fuzz_free(void* p) {' + LineEnding +
+      '    if (!p) return;' + LineEnding +
+      '    _delsafe_fuzz_unrecord(p);' + LineEnding +
+      '    free(p);' + LineEnding +
+      '}' + LineEnding +
+      'static void _delsafe_fuzz_begin_iter(void) {' + LineEnding +
+      '    _delsafe_fuzz_cnt = 0;' + LineEnding +
+      '    _delsafe_fuzz_tracking = 1;' + LineEnding +
+      '}' + LineEnding +
+      'static void _delsafe_fuzz_end_iter(void) {' + LineEnding +
+      '    _delsafe_fuzz_tracking = 0;' + LineEnding +
+      '    for (size_t i = 0; i < _delsafe_fuzz_cnt; i++) {' + LineEnding +
+      '        free(_delsafe_fuzz_ptrs[i]);' + LineEnding +
+      '    }' + LineEnding +
+      '    _delsafe_fuzz_cnt = 0;' + LineEnding +
+      '}' + LineEnding +
+      '#define malloc(sz) _delsafe_fuzz_malloc(sz)' + LineEnding +
+      '#define calloc(n, sz) _delsafe_fuzz_calloc((n), (sz))' + LineEnding +
+      '#define realloc(p, sz) _delsafe_fuzz_realloc((p), (sz))' + LineEnding +
+      '#define free(p) _delsafe_fuzz_free(p)';
+
+    SL.Insert(InsertIdx, TrackerCode);
+    ModifiedBase := SL.Text;
+  finally
+    SL.Free;
+  end;
+
   Driver := LineEnding +
     '/* === DelSafe Integrated Fuzz Harness === */' + LineEnding +
+    '#undef malloc' + LineEnding +
+    '#undef calloc' + LineEnding +
+    '#undef realloc' + LineEnding +
+    '#undef free' + LineEnding +
     '#include <stddef.h>' + LineEnding +
     '#include <stdint.h>' + LineEnding +
     '#include <stdio.h>' + LineEnding +
@@ -94,7 +216,9 @@ begin
       '        if (got < n) n = got;' + LineEnding +
       '    }' + LineEnding +
       '    fclose(f);' + LineEnding +
+      '    _delsafe_fuzz_begin_iter();' + LineEnding +
       BuildInvokeStmt(EntryName, EntryKind, 'buf', 'n') + LineEnding +
+      '    _delsafe_fuzz_end_iter();' + LineEnding +
       '    free(buf);' + LineEnding +
       '    return 0;' + LineEnding +
       '}' + LineEnding + LineEnding +
@@ -112,12 +236,14 @@ begin
     Driver := Driver +
       'int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {' + LineEnding +
       '    if (!data && size > 0) return 0;' + LineEnding +
+      '    _delsafe_fuzz_begin_iter();' + LineEnding +
       BuildInvokeStmt(EntryName, EntryKind, 'data', 'size') + LineEnding +
+      '    _delsafe_fuzz_end_iter();' + LineEnding +
       '    return 0;' + LineEnding +
       '}' + LineEnding;
   end;
 
-  Result := BaseCCode + Driver;
+  Result := ModifiedBase + Driver;
 end;
 
 function RunFuzzHarness(const BaseCCode, ModuleName, EntryName, BaseOutDir: string;
