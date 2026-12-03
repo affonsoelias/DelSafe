@@ -62,20 +62,20 @@ When invoked with `--emit-json-diag` (or `--emit-json-diagnostics`), the compile
 - **`E0002`:** Invalid executable block name (entry block must be `program Main;`).
 - **`E0004`:** Non-exhaustive `match` (missing variant coverage for an `enum`, `Result`, or `Option`).
 - **`E0005`:** Module name mismatch (`module <Name>;` does not match filename `<Name>.dels`).
-- **`E0061`:** Wrong number of arguments in function or constructor call.
+- **`E0061`:** Wrong number of arguments in function, constructor, or variadic `extern c` call (at least one fixed parameter is required).
 - **`E0301`:** Compile-time division by zero.
-- **`E0308`:** Type mismatch in assignment, comparison, or return expression.
+- **`E0308`:** Type mismatch in assignment, comparison, return expression, implicit `CStr -> String` conversion (use `CStrToString`), invalid `union` field/constructor usage, or variadic marker `...` on a non-`extern c` function.
 - **`E0309`:** Constant array index out of bounds.
 - **`E0310`:** Loop control statement (`break` / `continue`) used outside a loop.
-- **`E0312`:** Unsafe low-level pointer operation (`ptr^`, `ptr[i]`, `PtrFromAddr<T>(addr)`, or integer/unrelated-pointer `as` cast) used outside an `unsafe ... end unsafe;` block.
+- **`E0312`:** Unsafe low-level operation (`ptr^`, `ptr[i]`, `PtrFromAddr<T>(addr)`, `VolatileRead`/`VolatileWrite`, `SpanFromPtr<T>`, pointer `Atomic*<T>`, reading `union` fields, or integer/unrelated-pointer `as` cast) used outside an `unsafe ... end unsafe;` block.
 - **`E0369`:** Invalid binary or unary operation for the operand type.
 - **`E0382`:** Use of moved value (*Use-After-Move*).
 - **`E0384`:** Attempt to reassign an immutable `let` variable or `const`.
 - **`E0412`:** Unrecognized type identifier.
-- **`E0425`:** Unresolved variable or function identifier in scope.
+- **`E0425`:** Unresolved variable, type, or function identifier in scope (including calling an undeclared foreign symbol without a typed `extern c` / `extern pascal` signature).
 - **`E0502`:** Mutable borrow conflict with active shared borrows.
 - **`E0603`:** Access to a private (`priv`) module/unit member from outside its module.
-- **`E0950`:** Hosted/heap/OS construct (`String`, dynamic `array of T`, `map`, `Box<T>`, `async`/`spawn`/`await`, `try`/`raise`, capturing closure, `initialization`/`finalization`, module initializer, dynamic FFI, or hosted built-in) used in `--freestanding` mode.
+- **`E0950`:** Hosted/heap/OS construct (`String`, dynamic `array of T`, `map`, `Box<T>`, `async`/`spawn`/`await`, `try`/`raise`, capturing closure, `initialization`/`finalization`, module initializer, dynamic shared FFI library, or hosted built-in such as `CStrToString`/`StringAsCStr`) used in `--freestanding` mode (`.a`/`.lib`/`"static"` archives remain permitted).
 - **`E0951`:** Unsupported instruction or wrong operand count in C99 freestanding inline `asm` (move complex assembly to `.s` via `extern asm`).
 - **`E9991` / `E9992`:** Release SHA-256 verification failure or missing release checksum during `delsafec upgrade`.
 

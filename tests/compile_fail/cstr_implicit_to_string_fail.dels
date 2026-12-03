@@ -1,0 +1,15 @@
+// expect-error: E0308
+module cstr_implicit_to_string_fail;
+
+cdecl function GetRawCStr() return CStr is
+begin
+    return nil;
+end GetRawCStr;
+
+program Main;
+var
+    s: String;
+begin
+    s := GetRawCStr();
+    PrintLn(s);
+end cstr_implicit_to_string_fail.

@@ -41,7 +41,7 @@ The official DelSafe compiler (`delsafec`) is implemented in **Free Pascal** as 
 - **`uDelSafeAST.pas`**: AST node hierarchy (`TASTModule`, `TASTRecordDecl`, `TASTEnumDecl`, `TASTFunction`, `TASTProgramBlock`, statements, and expressions).
 - **`uDelSafeParser.pas`**: Hand-written recursive-descent parser for Units (`interface`/`implementation`), generics, tuples, lambdas, `match` guards, contracts, and mandatory typed `end <construct>;` closers, including trailing attribute forwarding across `const`/`type` sections.
 - **`uDelSafeCfg.pas`** & **`uDelSafeDerives.pas`**: `@cfg(...)` inactive AST branch pruning (including `@cfg(freestanding)`, `@cfg(hosted)`, and `@cfg(profile = "...")`) and automatic `[derive(Debug, JSON, Clone, Equals)]` code synthesis.
-- **`uDelSafeSymbols.pas`** & **`uDelSafeTypeChecker.pas`**: Lexical symbol tables, strict typing, `let` immutability, monomorphization, UFCS resolution, `match` exhaustiveness checking, and `--freestanding` semantic enforcement (`E0950`).
+- **`uDelSafeSymbols.pas`** & **`uDelSafeTypeChecker.pas`**: Lexical symbol tables, strict typing (`CChar`..`CULong`, strict `E0425` typed-`extern` enforcement, `CStr`/`String` isolation, C variadics), `let` immutability, monomorphization, UFCS resolution, `match` exhaustiveness checking, and `--freestanding` semantic enforcement (`E0950`).
 - **`uDelSafeBorrowChecker.pas`**: Static ownership analyzer tracking `vsOwned`, `vsMoved`, `vsBorrowedShared`, `vsBorrowedMut`, disjoint field borrows, partial moves, and LIFO RAII `Drop` emission (`E0382`, `E0502`).
 
 ### Optimization, Caching & Code Generation
@@ -49,13 +49,13 @@ The official DelSafe compiler (`delsafec`) is implemented in **Free Pascal** as 
 - **`uDelSafeIncremental.pas`**: SHA-256 transitive dependency graph caching under `.delsafe/cache/build/` (`--incremental`).
 - **`uDelSafeEmitterPascal.pas`**: Emits idiomatic Object Pascal programs and `--unit` files (plus shared `uDelSafeRuntime.pas`), bare-metal `--unit --freestanding` units (no `SysUtils`, `DelSafePanic` contract/assertion lowering), and Pas2JS (`--target=js`) code.
 - **`uDelSafeEmitterC.pas`**: Emits portable C99 (plus `wasm32` target via Clang), Win32/POSIX threads, atomics, channels, bare-metal `--unit --freestanding` paired `.h`/`.c` zero-libc units (`static` private isolation, `DelSafePanic`), and conservative `-masm=intel` inline `asm` lowering (`E0951`).
-- **`uDelSafeToolchain.pas`**: Cross-platform host detection for `fpc`, GCC/MSYS2 UCRT64, `clang`, `lld`, `pkg-config`, `pas2js`, and transitive Windows DLL bundling.
+- **`uDelSafeToolchain.pas`**: Cross-platform host detection for `fpc`, GCC/MSYS2 UCRT64, `clang`, `lld`, `pkg-config`, `pas2js`, direct `.a`/`.lib` static archive linking, and transitive Windows DLL bundling.
 
 ### Developer Tooling & Ecosystem Subsystems
 - **`uDelSafeProject.pas`** & **`uDelSafeRegistry.pas`**: `delsafe.json` manifest, `delsafe.lock` lockfiles, `delsafec new`, `pkg` commands (`add`, `add-sys`, `add-fpc`, `audit`, `search`, `publish`).
 - **`uDelSafeLSP.pas`** & **`uDelSafeJSONDiag.pas`**: Language Server Protocol engine (`delsafec lsp`) and `--emit-json-diag` schema output.
 - **`uDelSafeFormatter.pas`**, **`uDelSafeLinter.pas`**, & **`uDelSafeDoc.pas`**: Canonical formatter (`fmt`), static linter (`lint` rules `L001`–`L007` with 3-level `delsafe.json` + `lint.overrides` + `@allow(...)` config, recursive directory scanning, and `--fix`), and HTML/Markdown/doctest generator (`doc`).
-- **`uDelSafeBenchmark.pas`**, **`uDelSafeProfiler.pas`**, & **`uDelSafeHeaderGen.pas`**: Multi-backend benchmark harness (`bench`), heap leak profiler (`profile`), and C/C++ header emitter (`emit-header`).
+- **`uDelSafeBenchmark.pas`**, **`uDelSafeProfiler.pas`**, & **`uDelSafeHeaderGen.pas`**: Multi-backend benchmark harness (`bench`), heap leak profiler (`profile`), and complete C99/C++ header emitter (`emit-header` supporting `DELSAFE_STDCALL`, `@repr(C)`/`packed`/`@align`, `union`, fixed arrays, `cfn` pointers, `DelSafeSpan_<T>`, literal `#define`s, variadics `, ...`, and `@link_name`).
 - **`uDelSafeUpgrade.pas`** & **`uDelSafeBootstrap.pas`**: Self-updater with SHA-256 verification and atomic rollback (`upgrade` / `channel`), plus Stage 1–3 self-hosting bootstrapper (`bootstrap`).
 
 ---

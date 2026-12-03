@@ -1053,6 +1053,58 @@ Begin
             (LowLib = 'shell32') Or (LowLib = 'ole32') Or (LowLib = 'pthread');
 End;
 
+Function IsStaticArchivePath(Const S: String): Boolean;
+Var
+  Ext: string;
+Begin
+  Ext := LowerCase(ExtractFileExt(Trim(S)));
+  Result := (Ext = '.a') Or (Ext = '.lib');
+End;
+
+Function ResolveStaticArchivePath(Const RawPath, BaseSourceFile: String): String;
+Var
+  T, Cand, RootDir, DummyCfg: string;
+Begin
+  T := Trim(RawPath);
+  If T = '' Then Exit('');
+  If FileExists(T) Then Exit(ExpandFileName(T));
+  If BaseSourceFile <> '' Then
+  Begin
+    Cand := IncludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(BaseSourceFile))) + T;
+    If FileExists(Cand) Then Exit(ExpandFileName(Cand));
+  End;
+  Cand := IncludeTrailingPathDelimiter(GetCurrentDir) + T;
+  If FileExists(Cand) Then Exit(ExpandFileName(Cand));
+  RootDir := '';
+  DummyCfg := '';
+  If FindProjectRoot(RootDir, DummyCfg) Then
+  Begin
+    Cand := IncludeTrailingPathDelimiter(RootDir) + T;
+    If FileExists(Cand) Then Exit(ExpandFileName(Cand));
+  End;
+  Result := T;
+End;
+
+Procedure CollectExternOrLinkLib(Const RawLib, BaseSourceFile: String;
+                                 EffLibs, EffLibDirs, AutoSysLibs: TStringList);
+Var
+  T, ResolvedArch, NormLib: string;
+Begin
+  T := Trim(RawLib);
+  If (T = '') Or SameText(T, 'static') Then Exit;
+  If IsStaticArchivePath(T) Then
+  Begin
+    ResolvedArch := ResolveStaticArchivePath(T, BaseSourceFile);
+    AddUniqueLprStr(EffLibs, ResolvedArch);
+    If ExtractFileDir(ResolvedArch) <> '' Then
+      AddUniqueLprStr(EffLibDirs, ExtractFileDir(ResolvedArch));
+    Exit;
+  End;
+  NormLib := NormalizeExternLibName(T);
+  If Not IsBuiltinCrtOrOsLib(NormLib) Then
+    AddUniqueLprStr(AutoSysLibs, NormLib);
+End;
+
 Procedure CompileFile(Const SourceFile: String; Const TargetMode: String; CheckOnly
                       , DumpASTOnly: Boolean; Const OutputExeName: String;
                       SilentBanner: Boolean; Incremental: Boolean = False;
@@ -1309,7 +1361,20 @@ If Assigned(GlobalExtraCFlags) Then
 If Assigned(GlobalLibDirs) Then
   For I := 0 To GlobalLibDirs.Count - 1 Do AddUniqueLprStr(EffLibDirs, GlobalLibDirs[I]);
 If Assigned(GlobalLibs) Then
-  For I := 0 To GlobalLibs.Count - 1 Do AddUniqueLprStr(EffLibs, GlobalLibs[I]);
+Begin
+  For I := 0 To GlobalLibs.Count - 1 Do
+  Begin
+    If IsStaticArchivePath(GlobalLibs[I]) Then
+    Begin
+      SysLibName := ResolveStaticArchivePath(GlobalLibs[I], SourceFile);
+      AddUniqueLprStr(EffLibs, SysLibName);
+      If ExtractFileDir(SysLibName) <> '' Then
+        AddUniqueLprStr(EffLibDirs, ExtractFileDir(SysLibName));
+    End
+    Else
+      AddUniqueLprStr(EffLibs, GlobalLibs[I]);
+  End;
+End;
 If Assigned(GlobalPascalUnitPaths) Then
   For I := 0 To GlobalPascalUnitPaths.Count - 1 Do AddUniqueLprStr(EffPasUnits, GlobalPascalUnitPaths[I]);
 
@@ -1318,18 +1383,10 @@ Begin
   If TASTFunction(ModuleNode.Functions[I]).IsExtern And
      (TASTFunction(ModuleNode.Functions[I]).ExternAbi = 'c') And
      (TASTFunction(ModuleNode.Functions[I]).ExternLib <> '') Then
-  Begin
-    NormLib := NormalizeExternLibName(TASTFunction(ModuleNode.Functions[I]).ExternLib);
-    If Not IsBuiltinCrtOrOsLib(NormLib) Then
-      AddUniqueLprStr(AutoSysLibs, NormLib);
-  End;
+    CollectExternOrLinkLib(TASTFunction(ModuleNode.Functions[I]).ExternLib, SourceFile, EffLibs, EffLibDirs, AutoSysLibs);
 End;
 For I := 0 To ModuleNode.LinkDirectives.Count - 1 Do
-Begin
-  NormLib := NormalizeExternLibName(ModuleNode.LinkDirectives[I]);
-  If Not IsBuiltinCrtOrOsLib(NormLib) Then
-    AddUniqueLprStr(AutoSysLibs, NormLib);
-End;
+  CollectExternOrLinkLib(ModuleNode.LinkDirectives[I], SourceFile, EffLibs, EffLibDirs, AutoSysLibs);
 
 If ((Assigned(GlobalSystemLibs) And (GlobalSystemLibs.Count > 0)) Or
     (Assigned(GlobalPascalPackages) And (GlobalPascalPackages.Count > 0)) Or

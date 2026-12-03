@@ -1,0 +1,123 @@
+module ffi_repr_varargs_linkname_test;
+
+import Strings;
+
+const
+    ABI_MAGIC: Int32 = $1234;
+    ABI_FLAG: Bool = true;
+
+type
+    @repr(C)
+    AlignedRec = record
+        tag: UInt8;
+        val: UInt32;
+    end record;
+
+    @repr(C, packed)
+    PackedRec = record
+        tag: UInt8;
+        val: UInt32;
+    end record;
+
+    @align(8)
+    RawWord = union
+        as_u32: UInt32;
+        bytes: array[4] of UInt8;
+    end union;
+
+    BinaryOp = cdecl function(Int32, Int32) return Int32;
+
+@link_name("strlen")
+extern c function c_str_len(s: CStr) return USize;
+
+@link_name("sprintf")
+extern c function c_sprintf(buf: ^CChar; fmt: CStr; ...) return CInt;
+
+@link_name("delsafe_custom_add")
+export cdecl function CustomAdd(a: CInt; b: CInt) return CInt is
+begin
+    return a + b;
+end CustomAdd;
+
+export stdcall function StdSum(a: Int32; b: Int32) return Int32 is
+begin
+    return a + b;
+end StdSum;
+
+export cdecl function InvokeOp(op: BinaryOp; x: Int32; y: Int32) return Int32 is
+begin
+    return op(x, y);
+end InvokeOp;
+
+export cdecl function SumSpanBytes(buf: Span<UInt8>) return UInt32 is
+var
+    i: Int32;
+    acc: UInt32;
+begin
+    acc := 0;
+    i := 0;
+    while i < (buf.len as Int32) do
+        acc := acc + (buf[i] as UInt32);
+        i := i + 1;
+    end while;
+    return acc;
+end SumSpanBytes;
+
+cdecl function MulCallback(a: Int32; b: Int32) return Int32 is
+begin
+    return a * b;
+end MulCallback;
+
+program Main;
+var
+    aRec: AlignedRec;
+    pRec: PackedRec;
+    w: RawWord;
+    fmtBuf: array[64] of CChar;
+    nWritten: CInt;
+    rawLen: USize;
+    sOut: String;
+    arr: array[3] of UInt8;
+begin
+    // ABI layout verification: @repr(C) uses C padding (8 bytes) vs @repr(C, packed) (5 bytes)
+    Assert(SizeOf(AlignedRec) = 8, "@repr(C) AlignedRec should be 8 bytes with C alignment");
+    Assert(SizeOf(PackedRec) = 5, "@repr(C, packed) PackedRec should be 5 bytes");
+    Assert(AlignOf(RawWord) = 8, "@align(8) RawWord alignment should be 8 bytes");
+    Assert(SizeOf(RawWord) >= 4, "@align(8) RawWord should hold 4-byte union payload");
+    Assert(ABI_MAGIC = 4660, "Hex constant should equal 4660");
+    Assert(ABI_FLAG = true, "Bool constant should be true");
+
+    aRec.tag := 7;
+    aRec.val := 99;
+    pRec.tag := 1;
+    pRec.val := 42;
+    Assert((aRec.val + pRec.val) = 141, "Record field arithmetic mismatch");
+
+    w.as_u32 := 0;
+    unsafe
+        w.bytes[0] := 42;
+        Assert(w.bytes[0] = 42, "Union byte write mismatch");
+    end unsafe;
+
+    // @link_name + extern c without explicit library name (portable CRT linking)
+    rawLen := c_str_len(StringAsCStr("DelSafe"));
+    Assert(rawLen = 7, "@link_name strlen mismatch");
+
+    // C variadic extern function (sprintf)
+    nWritten := c_sprintf(@fmtBuf[0], StringAsCStr("%s-%d"), StringAsCStr("ok"), 65 as CInt);
+    Assert(nWritten = 5, "Variadic sprintf byte count mismatch");
+    sOut := CStrToString(@fmtBuf[0]);
+    Assert(sOut = "ok-65", "Variadic sprintf output mismatch");
+
+    // Exported functions + callback + Span<UInt8>
+    Assert(CustomAdd(15, 27) = 42, "@link_name export cdecl function call mismatch");
+    Assert(StdSum(10, 20) = 30, "export stdcall function call mismatch");
+    Assert(InvokeOp(MulCallback, 6, 7) = 42, "cfn callback invocation mismatch");
+
+    arr[0] := 10;
+    arr[1] := 20;
+    arr[2] := 35;
+    Assert(SumSpanBytes(SpanFromArray(arr)) = 65, "Span<UInt8> sum mismatch");
+
+    PrintLn("ffi_repr_varargs_linkname_test: PASS");
+end ffi_repr_varargs_linkname_test.

@@ -1,0 +1,12 @@
+// expect-error: E0425
+module undeclared_foreign_fn_fail;
+
+import c "<math.h>";
+
+program Main;
+var
+    x: Float64;
+begin
+    x := undeclared_c_math_helper(2.0);
+    PrintLn("unreachable");
+end undeclared_foreign_fn_fail.

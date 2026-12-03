@@ -1,0 +1,12 @@
+// expect-error: E0308
+module variadic_non_extern_fail;
+
+function BadVariadic(a: Int32; ...) return Int32 is
+begin
+    return a;
+end BadVariadic;
+
+program Main;
+begin
+    PrintLn("should not compile");
+end variadic_non_extern_fail.

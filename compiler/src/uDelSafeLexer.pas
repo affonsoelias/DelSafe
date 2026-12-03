@@ -528,7 +528,13 @@ begin
         if PeekChar = '.' then
         begin
           ReadChar;
-          Result := CreateToken(tokDotDot, '..', StartLine, StartCol);
+          if PeekChar = '.' then
+          begin
+            ReadChar;
+            Result := CreateToken(tokEllipsis, '...', StartLine, StartCol);
+          end
+          else
+            Result := CreateToken(tokDotDot, '..', StartLine, StartCol);
         end
         else
           Result := CreateToken(tokDot, '.', StartLine, StartCol);

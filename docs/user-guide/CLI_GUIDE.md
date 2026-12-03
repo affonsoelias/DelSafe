@@ -355,10 +355,12 @@ clang --target=x86_64-none-elf -std=c99 -ffreestanding -masm=intel -mcmodel=smal
 
 ### `delsafec emit-header <file.dels> [-o <output.h>]`
 Generates an **ANSI C99 / C++ compatible** header (`.h`) with `extern "C"` linkage containing:
-- Include guards (`#ifndef DELSAFE_<MODULE>_H`);
-- Cross-platform export macro (`DELSAFE_API` / `__declspec(dllexport)`);
-- Exported `struct` definitions with C types (`int32_t`, `double`, `bool`, etc.);
-- Prototypes for all functions marked `export cdecl function ...`, preserving original doc comments (`///`).
+- Include guards (`#ifndef DELSAFE_<MODULE>_H`) and `<stdint.h>`, `<stdbool.h>`, `<stddef.h>`;
+- Portable ABI/visibility macros (`DELSAFE_API` for `dllexport`/`dllimport`/`visibility`, `DELSAFE_STDCALL`, `DELSAFE_PACKED`, `DELSAFE_ALIGNED(n)`, `DELSAFE_NORETURN`);
+- Exported compile-time literal constants as `#define NAME VALUE`;
+- `DelSafeSpan_<T>` struct definitions for `Span<T>` / `Slice<T>` parameters and fields;
+- Exported `struct` and `union` definitions (including `packed` / `@repr(C)` / `@align(N)` and fixed-size array fields such as `uint8_t bytes[4]`), `enum`, and `cfn` callback typedefs/parameters;
+- Prototypes for all exported `cdecl` / `stdcall` functions (respecting `@link_name`, `borrow`/`mut borrow` C99-aligned parameters, variadic `, ...`, `@noreturn`, and doc comments `///`).
 
 ---
 
@@ -508,7 +510,7 @@ You can also specify these flags directly on the CLI:
 - `-I <dir>`: Add search path for DelSafe modules and C headers.
 - `-Fu <dir>`: Add search path for Free Pascal units (`.pas`/`.ppu`).
 - `-L <dir>`: Add native library search folder (`-L` GCC, `-Fl` FPC).
-- `-l <lib>`: Link with a system/external library (e.g., `-lraylib`, `-lws2_32`).
+- `-l <lib>`: Link with a system/external library or direct static archive (`.a` / `.lib`, e.g., `-lraylib`, `-llibtiny.a`).
 - `--c-source <file.c>`: Compile an extra C source file into the executable.
 - `--shared-lib <file.dll/.so>`: Copy a shared library to the output directory.
 - `--lib` or `--shared`: Build as a **shared dynamic library** (`.dll` on Windows, `.so` on Linux/macOS) exporting `cdecl` symbols.

@@ -220,6 +220,7 @@ CallArg       ::= [ "take" | "borrow" | "mut borrow" ] Expr
 - Boolean: `Bool` (`true` or `false`)
 - Text: `Char` and `String` (managed/deterministic memory)
 - Pointer-Sized Integers & Raw Strings: `USize`, `ISize`, `CStr`
+- C ABI Scalar Aliases: `CChar` (`char`), `CShort` (`short`), `CInt` (`int`), `CUInt` (`unsigned int`), `CLong` (`long` — 4 bytes Windows LLP64 / 8 bytes Linux & macOS LP64), `CULong` (`unsigned long`)
 - Empty / Unit: `Void`
 
 ### 4.2 Built-In Monadic, View & Concurrency Types
@@ -245,35 +246,37 @@ CallArg       ::= [ "take" | "borrow" | "mut borrow" ] Expr
 
 ## 5. First-Class Interoperability (Pascal & C FFI)
 
-DelSafe integrates natively with Free Pascal units and C99 headers with **Zero-Boilerplate** auto-import:
+DelSafe integrates natively with Free Pascal units and C99 headers/libraries with **explicit typed foreign contracts** (calling an undeclared foreign symbol raises `E0425` — there is no silent `Float64` fallback):
 
 ### 5.1 Importing Free Pascal Units (`import pascal`)
-Consume any unit from the Free Pascal or Lazarus ecosystem (`SysUtils`, `Classes`, `DateUtils`, `Math`, etc.):
+Consume any unit from the Free Pascal or Lazarus ecosystem (`SysUtils`, `Classes`, `DateUtils`, `Math`, etc.) by importing the unit and declaring typed `extern pascal` signatures:
 
 ```delsafe
 module PascalExample;
 
 import pascal SysUtils;
-import pascal DateUtils;
+
+extern pascal function GetTickCount64() return UInt64;
 
 program Main;
 var
     t: UInt64;
 begin
-    // Direct call without manual extern declarations:
     t := GetTickCount64();
     PrintLn("System tick: %d", t);
 end PascalExample.
 ```
 
-### 5.2 Importing C Headers and Libraries (`import c`)
-Include standard C library headers or third-party C libraries directly:
+### 5.2 Importing C Headers and Libraries (`import c` & `extern c`)
+Include C library headers, link libraries (or `.a`/`.lib` static archives), and bind C functions with exact C-ABI scalar/pointer types:
 
 ```delsafe
 module CExample;
 
 import c "<math.h>";
 import link "-lm";
+
+extern c function sqrt(x: Float64) return Float64;
 
 program Main;
 var
@@ -283,6 +286,15 @@ begin
     PrintLn("Square root of 25.0 = %f", root_val);
 end CExample.
 ```
+
+### 5.3 C-ABI Hardening, Layout, Variadics, `@link_name`, Static Archives & Headers
+
+- **`@repr(C)` & `@repr(C, packed)`:** Enforces C-ABI struct padding (`{$PACKRECORDS C}` in FPC, natural C struct in C99) or byte-packed layout (`packed record` / `__attribute__((packed))`).
+- **Safe `CStr` / `String` Boundary:** Borrowed `CStr` does not implicitly convert to owned `String` (`E0308`); cross explicitly via hosted `CStrToString(cs)` (`nil`-safe `""`) and `StringAsCStr(borrow s)`.
+- **C Variadic Declarations (`...`):** Trailing `...` on `extern c` functions (`cdecl; varargs;` in FPC, `, ...` in C99; requires `extern c` with `E0308` and >= 1 fixed parameter with `E0061`).
+- **`@link_name("c_symbol")` & `export stdcall`:** Maps a DelSafe routine name to an exact external/exported linker symbol (`__asm__` with automatic `_` prefix under `__APPLE__` in C99; `external ... name` / `public name` / `exports` in FPC). `export stdcall` emits `DELSAFE_STDCALL` in C and `{$IFDEF WINDOWS}stdcall{$ELSE}cdecl{$ENDIF}` in FPC.
+- **Static Archive Linking (`.a` / `.lib`):** Declaring `import link "path/to/libfoo.a";` or `extern c "libfoo.a"` resolves archives relative to source/CWD/project root (`{$LINKLIB}` + `-Fl` in FPC; direct archive arguments without `-l` or `pkg-config` in GCC/Clang) and is allowed in `--freestanding` mode.
+- **Complete Header Emission (`delsafec emit-header`):** Generates C99/C++ headers with `DELSAFE_API`, `DELSAFE_STDCALL`, `DELSAFE_PACKED`, `DELSAFE_ALIGNED(n)`, `DELSAFE_NORETURN`, exported literal `#define` constants, `DelSafeSpan_<T>` views, `struct`/`union` fixed arrays, `cfn` callback typedefs/params, C99-aligned `borrow`/`mut borrow` params, `, ...`, and `@link_name` symbol names.
 
 ---
 
@@ -351,7 +363,7 @@ DelSafe supports systems programming, drivers, and bare-metal kernels while pres
 
 ### 9.1 Low-Level Types, Attributes, Intrinsics & Casts
 - **Pointer-Sized & C-String Types:** `USize`, `ISize`, `CStr` (null-terminated 0-based C string / `PChar`), and raw pointers `^T` / `Pointer`.
-- **Memory Layout & Unions:** `packed record` / `packed union` / `@packed`, `@align(N)` (power-of-two on records, unions, variables, and routines), `@section("...")`, `AlignOf(T)` / `AlignOf<T>()`, and `OffsetOf(RecordType, field)`. POD `union` types allow safe direct top-level field writes while gating field reads inside `unsafe` (`E0312`).
+- **Memory Layout & Unions:** `@repr(C)`, `@repr(C, packed)`, `packed record` / `packed union` / `@packed`, `@align(N)` (power-of-two on records, unions, variables, and routines), `@section("...")`, `AlignOf(T)` / `AlignOf<T>()`, and `OffsetOf(RecordType, field)`. POD `union` types allow safe direct top-level field writes while gating field reads inside `unsafe` (`E0312`).
 - **Bit Manipulation:** `BitMask(w)`, `BitTest(v, b)`, `BitSet(v, b)`, `BitClear(v, b)`, `BitExtract(v, lsb, w)`, and `BitInsert(v, lsb, w, val)`.
 - **Zero-Allocation Views (`Span<T>` / `Slice<T>`):** Bounds-checked non-owning views created via `SpanFromArray` / `.AsSpan()`, `unsafe { SpanFromPtr<T>(ptr, len) }`, and `SubSpan` / `.SubSpan()`, supporting `for x in span`, `s[i]`, `.len`, and `.ptr`.
 - **Routine Attributes & C-ABI Callbacks:** `@noreturn`, `@naked` (asm-only ISR/boot stubs), and zero-overhead `cdecl` / `extern c` function pointer types usable inside `packed record`, fixed arrays, and hardware dispatch tables.
@@ -363,7 +375,7 @@ DelSafe supports systems programming, drivers, and bare-metal kernels while pres
 
 ### 9.2 Freestanding / Bare-Metal Profile (`--freestanding`)
 - **Activation & Conditional Compilation:** Activated via `--freestanding` on the CLI or `"profile": "freestanding"` in `delsafe.json` (overridable via `--hosted` / `--no-freestanding`). Source blocks may query `@cfg(freestanding)`, `@cfg(hosted)`, or `@cfg(profile = "freestanding")`.
-- **Semantic Restrictions (`E0950`):** Forbids managed `String`, dynamic `array of T`, `map`, `Box<T>`, `Task<T>`, `Channel<T>`, `async`/`await`/`spawn`, `try`/`raise`, capturing lambdas, `initialization`/`finalization`, module variable initializers, dynamic FFI libraries, and hosted OS/stdlib built-ins.
+- **Semantic Restrictions (`E0950`):** Forbids managed `String`, dynamic `array of T`, `map`, `Box<T>`, `Task<T>`, `Channel<T>`, `async`/`await`/`spawn`, `try`/`raise`, capturing lambdas, `initialization`/`finalization`, module variable initializers, dynamic FFI libraries, and hosted OS/stdlib built-ins (including `CStrToString` / `StringAsCStr`), while permitting static archives (`.a` / `.lib` / `"static"`).
 - **Contract & Panic Lowering:** Pre/post-conditions (`require`/`ensure`) and `Assert` route to `DelSafePanic(msg, fileName, line)`, implemented by the kernel (`export cdecl procedure DelSafePanic`).
 - **Modular Bare-Metal Emission (`--unit --freestanding`):**
   - **Free Pascal:** Emits `{$mode fpc}{$modeswitch result}{$H-}{$asmmode intel}{$assertions off}{$implicitexceptions off}` with direct `uses` only (no `SysUtils`).

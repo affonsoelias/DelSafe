@@ -1,0 +1,10 @@
+// expect-error: E0061
+module variadic_too_few_args_fail;
+
+@link_name("printf")
+extern c function c_printf(fmt: CStr; ...) return CInt;
+
+program Main;
+begin
+    c_printf();
+end variadic_too_few_args_fail.

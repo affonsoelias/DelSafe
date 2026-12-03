@@ -440,6 +440,7 @@ type
     CfgCondition: string;
     IsPacked: Boolean;
     IsUnion: Boolean;
+    IsReprC: Boolean;
     AlignBytes: Integer;
     constructor Create(ALine, ACol: Integer; const AName: string);
     destructor Destroy; override;
@@ -557,12 +558,14 @@ type
     IsAsync: Boolean;
     IsExport: Boolean;
     IsCdecl: Boolean;
+    IsVariadic: Boolean;
     IsNoReturn: Boolean;
     IsNaked: Boolean;
     InlineMode: string;        // 'always', 'never', ''
     IsCold: Boolean;
     AlignBytes: Integer;
     SectionName: string;
+    LinkName: string;
     CfgCondition: string;
     LintAllows: TStringList;
     ExternAbi: string;
@@ -1735,6 +1738,7 @@ begin
   CfgCondition := '';
   IsPacked := False;
   IsUnion := False;
+  IsReprC := False;
   AlignBytes := 0;
 end;
 
@@ -1984,12 +1988,14 @@ begin
   IsAsync := False;
   IsExport := False;
   IsCdecl := False;
+  IsVariadic := False;
   IsNoReturn := False;
   IsNaked := False;
   InlineMode := '';
   IsCold := False;
   AlignBytes := 0;
   SectionName := '';
+  LinkName := '';
   CfgCondition := '';
   LintAllows := TStringList.Create;
   ExternAbi := 'c';

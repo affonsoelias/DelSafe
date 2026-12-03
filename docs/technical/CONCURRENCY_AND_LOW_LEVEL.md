@@ -58,7 +58,7 @@ An `async` routine compiles to a task-returning wrapper (`specialize TDelSafeTas
   ```bash
   clang --target=x86_64-none-elf -std=c99 -ffreestanding -masm=intel -mcmodel=small -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -fno-stack-protector -fno-pic -fno-pie -O1 -c
   ```
-- **Compile-Time Guards (`E0950` / `E0951`)**: `E0950` rejects managed `String`, dynamic `array of T`, `map`, `Box<T>`, `async`/`spawn`/`await`, `try`/`except`, capturing closures, `initialization`/`finalization`, module variable initializers, external dynamic libraries, and hosted stdlib/OS built-ins. `E0951` rejects unsupported instructions or wrong operand counts in C99 freestanding inline `asm` blocks.
+- **Compile-Time Guards (`E0950` / `E0951`)**: `E0950` rejects managed `String`, dynamic `array of T`, `map`, `Box<T>`, `async`/`spawn`/`await`, `try`/`except`, capturing closures, `initialization`/`finalization`, module variable initializers, external dynamic libraries (while permitting `.a`/`.lib`/`"static"` archives), and hosted stdlib/OS built-ins (including `CStrToString` / `StringAsCStr`). `E0951` rejects unsupported instructions or wrong operand counts in C99 freestanding inline `asm` blocks.
 
 ---
 
@@ -90,8 +90,15 @@ Guard architecture-specific instructions (e.g., `rdtsc`, x86 registers) with `@c
 
 ---
 
-## 5. Native Ecosystem Integration (`pkg-config`, MSYS2 & `fppkg`)
+## 5. Native Ecosystem Integration & FFI ABI Lowering
 
-1. **`pkg-config` & `extern c "<lib>"`:** When `extern c "sqlite3"` or `--sys-lib=sqlite3` (or `"system_libs"` in `delsafe.json`) is present, `uDelSafeToolchain.pas` queries `pkg-config --cflags --libs` and injects include/library flags for both C99 and FPC backends.
-2. **Transitive Windows MSYS2 DLL Bundling:** By default (`--bundle-dlls`, `"bundle_dlls": true`), `BundleMSYS2Dlls` inspects linked DLL imports and copies required runtime DLLs (e.g. `libsqlite3-0.dll`) alongside the output executable. Pass `--no-bundle-dlls` to disable.
-3. **Free Pascal Packages (`--fpc-pkg` / `delsafec pkg add-fpc`):** Discovers unit paths from `fppkg` and Lazarus Online Package Manager (OPM) and registers them in `"pascal_packages"`.
+1. **Strict Typed Foreign Signatures (`E0425`) & C-ABI Scalar Lowering:** Calling an undeclared foreign function raises `E0425` (no silent `Float64` fallback). `CChar`, `CShort`, `CInt`, `CUInt`, `CLong`, and `CULong` lower directly to C99 types (`char`..`unsigned long`) and exact FPC equivalents (`ShortInt`, `SmallInt`, `LongInt`, `LongWord`, plus LLP64/LP64-aware `TDelSafeCLong`/`TDelSafeCULong`). Hosted `CStrToString` / `StringAsCStr` handle `CStr`/`String` conversion explicitly (`E0308` rejects implicit conversion).
+2. **`@repr(C)` Layout, C Variadics, `@link_name`, & `stdcall`:**
+   - `@repr(C)` emits `{$PUSH}{$PACKRECORDS C}`...`{$POP}` in FPC and standard C structs in C99; `@repr(C, packed)` emits `packed record` / `__attribute__((packed))`.
+   - Trailing `...` on `extern c` functions (`E0308` if non-`extern c`; `E0061` if 0 fixed params) emits `, ...` in C99 and `cdecl; varargs;` with portable CRT linkage (`{$IFDEF WINDOWS}'msvcrt'{$ELSE}'c'{$ENDIF}`) in FPC.
+   - `@link_name("sym")` emits prototype-level `__asm__("sym")` (`_sym` under `#ifdef __APPLE__`) in C99 and `external ... name` / `public name` / `exports` in FPC. `export stdcall` places `DELSAFE_STDCALL` between return type and identifier in C99 and `{$IFDEF WINDOWS}stdcall{$ELSE}cdecl{$ENDIF}` in FPC.
+3. **Static Archive Linking (`.a` / `.lib`):** `delsafec.lpr` (`IsStaticArchivePath`, `ResolveStaticArchivePath`, `CollectExternOrLinkLib`) resolves `.a`/`.lib` paths from `import link`, `extern c`, or `-l` against source dir, CWD, or project root without invoking `pkg-config` or stripping `lib`, emitting `{$LINKLIB <name>}` + `-Fl"<dir>"` for FPC and passing `"<path>"` directly in GCC/Clang (`FormatCLibFlags` in `uDelSafeToolchain.pas`).
+4. **`delsafec emit-header` (`uDelSafeHeaderGen.pas`):** Emits C99/C++ headers with `DELSAFE_API`, `DELSAFE_STDCALL`, `DELSAFE_PACKED`, `DELSAFE_ALIGNED(n)`, `DELSAFE_NORETURN`, `#define` literal constants, `DelSafeSpan_<T>` views, `FormatCDeclarator` (fixed arrays and `cfn` pointers), unions/packed/aligned structs, C99-aligned `owBorrow`/`owMutBorrow` parameters, `, ...`, and `@link_name`.
+5. **`pkg-config` & `extern c "<lib>"`:** For dynamic/system libraries such as `extern c "sqlite3"` or `--sys-lib=sqlite3` (or `"system_libs"` in `delsafe.json`), `uDelSafeToolchain.pas` queries `pkg-config --cflags --libs` and injects include/library flags for both C99 and FPC backends.
+6. **Transitive Windows MSYS2 DLL Bundling:** By default (`--bundle-dlls`, `"bundle_dlls": true`), `BundleMSYS2Dlls` inspects linked DLL imports and copies required runtime DLLs (e.g. `libsqlite3-0.dll`) alongside the output executable. Pass `--no-bundle-dlls` to disable.
+7. **Free Pascal Packages (`--fpc-pkg` / `delsafec pkg add-fpc`):** Discovers unit paths from `fppkg` and Lazarus Online Package Manager (OPM) and registers them in `"pascal_packages"`.

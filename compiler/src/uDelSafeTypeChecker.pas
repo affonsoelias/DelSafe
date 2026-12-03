@@ -118,7 +118,6 @@ type
     procedure SubstituteGenericInExpr(Expr: TASTExpr; GenericParams, ConcreteArgs: TStringList);
     procedure SubstituteGenericInStmts(Stmts: TASTNodeList; GenericParams, ConcreteArgs: TStringList);
     function HasForeignImports: Boolean;
-    function InferForeignFunctionReturnType(const FuncName: string): string;
     procedure CheckVisibility(AIsPublic: Boolean; const ASrcMod, ASymName: string; ALine, ACol: Integer);
     function IsModulePrefix(const APrefix: string; out AModName: string): Boolean;
     function MatchesModuleName(const AImpName, ASrcMod: string): Boolean;
@@ -237,6 +236,8 @@ begin
   if (T = 'Int8') or (T = 'Int16') or (T = 'Int32') or (T = 'Int64') or
      (T = 'UInt8') or (T = 'UInt16') or (T = 'UInt32') or (T = 'UInt64') or
      (T = 'USize') or (T = 'ISize') or
+     (T = 'CChar') or (T = 'CShort') or (T = 'CInt') or (T = 'CUInt') or
+     (T = 'CLong') or (T = 'CULong') or
      (T = 'Float32') or (T = 'Float64') or (T = 'Bool') or (T = 'Char') or
      (T = 'Pointer') or (T = 'CStr') or (Pos('^', T) = 1) or (Pos('cfn(', T) = 1) then
     Exit(True);
@@ -363,6 +364,8 @@ begin
   Result := (T = 'Int8') or (T = 'Int16') or (T = 'Int32') or (T = 'Int64') or
             (T = 'UInt8') or (T = 'UInt16') or (T = 'UInt32') or (T = 'UInt64') or
             (T = 'USize') or (T = 'ISize') or
+            (T = 'CChar') or (T = 'CShort') or (T = 'CInt') or (T = 'CUInt') or
+            (T = 'CLong') or (T = 'CULong') or
             (T = 'Float32') or (T = 'Float64');
 end;
 
@@ -374,6 +377,8 @@ begin
   Result := (T = 'Int8') or (T = 'Int16') or (T = 'Int32') or (T = 'Int64') or
             (T = 'UInt8') or (T = 'UInt16') or (T = 'UInt32') or (T = 'UInt64') or
             (T = 'USize') or (T = 'ISize') or
+            (T = 'CChar') or (T = 'CShort') or (T = 'CInt') or (T = 'CUInt') or
+            (T = 'CLong') or (T = 'CULong') or
             (T = 'IntLiteral');
 end;
 
@@ -2423,33 +2428,6 @@ begin
              ((FModule.CImports <> nil) and (FModule.CImports.Count > 0)));
 end;
 
-function TDelSafeTypeChecker.InferForeignFunctionReturnType(const FuncName: string): string;
-var
-  LowName: string;
-begin
-  LowName := LowerCase(FuncName);
-  if (LowName = 'sin') or (LowName = 'cos') or (LowName = 'tan') or
-     (LowName = 'sqrt') or (LowName = 'asin') or (LowName = 'acos') or
-     (LowName = 'atan') or (LowName = 'exp') or (LowName = 'ln') or
-     (LowName = 'log10') or (LowName = 'pow') or (LowName = 'floor') or
-     (LowName = 'ceil') or (LowName = 'now') then
-    Exit('Float64');
-
-  if (LowName = 'gettickcount64') or (LowName = 'gettickcount') then
-    Exit('UInt64');
-
-  if (LowName = 'inttostr') or (LowName = 'floattostr') or (LowName = 'booltostr') or
-     (LowName = 'timetostr') or (LowName = 'datetostr') or
-     (LowName = 'formatdatetime') then
-    Exit('String');
-
-  if (LowName = 'strtoint') or (LowName = 'strtointdef') or
-     (LowName = 'length') or (LowName = 'puts') or (LowName = 'printf') then
-    Exit('Int32');
-
-  Result := 'Float64';
-end;
-
 procedure TDelSafeTypeChecker.CheckVisibility(AIsPublic: Boolean; const ASrcMod, ASymName: string; ALine, ACol: Integer);
 var
   CurMod: string;
@@ -2877,15 +2855,8 @@ begin
 
     if not Assigned(Sym) then
     begin
-      // Transparent Interoperability:
-      // If Pascal units (import pascal) or C headers (import c) are imported,
-      // and the function is not local, allow direct invocation without manual extern!
       if HasForeignImports then
-      begin
-        for I := 0 to Call.Args.Count - 1 do
-          CheckExpr(TASTCallArg(Call.Args[I]).Expr);
-        Exit(InferForeignFunctionReturnType(Call.Callee));
-      end;
+        Error('E0425', Format('Undeclared foreign function "%s": declare its typed signature with "extern c" or "extern pascal"', [Call.Callee]), Call.Line, Call.Col);
 
       Error('E0425', Format('Function or type not found: "%s"', [Call.Callee]), Call.Line, Call.Col);
     end;
@@ -4117,6 +4088,30 @@ begin
       Exit('Void');
     end;
 
+    if SameText(Call.Callee, 'CStrToString') then
+    begin
+      if Call.GenericArgs.Count <> 0 then
+        Error('E0061', 'Function "CStrToString" does not take generic type arguments', Call.Line, Call.Col);
+      if Call.Args.Count <> 1 then
+        Error('E0061', 'Function "CStrToString" expects 1 argument (CStr)', Call.Line, Call.Col);
+      ArgType := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
+      if (ArgType <> 'CStr') and (ArgType <> '^Char') and (ArgType <> '^CChar') and (ArgType <> 'NilLiteral') then
+        Error('E0308', Format('Function "CStrToString" expects CStr (or ^Char / ^CChar / nil), got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('String');
+    end;
+
+    if SameText(Call.Callee, 'StringAsCStr') then
+    begin
+      if Call.GenericArgs.Count <> 0 then
+        Error('E0061', 'Function "StringAsCStr" does not take generic type arguments', Call.Line, Call.Col);
+      if Call.Args.Count <> 1 then
+        Error('E0061', 'Function "StringAsCStr" expects 1 argument (String)', Call.Line, Call.Col);
+      ArgType := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
+      if ArgType <> 'String' then
+        Error('E0308', Format('Function "StringAsCStr" expects String, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('CStr');
+    end;
+
     if Call.Callee = 'SocketCreate' then
     begin
       if Call.Args.Count <> 0 then
@@ -4373,20 +4368,35 @@ begin
     if Assigned(Sym.Node) and (Sym.Node is TASTFunction) then
     begin
       FuncNode := TASTFunction(Sym.Node);
-      if Call.Args.Count <> FuncNode.Params.Count then
+      if FuncNode.IsVariadic then
+      begin
+        if Call.Args.Count < FuncNode.Params.Count then
+          Error('E0061', Format('Variadic function "%s" expects at least %d argument(s), but got %d',
+            [FuncNode.Name, FuncNode.Params.Count, Call.Args.Count]), Call.Line, Call.Col);
+      end
+      else if Call.Args.Count <> FuncNode.Params.Count then
         Error('E0061', Format('Function "%s" expects %d arguments, but got %d',
           [FuncNode.Name, FuncNode.Params.Count, Call.Args.Count]), Call.Line, Call.Col);
 
       for I := 0 to Call.Args.Count - 1 do
       begin
         Arg := TASTCallArg(Call.Args[I]);
-        ExpectedType := NormalizeTypeName(TASTParam(FuncNode.Params[I]).TypeName);
-        AnnotateMonadExpr(Arg.Expr, ExpectedType);
-        ArgType := CheckExpr(Arg.Expr);
-        AnnotateMonadExpr(Arg.Expr, ExpectedType);
-        if not TypesAreCompatible(ExpectedType, ArgType) then
-          Error('E0308', Format('Argument %d of function "%s" expects "%s", but got "%s"',
-            [I + 1, FuncNode.Name, ExpectedType, ArgType]), Arg.Line, Arg.Col);
+        if I < FuncNode.Params.Count then
+        begin
+          ExpectedType := NormalizeTypeName(TASTParam(FuncNode.Params[I]).TypeName);
+          AnnotateMonadExpr(Arg.Expr, ExpectedType);
+          ArgType := CheckExpr(Arg.Expr);
+          AnnotateMonadExpr(Arg.Expr, ExpectedType);
+          if not TypesAreCompatible(ExpectedType, ArgType) then
+            Error('E0308', Format('Argument %d of function "%s" expects "%s", but got "%s"',
+              [I + 1, FuncNode.Name, ExpectedType, ArgType]), Arg.Line, Arg.Col);
+        end
+        else
+        begin
+          ArgType := CheckExpr(Arg.Expr);
+          if FFreestanding then
+            CheckFreestandingType(ArgType, Arg.Line, Arg.Col);
+        end;
       end;
       if FuncNode.IsAsync then
         Exit('Task<' + NormalizeTypeName(FuncNode.ReturnType) + '>');
@@ -4820,6 +4830,8 @@ begin
     else if (T1 = 'UInt64') or (T2 = 'UInt64') then Exit('UInt64')
     else if (T1 = 'USize') or (T2 = 'USize') then Exit('USize')
     else if (T1 = 'ISize') or (T2 = 'ISize') then Exit('ISize')
+    else if (T1 = 'CULong') or (T2 = 'CULong') then Exit('CULong')
+    else if (T1 = 'CLong') or (T2 = 'CLong') then Exit('CLong')
     else if (T1 = 'IntLiteral') and (T2 = 'IntLiteral') then Exit('IntLiteral')
     else if T1 = 'IntLiteral' then Exit(T2)
     else if T2 = 'IntLiteral' then Exit(T1)
@@ -5969,8 +5981,17 @@ begin
   FCurrentFunction := Func;
   if FFreestanding and Func.IsAsync then
     Error('E0950', Format('"async" routine "%s" requires OS threading/runtime and is forbidden in --freestanding mode', [Func.Name]), Func.Line, Func.Col);
-  if FFreestanding and Func.IsExtern and (Func.ExternLib <> '') and (Func.ExternAbi <> 'asm') then
+  if FFreestanding and Func.IsExtern and (Func.ExternLib <> '') and (Func.ExternAbi <> 'asm') and
+     (LowerCase(ExtractFileExt(Func.ExternLib)) <> '.a') and (LowerCase(ExtractFileExt(Func.ExternLib)) <> '.lib') and
+     (not SameText(Func.ExternLib, 'static')) then
     Error('E0950', Format('External dynamic library "%s" on "%s" is forbidden in --freestanding mode', [Func.ExternLib, Func.Name]), Func.Line, Func.Col);
+  if Func.IsVariadic then
+  begin
+    if not (Func.IsExtern and (Func.ExternAbi = 'c')) then
+      Error('E0308', Format('Variadic "..." parameters are only supported on "extern c" declarations (routine "%s")', [Func.Name]), Func.Line, Func.Col);
+    if Func.Params.Count = 0 then
+      Error('E0061', Format('Variadic "extern c" declaration "%s" requires at least one fixed parameter before "..."', [Func.Name]), Func.Line, Func.Col);
+  end;
   if Func.IsNoReturn and (not Func.IsProcedure) and (not SameText(Func.ReturnType, 'Void')) then
     Error('E0308', Format('"@noreturn" can only be applied to procedures (got return type "%s" on "%s")', [Func.ReturnType, Func.Name]), Func.Line, Func.Col);
   if Func.IsNaked then

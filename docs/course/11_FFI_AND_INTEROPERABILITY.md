@@ -38,16 +38,14 @@ In this chapter, you will learn the 5 levels of DelSafe interoperability, step-b
 
 ---
 
-## 🌟 Level 1: Zero-Boilerplate Auto-Import (No `extern` Required!)
+## 🌟 Level 1: Direct Header / Unit Imports (`import c` / `import pascal`) + Explicit Signatures
 
-In most systems languages, calling an external function requires manually copying C signatures, creating tedious header bindings, and maintaining fragile binding wrappers.
-
-In DelSafe, **standard libraries are auto-imported with zero boilerplate**.
+DelSafe simplifies linking external headers and Pascal units with minimal ceremony:
 
 ### How it Works:
-1. You write `import c "<header.h>";` for C standard library headers.
-2. You write `import pascal UnitName;` for Free Pascal / Delphi standard units.
-3. The DelSafe compiler **automatically resolves the symbol names, arguments, return types, and linkage** — with **ZERO manual `extern` declarations**!
+1. You write `import c "<header.h>";` (or `import link "<lib>";`) to include C headers and link libraries.
+2. You write `import pascal UnitName;` to add Free Pascal / Delphi units to `uses`.
+3. Foreign routines are declared with explicit typed **`extern c` / `extern pascal`** signatures (`E0425` is raised if an undeclared foreign symbol is called — there is no silent untyped fallback).
 
 ### Step-by-Step Practical Example:
 
@@ -56,13 +54,14 @@ Create `interop_auto.dels`:
 ```delsafe
 module interop_auto;
 
-// 1. Auto-import Free Pascal standard units
+// 1. Import Free Pascal and C99 units/headers
 import pascal SysUtils;
-import pascal DateUtils;
-
-// 2. Auto-import C99 standard library headers
 import c "<math.h>";
-import c "<stdio.h>";
+
+// 2. Declare exact typed FFI signatures (strictly type-checked; no silent fallback)
+extern pascal function GetTickCount64() return UInt64;
+extern c function sin(x: Float64) return Float64;
+extern c function sqrt(x: Float64) return Float64;
 
 program Main;
 var
@@ -71,9 +70,9 @@ var
     sin_result: Float64;
     hypotenuse: Float64;
 begin
-    PrintLn("=== ZERO-BOILERPLATE INTEROP DEMO ===");
+    PrintLn("=== C99 & PASCAL INTEROP DEMO ===");
 
-    // Step 1: Call Free Pascal's SysUtils.GetTickCount64() directly:
+    // Step 1: Call Free Pascal's GetTickCount64():
     start_ticks := GetTickCount64();
     PrintLn("System uptime ticks: " + IntToStr(Int32(start_ticks)));
 
@@ -86,7 +85,7 @@ begin
     hypotenuse := sqrt(9.0 + 16.0); // sqrt(25) = 5.0
     PrintLn("C sqrt(3^2 + 4^2) = " + FloatToStr(hypotenuse));
 
-    PrintLn("\nSuccess: C and Pascal called with zero manual binding lines!");
+    PrintLn("\nSuccess: C and Pascal called with typed zero-overhead ABI!");
 end interop_auto.
 ```
 
@@ -122,21 +121,64 @@ When consuming **custom C libraries, third-party DLLs (`.dll`, `.so`, `.dylib`),
 // Format:
 // extern c ["optional_library_name"] (function Name(params) return Type; | procedure Name(params);)
 
-// Case A: Standard C runtime (libc / msvcrt)
-extern c function puts(s: String) return Int32;
+// Case A: Standard C runtime (portable: msvcrt on Windows, libc on Linux/macOS)
+extern c function puts(s: CStr) return CInt;
 
-// Case B: Dynamic shared library (.dll / .so)
-extern c "sqlite3" function sqlite3_libversion() return String;
-extern c "raylib" procedure InitWindow(width, height: Int32; title: String);
+// Case B: Dynamic shared library (.dll / .so / .dylib)
+extern c "sqlite3" function sqlite3_libversion() return CStr;
+extern c "raylib" procedure InitWindow(width, height: CInt; title: CStr);
 ```
 
 ### 2. Calling Conventions: `cdecl` vs `stdcall`
 
-By default, `extern c` uses the standard **`cdecl`** calling convention. For Windows Win32 APIs, specify `stdcall`:
+By default, `extern c` uses the standard **`cdecl`** calling convention. For Windows Win32 APIs, specify `stdcall` (on exports, `export stdcall` emits `DELSAFE_STDCALL` in C headers/sources and `stdcall` on Windows / `cdecl` elsewhere in FPC):
 
 ```delsafe
 extern c "kernel32" stdcall function GetCurrentProcessId() return UInt32;
+
+export stdcall function StdSum(a: Int32; b: Int32) return Int32 is
+begin
+    return a + b;
+end StdSum;
 ```
+
+### 3. Safe `CStr` vs. `String` Ownership Boundaries
+
+DelSafe strictly separates borrowed C strings (`CStr`, mapped to `const char*` / `PChar`) from managed, RAII-owned `String` values. Implicitly assigning or returning a `CStr` into a `String` raises compile error **`E0308`**. Instead, cross the boundary explicitly (available in hosted mode):
+- **`StringAsCStr(borrow s)`**: Yields a temporary borrowed `CStr` pointing to `s`'s null-terminated buffer without heap allocation.
+- **`CStrToString(cs)`**: Copies a null-terminated `CStr` into a fresh owned DelSafe `String` (`nil` safely becomes `""`).
+
+```delsafe
+var rawVer: CStr := sqlite3_libversion();
+var verStr: String := CStrToString(rawVer); // Fresh owned copy
+puts(StringAsCStr(borrow verStr));          // Zero-copy borrowed view to C
+```
+
+### 4. `@repr(C)` Layout, C Variadics (`...`), `@link_name`, & Static Archives (`.a`/`.lib`)
+
+- **C Struct Layout (`@repr(C)` / `@repr(C, packed)`):** Guarantees C-compatible field alignment and padding across both C99 and Free Pascal (`{$PUSH}{$PACKRECORDS C}` / `packed record`):
+  ```delsafe
+  type
+      @repr(C)
+      CAlignedHeader = record
+          tag: UInt8;
+          val: UInt32; // C natural padding (8 bytes total)
+      end record;
+
+      @repr(C, packed)
+      CPackedPacket = record
+          tag: UInt8;
+          val: UInt32; // Byte-packed (5 bytes total)
+      end record;
+  ```
+- **C Variadic Declarations (`...`):** Declare variadic `extern c` functions using trailing `...` (at least one fixed parameter is required; non-`extern c` variadic functions raise `E0308` and missing fixed args raise `E0061`):
+  ```delsafe
+  @link_name("sprintf")
+  extern c function c_sprintf(buf: ^CChar; fmt: CStr; ...) return CInt;
+  ```
+  DelSafe emits `, ...` in C99 and `cdecl; varargs;` with portable CRT linkage (`'msvcrt'` on Windows / `'c'` on POSIX) in Free Pascal.
+- **Symbol Aliasing (`@link_name("c_symbol")`):** Expose an idiomatic DelSafe name while binding to an exact C/linker symbol on both `extern c` imports (`__asm__` in C99, `external ... name` in FPC) and `export` definitions (`__asm__` in C99, `public name` / `exports` in FPC, and Mach-O `_` prefixing automatically handled on macOS).
+- **Static Archive Linking (`.a` / `.lib`):** Link static native archives directly with `import link "path/to/libtiny.a";` and `extern c "libtiny.a" ...;` (permitted even in `--freestanding` mode; resolved relative to the source file, CWD, or project root via `{$LINKLIB ...}` + `-Fl` in FPC and direct archive path arguments without `-l` or `pkg-config` in GCC/Clang).
 
 ---
 
@@ -146,23 +188,25 @@ When interfacing with C, types map directly according to the C ABI without conve
 
 | DelSafe Type | C99 Native Type | Notes |
 | :--- | :--- | :--- |
-| `Int8` | `int8_t` / `signed char` | Exact 8-bit signed integer |
-| `Int16` | `int16_t` / `short` | Exact 16-bit signed integer |
-| `Int32` | `int32_t` / `int` | Standard 32-bit integer |
-| `Int64` | `int64_t` / `long long` | Exact 64-bit signed integer |
-| `UInt8` (`Byte`) | `uint8_t` / `unsigned char` | Raw byte / unsigned 8-bit |
-| `UInt16` | `uint16_t` / `unsigned short` | Unsigned 16-bit |
-| `UInt32` | `uint32_t` / `unsigned int` | Unsigned 32-bit |
-| `UInt64` | `uint64_t` / `unsigned long long` | Unsigned 64-bit |
-| `Float32` | `float` | 32-bit single precision |
-| `Float64` | `double` | 64-bit double precision |
-| `Bool` | `bool` / `int` | Boolean (`1` or `0`) |
-| `String` | `const char*` / `PChar` | Null-terminated UTF-8 string pointer (hosted) |
-| `CStr` | `const char*` / `PChar` | Freestanding/FFI C-string pointer (0-based indexing) |
-| `USize` / `ISize` | `uintptr_t` / `intptr_t` | Pointer-sized unsigned/signed integers (`PtrUInt` / `PtrInt` in FPC) |
+| `CChar` | `char` | Platform C character (`ShortInt` in FPC) |
+| `CShort` | `short` | Platform C short signed integer (`SmallInt` in FPC) |
+| `CInt` / `CUInt` | `int` / `unsigned int` | Native C `int` / `unsigned int` (`LongInt` / `LongWord` in FPC) |
+| `CLong` / `CULong` | `long` / `unsigned long` | Target-ABI `long`: 4 bytes on Windows LLP64, 8 bytes on Linux/macOS LP64 (`TDelSafeCLong`/`TDelSafeCULong`) |
+| `Int8` / `UInt8` (`Byte`) | `int8_t` / `uint8_t` | Exact 8-bit signed/unsigned integer |
+| `Int16` / `UInt16` (`Word`) | `int16_t` / `uint16_t` | Exact 16-bit signed/unsigned integer |
+| `Int32` / `UInt32` | `int32_t` / `uint32_t` | Exact 32-bit signed/unsigned integer |
+| `Int64` / `UInt64` | `int64_t` / `uint64_t` | Exact 64-bit signed/unsigned integer |
+| `Float32` / `Float64` | `float` / `double` | 32-bit / 64-bit IEEE 754 floating point |
+| `Bool` | `bool` | C99 `_Bool` / `bool` |
+| `String` | `const char*` / `PChar` | Managed UTF-8 string (use `StringAsCStr` / `CStrToString` at C boundaries) |
+| `CStr` | `const char*` / `PChar` | Borrowed FFI/freestanding C-string pointer (0-based indexing; never implicitly converts to `String`) |
+| `USize` / `ISize` | `uintptr_t` / `intptr_t` (`size_t` in headers) | Pointer-sized unsigned/signed integers (`PtrUInt` / `PtrInt` in FPC) |
 | `^T` / `Pointer` | `T*` / `void*` | Typed and untyped raw pointers (`unsafe` boundary for deref/casts) |
-| `packed record` | `struct __attribute__((packed))` | Exact hardware/ABI layout (`packed record` in FPC) |
-| `Ptr` | `void*` | Raw memory address pointer |
+| `@repr(C)` `record` | `struct { ... }` | Standard C struct alignment (`{$PACKRECORDS C}` in FPC) |
+| `@repr(C, packed)` / `packed record` | `struct { ... } __attribute__((packed))` | Unpadded ABI layout (`packed record` in FPC) |
+| `union` / `packed union` | `union { ... }` | Overlapping ABI layout (`case Integer of` in FPC; field reads gated by `unsafe`) |
+| `cdecl function(...) return T` | `T (*)(...)` | Zero-overhead C-ABI function pointer callback (no closure heap thunk) |
+| `Span<T>` / `Slice<T>` | `DelSafeSpan_<T>` (`{ T* ptr; size_t len; }`) | Non-owning contiguous view ABI-compatible across both backends |
 
 ---
 
@@ -225,7 +269,7 @@ end custom_pascal.
 
 Interoperability in DelSafe is **bidirectional**. You can write high-performance, memory-safe algorithms in DelSafe and export them to external ecosystems:
 
-### Step 1: Write your DelSafe library with `export cdecl`
+### Step 1: Write your DelSafe library with `export cdecl`, `@repr(C)`, `@link_name`
 
 Create `algorithms.dels`:
 
@@ -234,28 +278,42 @@ module algorithms;
 
 interface
 
-export cdecl function ComputeHash(data: String) return UInt32;
-export cdecl function FastMultiply(a, b: Int32) return Int32;
+const
+    ALGO_VERSION: Int32 = 2;
+
+type
+    @repr(C)
+    DigestChunk = record
+        bytes: array[4] of UInt8;
+        tag: UInt32;
+    end record;
+
+    BinaryOp = cdecl function(Int32, Int32) return Int32;
+
+@link_name("algo_compute_hash")
+export cdecl function ComputeHash(data: CStr) return UInt32;
+export cdecl function FastMultiply(op: BinaryOp; a, b: Int32) return Int32;
 
 implementation
 
-export cdecl function ComputeHash(data: String) return UInt32 is
+@link_name("algo_compute_hash")
+export cdecl function ComputeHash(data: CStr) return UInt32 is
 var
     hash: UInt32;
     i: Int32;
 begin
     hash := 5381;
     i := 0;
-    while i < Int32(Length(data)) do
+    while data[i] <> '\0' do
         hash := ((hash * 33) + UInt32(Ord(data[i])));
         i := i + 1;
     end while;
     return hash;
 end ComputeHash;
 
-export cdecl function FastMultiply(a, b: Int32) return Int32 is
+export cdecl function FastMultiply(op: BinaryOp; a, b: Int32) return Int32 is
 begin
-    return a * b;
+    return op(a, b);
 end FastMultiply;
 
 end algorithms.
@@ -269,13 +327,7 @@ Run the DelSafe header generator:
 delsafec emit-header algorithms.dels -o include/algorithms.h
 ```
 
-Output:
-```text
-C header (C99/C++) generated successfully:
-  --> include/algorithms.h
-```
-
-Inspect `include/algorithms.h`:
+`emit-header` generates complete C99/C++ headers with `DELSAFE_API` (`dllexport`/`dllimport`/`visibility`), `DELSAFE_STDCALL`, `DELSAFE_PACKED`, `DELSAFE_ALIGNED(n)`, `DELSAFE_NORETURN`, exported literal `#define` constants, fixed array fields (`uint8_t bytes[4]`), `cfn` function-pointer typedefs/parameters, `DelSafeSpan_<T>` views, `union` declarations, `@link_name` symbol names, `, ...` variadics, and C99-aligned `borrow`/`mut borrow` parameter types:
 
 ```c
 #ifndef DELSAFE_ALGORITHMS_H
@@ -283,25 +335,31 @@ Inspect `include/algorithms.h`:
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#ifdef _WIN32
-  #define DELSAFE_EXPORT __declspec(dllexport)
-#else
-  #define DELSAFE_EXPORT __attribute__((visibility("default")))
-#endif
+/* DELSAFE_API, DELSAFE_STDCALL, DELSAFE_PACKED, DELSAFE_ALIGNED, DELSAFE_NORETURN macros ... */
 
-DELSAFE_EXPORT uint32_t ComputeHash(const char* data);
-DELSAFE_EXPORT int32_t FastMultiply(int32_t a, int32_t b);
+#define ALGO_VERSION 2
+
+typedef struct {
+    uint8_t bytes[4];
+    uint32_t tag;
+} DigestChunk;
+
+typedef int32_t (*BinaryOp)(int32_t, int32_t);
+
+DELSAFE_API uint32_t algo_compute_hash(const char* data);
+DELSAFE_API int32_t FastMultiply(BinaryOp op, int32_t a, int32_t b);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif // DELSAFE_ALGORITHMS_H
+#endif /* DELSAFE_ALGORITHMS_H */
 ```
 
 ### Step 3: Consuming from C or C++
@@ -313,11 +371,13 @@ Now any standard C or C++ application can include `algorithms.h` and link direct
 #include <stdio.h>
 #include "algorithms.h"
 
-int main() {
-    uint32_t hash = ComputeHash("DelSafe");
-    int32_t prod = FastMultiply(6, 7);
+static int32_t my_mul(int32_t x, int32_t y) { return x * y; }
 
-    printf("Hash computed by DelSafe: %u\n", hash);
+int main(void) {
+    uint32_t hash = algo_compute_hash("DelSafe");
+    int32_t prod = FastMultiply(my_mul, 6, 7);
+
+    printf("Hash computed by DelSafe (v%d): %u\n", ALGO_VERSION, hash);
     printf("Multiplication: %d\n", prod);
     return 0;
 }
@@ -331,7 +391,7 @@ When linking external native libraries, `delsafec` provides familiar GNU/Clang C
 
 | Flag | Purpose | Example |
 | :--- | :--- | :--- |
-| `-l<lib>` | Link with a system or dynamic library | `delsafec app.dels -lsqlite3 -lraylib` |
+| `-l<lib>` | Link with a system/dynamic library or direct static archive (`.a`/`.lib`) | `delsafec app.dels -lsqlite3 -llibtiny.a` |
 | `-L<dir>` | Add directory to the library search path | `delsafec app.dels -L./libs -lmylib` |
 | `-I<dir>` | Add directory to C header search path | `delsafec app.dels -I./include` |
 | `-Fu<dir>` | Add Free Pascal unit search path | `delsafec app.dels -FuC:/lazarus/components` |
@@ -395,16 +455,16 @@ delsafec emit c src/kernel_entry.dels --unit --freestanding --out-dir=build/c
 
 When bridging between DelSafe and foreign code, follow these three golden rules:
 
-1. **Strings across boundaries:** DelSafe `String` values passed to C `extern c` routines are passed as null-terminated UTF-8 C strings (`const char*`).
+1. **Strings across boundaries (`CStr` vs. `String`):** Use `CStr` and `CInt`/`CLong`/`CChar` in `extern c` signatures; convert explicitly at the boundary with `StringAsCStr(borrow s)` and `CStrToString(cs)` (`E0308` prevents accidental implicit conversion).
 2. **Contracts on FFI:** Always attach `contract require` to foreign C functions that have constraints (e.g. non-null, valid bounds, positive numbers).
-3. **Memory Ownership:** Memory allocated by C (e.g. via `malloc`) should be freed by C (via `free`); memory managed by DelSafe's Borrow Checker is cleaned up automatically by DelSafe.
+3. **Memory Ownership & Layout:** Memory allocated by C (e.g. `malloc`) should be freed by C (`free`); memory managed by DelSafe's Borrow Checker is cleaned up automatically by DelSafe. Annotate shared FFI structs with `@repr(C)` or `@repr(C, packed)`.
 
 ---
 
 ## 🏁 Summary
-- **For standard math/system functions:** Use **Zero-Boilerplate** `import c "<header.h>"` and `import pascal UnitName`.
-- **For custom DLLs/libraries:** Declare explicitly with `extern c "libname" function ...`.
-- **For safety:** Protect foreign C routines with DelSafe `contract require`.
-- **For exporting:** Use `export cdecl` and generate C headers with `delsafec emit-header`.
+- **For headers and Pascal units:** Combine `import c "<header.h>"` / `import pascal UnitName` with strict typed `extern c` / `extern pascal` declarations (`E0425` catches undeclared foreign calls).
+- **For native C libraries & static archives:** Use `extern c "<lib>"` (with `@link_name`, `...` variadics, `@repr(C)`, and `import link "libfoo.a"` for `.a`/`.lib` static archives).
+- **For safety:** Protect foreign C routines with DelSafe `contract require` and explicit `CStrToString` / `StringAsCStr` conversions.
+- **For exporting:** Use `export cdecl` / `export stdcall` (`@link_name` optional) and generate complete C99/C++ headers with `delsafec emit-header`.
 
 ➡️ **Next:** **[Chapter 12: Modules, Multi-File Projects & Package Management](12_MODULES_PACKAGES_AND_DEPENDENCIES.md)**

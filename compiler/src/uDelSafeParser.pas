@@ -21,8 +21,10 @@ type
     IsNoReturn: Boolean;
     IsNaked: Boolean;
     IsPacked: Boolean;
+    IsReprC: Boolean;
     AlignBytes: Integer;
     SectionName: string;
+    LinkName: string;
     HasVis: Boolean;
     IsPublic: Boolean;
   end;
@@ -531,8 +533,10 @@ begin
   Attrs.IsNoReturn := False;
   Attrs.IsNaked := False;
   Attrs.IsPacked := False;
+  Attrs.IsReprC := False;
   Attrs.AlignBytes := 0;
   Attrs.SectionName := '';
+  Attrs.LinkName := '';
   Attrs.HasVis := False;
   Attrs.IsPublic := True;
 end;
@@ -549,8 +553,10 @@ begin
   Attrs.IsNoReturn := False;
   Attrs.IsNaked := False;
   Attrs.IsPacked := False;
+  Attrs.IsReprC := False;
   Attrs.AlignBytes := 0;
   Attrs.SectionName := '';
+  Attrs.LinkName := '';
   Attrs.HasVis := False;
   Attrs.IsPublic := True;
 end;
@@ -587,10 +593,14 @@ begin
     Dst.IsNaked := True;
   if Src.IsPacked then
     Dst.IsPacked := True;
+  if Src.IsReprC then
+    Dst.IsReprC := True;
   if Src.AlignBytes > 0 then
     Dst.AlignBytes := Src.AlignBytes;
   if Src.SectionName <> '' then
     Dst.SectionName := Src.SectionName;
+  if Src.LinkName <> '' then
+    Dst.LinkName := Src.LinkName;
   if Src.HasVis then
   begin
     Dst.HasVis := True;
@@ -690,6 +700,29 @@ begin
   else if SameText(AttrId, 'packed') then
   begin
     Attrs.IsPacked := True;
+  end
+  else if SameText(AttrId, 'repr') then
+  begin
+    Expect(tokLParen, 'Expected "(" after repr');
+    repeat
+      InlineVal := Expect(tokIdentifier, 'Expected layout mode inside @repr(...) (e.g., C, packed)').Value;
+      if SameText(InlineVal, 'C') then
+        Attrs.IsReprC := True
+      else if SameText(InlineVal, 'packed') then
+        Attrs.IsPacked := True
+      else
+        raise EDelSafeParserError.Create(Format('Unsupported @repr(...) argument "%s" (expected C or packed)', [InlineVal]), FCurTok.Line, FCurTok.Col);
+    until not Match(tokComma);
+    Expect(tokRParen, 'Expected ")" to close repr');
+  end
+  else if SameText(AttrId, 'link_name') then
+  begin
+    Expect(tokLParen, 'Expected "(" after link_name');
+    CondStr := Trim(Expect(tokStringLiteral, 'Expected symbol name string in @link_name("...")').Value);
+    if CondStr = '' then
+      raise EDelSafeParserError.Create('Symbol name in @link_name("...") cannot be empty', FCurTok.Line, FCurTok.Col);
+    Expect(tokRParen, 'Expected ")" to close link_name');
+    Attrs.LinkName := CondStr;
   end
   else if SameText(AttrId, 'align') then
   begin
@@ -993,6 +1026,7 @@ begin
           RecIsUnion := Check(tokIdentifier) and SameText(FCurTok.Value, 'union');
           RecDecl := ParseRecordDecl(TypeName, TLine, TCol, RecIsUnion);
           RecDecl.IsPacked := RecIsPacked;
+          RecDecl.IsReprC := CurrentAttrs.IsReprC or SectionAttrs.IsReprC;
           if CurrentAttrs.AlignBytes > 0 then
             RecDecl.AlignBytes := CurrentAttrs.AlignBytes
           else
@@ -1604,6 +1638,7 @@ begin
   Result.IsCold := Attrs.IsCold;
   Result.AlignBytes := Attrs.AlignBytes;
   Result.SectionName := Attrs.SectionName;
+  Result.LinkName := Attrs.LinkName;
   Result.CfgCondition := Attrs.CfgCondition;
   if Assigned(Attrs.LintAllows) then
     Result.LintAllows.AddStrings(Attrs.LintAllows);
@@ -1635,6 +1670,11 @@ begin
       if not Check(tokRParen) then
       begin
         repeat
+          if Match(tokEllipsis) then
+          begin
+            Result.IsVariadic := True;
+            Break;
+          end;
           Ownership := owNone;
           if Match(tokTake) then
             Ownership := owTake

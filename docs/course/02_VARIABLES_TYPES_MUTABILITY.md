@@ -80,6 +80,11 @@ DelSafe provides fixed-width scalar types with unambiguous bit sizes:
 
 ### Text
 - `String`: UTF-8 native dynamically managed string with copy-on-write optimizations.
+- `CStr`: Borrowed null-terminated C-string pointer (`const char*` / `PChar`, 0-based indexing). Use hosted `CStrToString(cs)` / `StringAsCStr(borrow s)` to cross safely between `CStr` and owned `String` (`E0308` rejects implicit conversion).
+
+### Pointer-Sized & C ABI Scalar Types
+- `USize` / `ISize`: Pointer-width unsigned and signed integers (`uintptr_t` / `intptr_t`, `PtrUInt` / `PtrInt` in FPC).
+- `CChar`, `CShort`, `CInt`, `CUInt`, `CLong`, `CULong`: Platform C-ABI scalars matching `char`, `short`, `int`, `unsigned int`, `long`, and `unsigned long` across C99 and Free Pascal (with `CLong`/`CULong` respecting Windows LLP64 4-byte vs. Linux/macOS LP64 8-byte ABI).
 
 ---
 

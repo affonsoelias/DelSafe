@@ -208,6 +208,12 @@ begin
   AddType('UInt64');
   AddType('USize');
   AddType('ISize');
+  AddType('CChar');
+  AddType('CShort');
+  AddType('CInt');
+  AddType('CUInt');
+  AddType('CLong');
+  AddType('CULong');
 
   // Floating-Point Types
   AddType('Float32');
@@ -266,6 +272,8 @@ begin
   FGlobalScope.Define(TSymbol.Create('WriteFence', skFunction, 'Void', 0, 0));
   FGlobalScope.Define(TSymbol.Create('CompilerFence', skFunction, 'Void', 0, 0));
   FGlobalScope.Define(TSymbol.Create('CpuRelax', skFunction, 'Void', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('CStrToString', skFunction, 'String', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('StringAsCStr', skFunction, 'CStr', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Inc', skFunction, 'Void', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Dec', skFunction, 'Void', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Trim', skFunction, 'String', 0, 0));

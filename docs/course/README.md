@@ -27,7 +27,7 @@ DelSafe combines the structural elegance and readability of Pascal with modern s
 | **[08. Error Handling (Result & Option)](08_ERROR_HANDLING_RESULT_OPTION.md)** | Safe Error Handling | Monadic handling, `Option<T>`, `Result<T, E>`, and `?` / `try` error propagation. |
 | **[09. Async/Await & Concurrency](09_ASYNC_AWAIT_AND_CONCURRENCY.md)** | Concurrent Systems | `async`, `spawn`, `await`, `yield`, OS threads (`Task<T>`), `Sync` (`AtomicInt32`, `Mutex`), and `Channel<T>`. |
 | **[10. Conditional Compilation & Optimizations](10_CONDITIONAL_COMPILATION_AND_OPTIMIZATIONS.md)** | Target & Low-Level Tuning | `@cfg`, `@inline`, `@cold`, Intel inline assembly (`asm ... end asm;`), and `comptime` / `--release`. |
-| **[11. FFI & Zero-Boilerplate Interop](11_FFI_AND_INTEROPERABILITY.md)** | Universal Bridges | `import c`, `import pascal`, `extern c`, `emit-header`, MSYS2/`pkg-config` (`--sys-lib`), and `fppkg`/`OPM` (`--fpc-pkg`). |
+| **[11. FFI & C-ABI Interoperability](11_FFI_AND_INTEROPERABILITY.md)** | Universal Bridges | `import c`, `import pascal`, typed `extern c`, C scalars (`CInt`/`CLong`), `@repr(C)`, variadics `...`, `@link_name`, `.a`/`.lib` static linking, `CStrToString`/`StringAsCStr`, `emit-header`, and MSYS2/`pkg-config`/`fppkg`. |
 | **[12. Modules, Projects & Packages](12_MODULES_PACKAGES_AND_DEPENDENCIES.md)** | Code Organization | Units, `pub`/`priv`, `delsafec new`, `delsafe.json`, `delsafec pkg` (`add`, `add-sys`, `add-fpc`), and `delsafe.lock`. |
 | **[13. Capstone Project](13_CAPSTONE_PROJECT.md)** | End-to-End System | Building an in-memory secure cache service with JSON serialization, contracts, and zero memory leaks. |
 

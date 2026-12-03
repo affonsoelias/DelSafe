@@ -1183,6 +1183,25 @@ begin
   end;
 end;
 
+function FormatCLibFlags(Libs: TStrings): string;
+var
+  I: Integer;
+  Item, Ext: string;
+begin
+  Result := '';
+  if not Assigned(Libs) then Exit;
+  for I := 0 to Libs.Count - 1 do
+  begin
+    Item := Trim(Libs[I]);
+    if Item = '' then Continue;
+    Ext := LowerCase(ExtractFileExt(Item));
+    if (Ext = '.a') or (Ext = '.lib') then
+      Result := Result + Format(' "%s"', [Item])
+    else
+      Result := Result + Format(' -l%s', [Item]);
+  end;
+end;
+
 function CompileWithGCC(const CSource, OutExe: string; var OutputLog: string; ReleaseMode: Boolean = False;
                         IncludePaths: TStrings = nil; ExtraCSources: TStrings = nil;
                         LibDirs: TStrings = nil; Libs: TStrings = nil; ExtraCFlags: TStrings = nil): Boolean;
@@ -1236,12 +1255,7 @@ begin
         ExtraLibs := ExtraLibs + Format(' -L"%s"', [Trim(LibDirs[I])]);
   end;
 
-  if Assigned(Libs) then
-  begin
-    for I := 0 to Libs.Count - 1 do
-      if Trim(Libs[I]) <> '' then
-        ExtraLibs := ExtraLibs + Format(' -l%s', [Trim(Libs[I])]);
-  end;
+  ExtraLibs := ExtraLibs + FormatCLibFlags(Libs);
 
   if ReleaseMode then
   begin
@@ -1319,12 +1333,7 @@ begin
         ExtraLibs := ExtraLibs + Format(' -L"%s"', [Trim(LibDirs[I])]);
   end;
 
-  if Assigned(Libs) then
-  begin
-    for I := 0 to Libs.Count - 1 do
-      if Trim(Libs[I]) <> '' then
-        ExtraLibs := ExtraLibs + Format(' -l%s', [Trim(Libs[I])]);
-  end;
+  ExtraLibs := ExtraLibs + FormatCLibFlags(Libs);
 
   if ReleaseMode then
   begin

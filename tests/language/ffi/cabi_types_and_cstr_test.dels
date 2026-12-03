@@ -1,0 +1,108 @@
+module cabi_types_and_cstr_test;
+
+import Strings;
+
+type
+    CStat = packed record
+        flag: CChar;
+        code: CShort;
+        status: CInt;
+        count: CUInt;
+        offset: CLong;
+        size: CULong;
+    end record;
+
+cdecl function InspectCStr(cs: CStr) return CInt is
+var
+    n: CInt;
+begin
+    n := 0;
+    while cs[n] <> '\0' do
+        n := n + 1;
+    end while;
+    return n;
+end InspectCStr;
+
+cdecl function EchoCStr(cs: CStr) return CStr is
+begin
+    return cs;
+end EchoCStr;
+
+cdecl function SumCLong(a: CLong; b: CULong) return CLong is
+begin
+    return a + (b as CLong);
+end SumCLong;
+
+@cfg(target_os = "windows")
+function ExpectedCLongSize() return Int32 is
+begin
+    return 4;
+end ExpectedCLongSize;
+
+@cfg(not(windows))
+function ExpectedCLongSize() return Int32 is
+begin
+    return 8;
+end ExpectedCLongSize;
+
+program Main;
+var
+    cc: CChar;
+    cs: CShort;
+    ci: CInt;
+    cui: CUInt;
+    cl: CLong;
+    cul: CULong;
+    st: CStat;
+    pci: ^CInt;
+    pcl: ^CLong;
+    ownedStr: String;
+    borrowedCs: CStr;
+    roundtripStr: String;
+    emptyStr: String;
+    cbLen: CInt;
+begin
+    Assert(SizeOf(CChar) = 1, "CChar must be 1 byte");
+    Assert(SizeOf(CShort) = 2, "CShort must be 2 bytes");
+    Assert(SizeOf(CInt) = 4, "CInt must be 4 bytes");
+    Assert(SizeOf(CUInt) = 4, "CUInt must be 4 bytes");
+    Assert(SizeOf(CLong) = SizeOf(CULong), "CLong and CULong sizes must match");
+    Assert(SizeOf(CLong) = ExpectedCLongSize(), "CLong size must match target ABI (4 on Windows LLP64, 8 on LP64)");
+
+    cc := -12;
+    cs := -1200;
+    ci := -42000;
+    cui := 90000;
+    cl := -123456;
+    cul := 654321;
+
+    Assert(SumCLong(cl, cul) = 530865, "SumCLong arithmetic mismatch");
+
+    st := CStat(cc, cs, ci, cui, cl, cul);
+    Assert(st.status = -42000, "CStat CInt field mismatch");
+    Assert(st.count = 90000, "CStat CUInt field mismatch");
+    Assert(st.offset = -123456, "CStat CLong field mismatch");
+    Assert(st.size = 654321, "CStat CULong field mismatch");
+
+    unsafe
+        pci := @ci;
+        pcl := @cl;
+        Assert(pci^ = -42000, "pointer to CInt deref failed");
+        Assert(pcl^ = -123456, "pointer to CLong deref failed");
+    end unsafe;
+
+    // Phase 65.3: Explicit String <-> CStr ownership boundaries
+    ownedStr := "DelSafe FFI";
+    borrowedCs := StringAsCStr(borrow ownedStr);
+    cbLen := InspectCStr(borrowedCs);
+    Assert(cbLen = 11, "InspectCStr(StringAsCStr(ownedStr)) length mismatch");
+
+    borrowedCs := EchoCStr(borrowedCs);
+    roundtripStr := CStrToString(borrowedCs);
+    Assert(Equals(borrow roundtripStr, borrow "DelSafe FFI"), "CStrToString roundtrip mismatch");
+
+    emptyStr := CStrToString(nil);
+    Assert(StrLen(borrow emptyStr) = 0, "CStrToString(nil) must return empty string");
+
+    PrintLn("cabi_types_and_cstr_test: OK");
+end cabi_types_and_cstr_test.

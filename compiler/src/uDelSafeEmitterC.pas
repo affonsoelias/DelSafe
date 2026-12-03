@@ -2761,6 +2761,8 @@ begin
   if (AName = 'Int8') or (AName = 'Int16') or (AName = 'Int32') or (AName = 'Int64') or
      (AName = 'UInt8') or (AName = 'UInt16') or (AName = 'UInt32') or (AName = 'UInt64') or
      (AName = 'USize') or (AName = 'ISize') or
+     (AName = 'CChar') or (AName = 'CShort') or (AName = 'CInt') or (AName = 'CUInt') or
+     (AName = 'CLong') or (AName = 'CULong') or
      (AName = 'Float32') or (AName = 'Float64') or (AName = 'Bool') or (AName = 'Char') or
      (AName = 'String') or (AName = 'CStr') or (AName = 'Pointer') then
     Exit(True);
@@ -3018,6 +3020,8 @@ begin
   Result := (T = 'Int8') or (T = 'Int16') or (T = 'Int32') or (T = 'Int64') or
             (T = 'UInt8') or (T = 'UInt16') or (T = 'UInt32') or (T = 'UInt64') or
             (T = 'USize') or (T = 'ISize') or
+            (T = 'CChar') or (T = 'CShort') or (T = 'CInt') or (T = 'CUInt') or
+            (T = 'CLong') or (T = 'CULong') or
             (T = 'IntLiteral');
   if (not Result) and Assigned(FModule) then
   begin
@@ -3870,6 +3874,8 @@ begin
       Exit(Call.GenericArgs[0]);
     if SameText(Call.Callee, 'VolatileWrite') then
       Exit('Void');
+    if SameText(Call.Callee, 'CStrToString') then Exit('String');
+    if SameText(Call.Callee, 'StringAsCStr') then Exit('CStr');
     if (SameText(Call.Callee, 'AtomicLoad') or SameText(Call.Callee, 'AtomicExchange') or
         SameText(Call.Callee, 'AtomicFetchAdd') or SameText(Call.Callee, 'AtomicFetchSub')) and
        (Call.GenericArgs.Count = 1) then
@@ -3993,6 +3999,12 @@ begin
   else if AType = 'UInt64' then Result := 'uint64_t'
   else if AType = 'USize' then Result := 'uintptr_t'
   else if AType = 'ISize' then Result := 'intptr_t'
+  else if AType = 'CChar' then Result := 'char'
+  else if AType = 'CShort' then Result := 'short'
+  else if AType = 'CInt' then Result := 'int'
+  else if AType = 'CUInt' then Result := 'unsigned int'
+  else if AType = 'CLong' then Result := 'long'
+  else if AType = 'CULong' then Result := 'unsigned long'
   else if AType = 'Float32' then Result := 'float'
   else if AType = 'Float64' then Result := 'double'
   else if AType = 'Char' then Result := 'char'
@@ -4621,9 +4633,12 @@ begin
       if Call.Args.Count = 1 then
       begin
         ArgType := ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr));
-        if (ArgType = 'Int32') or (ArgType = 'Int16') or (ArgType = 'Int8') or (ArgType = 'UInt16') or (ArgType = 'UInt8') then
+        if (ArgType = 'Int32') or (ArgType = 'Int16') or (ArgType = 'Int8') or (ArgType = 'UInt16') or (ArgType = 'UInt8') or
+           (ArgType = 'CChar') or (ArgType = 'CShort') or (ArgType = 'CInt') then
           Result := 'printf("%d' + ValF + '", ' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')'
-        else if (ArgType = 'Int64') or (ArgType = 'UInt64') or (ArgType = 'UInt32') then
+        else if (ArgType = 'Int64') or (ArgType = 'UInt64') or (ArgType = 'UInt32') or
+                (ArgType = 'CUInt') or (ArgType = 'CLong') or (ArgType = 'CULong') or
+                (ArgType = 'USize') or (ArgType = 'ISize') then
           Result := 'printf("%lld' + ValF + '", (long long)(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + '))'
         else if (ArgType = 'Float64') or (ArgType = 'Float32') then
           Result := 'printf("%f' + ValF + '", ' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')'
@@ -4992,6 +5007,10 @@ begin
     if SameText(Call.Callee, 'WriteFence') then Exit('DelSafeWriteFence()');
     if SameText(Call.Callee, 'CompilerFence') then Exit('DelSafeCompilerFence()');
     if SameText(Call.Callee, 'CpuRelax') then Exit('DelSafeCpuRelax()');
+    if SameText(Call.Callee, 'CStrToString') then
+      Exit(Format('DelSafeCStrToString((const char*)(%s))', [EmitExpr(TASTCallArg(Call.Args[0]).Expr)]));
+    if SameText(Call.Callee, 'StringAsCStr') then
+      Exit(Format('DelSafeStringAsCStr(%s)', [EmitExpr(TASTCallArg(Call.Args[0]).Expr)]));
 
     if (Call.Args.Count = 1) and IsTypeIdentifier(Call.Callee) and not IsEnumName(Call.Callee) and not IsRecordName(Call.Callee) then
     begin
@@ -7697,10 +7716,26 @@ begin
         ParamListStr := ParamListStr + ', ';
     end;
     if ParamListStr = '' then ParamListStr := 'void';
+    if Func.IsVariadic then
+      ParamListStr := ParamListStr + ', ...';
     ExportPrefix := '';
     if Func.IsNoReturn then ExportPrefix := '__attribute__((noreturn)) ';
-    if (Func.ExternAbi = 'asm') and (Func.ExternLib <> '') then
-      Emit(Format('%sextern %s %s(%s) __asm__("%s");', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, Func.ExternLib]))
+    if (Func.ExternAbi = 'asm') then
+    begin
+      if Func.LinkName <> '' then ModStr := Func.LinkName else ModStr := Func.ExternLib;
+      if ModStr <> '' then
+        Emit(Format('%sextern %s %s(%s) __asm__("%s");', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, ModStr]))
+      else
+        Emit(Format('%sextern %s %s(%s);', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr]));
+    end
+    else if Func.LinkName <> '' then
+    begin
+      Emit('#ifdef __APPLE__');
+      Emit(Format('%sextern %s %s(%s) __asm__("_%s");', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, Func.LinkName]));
+      Emit('#else');
+      Emit(Format('%sextern %s %s(%s) __asm__("%s");', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, Func.LinkName]));
+      Emit('#endif');
+    end
     else
       Emit(Format('%sextern %s %s(%s);', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr]));
     Emit('');
@@ -7745,7 +7780,11 @@ begin
     ExportPrefix := ExportPrefix + ModStr + ' ';
 
   if Func.IsExport then
+  begin
     ExportPrefix := ExportPrefix + 'DELSAFE_EXPORT ';
+    if SameText(Func.ExportAbi, 'stdcall') then
+      ExportPrefix := ExportPrefix + 'DELSAFE_STDCALL ';
+  end;
 
   if Func.IsAsync then
     Emit(Format('%s%s %s(%s) {', [ExportPrefix, EmitTypeRef('Task<' + Func.ReturnType + '>'), Func.Name, ParamListStr]))
@@ -8043,6 +8082,14 @@ begin
       Emit('#endif');
       Emit('#endif');
       Emit('');
+      Emit('#ifndef DELSAFE_STDCALL');
+      Emit('#if defined(_WIN32) || defined(__CYGWIN__)');
+      Emit('  #define DELSAFE_STDCALL __stdcall');
+      Emit('#else');
+      Emit('  #define DELSAFE_STDCALL');
+      Emit('#endif');
+      Emit('#endif');
+      Emit('');
     end;
 
     HasPubConst := False;
@@ -8141,23 +8188,47 @@ begin
         if J < Func.Params.Count - 1 then ParamListStr := ParamListStr + ', ';
       end;
       if ParamListStr = '' then ParamListStr := 'void';
+      if Func.IsVariadic then
+        ParamListStr := ParamListStr + ', ...';
 
       ExportPrefix := '';
       if Func.IsNoReturn then ExportPrefix := '__attribute__((noreturn)) ';
       if Func.IsExtern then
       begin
-        if (Func.ExternAbi = 'asm') and (Func.ExternLib <> '') then
-          Emit(Format('%sextern %s %s(%s) __asm__("%s");', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, Func.ExternLib]))
+        if Func.ExternAbi = 'asm' then
+        begin
+          if Func.LinkName <> '' then ModStr := Func.LinkName else ModStr := Func.ExternLib;
+          if ModStr <> '' then
+            Emit(Format('%sextern %s %s(%s) __asm__("%s");', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, ModStr]))
+          else
+            Emit(Format('%sextern %s %s(%s);', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr]));
+        end
+        else if Func.LinkName <> '' then
+        begin
+          Emit('#ifdef __APPLE__');
+          Emit(Format('%sextern %s %s(%s) __asm__("_%s");', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, Func.LinkName]));
+          Emit('#else');
+          Emit(Format('%sextern %s %s(%s) __asm__("%s");', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, Func.LinkName]));
+          Emit('#endif');
+        end
         else
           Emit(Format('%sextern %s %s(%s);', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr]));
       end
       else
       begin
-        if Func.IsExport then ExportPrefix := ExportPrefix + 'DELSAFE_EXPORT ';
+        if Func.IsExport then
+        begin
+          ExportPrefix := ExportPrefix + 'DELSAFE_EXPORT ';
+          if SameText(Func.ExportAbi, 'stdcall') then
+            ExportPrefix := ExportPrefix + 'DELSAFE_STDCALL ';
+        end;
+        ModStr := '';
+        if Func.LinkName <> '' then
+          ModStr := Format(#10'#ifdef __APPLE__'#10'__asm__("_%s")'#10'#else'#10'__asm__("%s")'#10'#endif', [Func.LinkName, Func.LinkName]);
         if (Func.ReturnType = 'Void') or (Func.ReturnType = '') then
-          Emit(Format('%svoid %s(%s);', [ExportPrefix, Func.Name, ParamListStr]))
+          Emit(Format('%svoid %s(%s)%s;', [ExportPrefix, Func.Name, ParamListStr, ModStr]))
         else
-          Emit(Format('%s%s %s(%s);', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr]));
+          Emit(Format('%s%s %s(%s)%s;', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, ModStr]));
       end;
       HasPubFunc := True;
     end;
@@ -8362,13 +8433,21 @@ begin
       if Func.IsNaked then ExportPrefix := ExportPrefix + '__attribute__((naked)) ';
       ModStr := BuildCAttributes(False, Func.AlignBytes, Func.SectionName);
       if ModStr <> '' then ExportPrefix := ExportPrefix + ModStr + ' ';
-      if Func.IsExport then ExportPrefix := ExportPrefix + 'DELSAFE_EXPORT ';
+      if Func.IsExport then
+      begin
+        ExportPrefix := ExportPrefix + 'DELSAFE_EXPORT ';
+        if SameText(Func.ExportAbi, 'stdcall') then
+          ExportPrefix := ExportPrefix + 'DELSAFE_STDCALL ';
+      end;
+      ModStr := '';
+      if Func.LinkName <> '' then
+        ModStr := Format(#10'#ifdef __APPLE__'#10'__asm__("_%s")'#10'#else'#10'__asm__("%s")'#10'#endif', [Func.LinkName, Func.LinkName]);
       if Func.IsAsync then
-        FuncProtos[I] := Format('%s%s %s(%s);', [ExportPrefix, EmitTypeRef('Task<' + Func.ReturnType + '>'), Func.Name, ParamListStr])
+        FuncProtos[I] := Format('%s%s %s(%s)%s;', [ExportPrefix, EmitTypeRef('Task<' + Func.ReturnType + '>'), Func.Name, ParamListStr, ModStr])
       else if (Func.ReturnType = 'Void') or (Func.ReturnType = '') then
-        FuncProtos[I] := Format('%svoid %s(%s);', [ExportPrefix, Func.Name, ParamListStr])
+        FuncProtos[I] := Format('%svoid %s(%s)%s;', [ExportPrefix, Func.Name, ParamListStr, ModStr])
       else
-        FuncProtos[I] := Format('%s%s %s(%s);', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr]);
+        FuncProtos[I] := Format('%s%s %s(%s)%s;', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, ModStr]);
     end;
     FOutput.Clear;
     FIndent := 0;
@@ -8800,6 +8879,18 @@ begin
     end;
   end;
 
+  if (not (FFreestanding and FAsUnit)) and (Pos('DELSAFE_STDCALL', ReachText) > 0) then
+  begin
+    Emit('#ifndef DELSAFE_STDCALL');
+    Emit('#if defined(_WIN32) || defined(__CYGWIN__)');
+    Emit('  #define DELSAFE_STDCALL __stdcall');
+    Emit('#else');
+    Emit('  #define DELSAFE_STDCALL');
+    Emit('#endif');
+    Emit('#endif');
+    Emit('');
+  end;
+
   // Additional C headers (import c)
   if (not (FFreestanding and FAsUnit)) and Assigned(AModule.CImports) then
   begin
@@ -8863,6 +8954,27 @@ begin
   end;
 
   // DelSafe Runtime Helpers (on demand)
+  if Pos('DelSafeCStrToString', ReachText) > 0 then
+  begin
+    Emit('static inline const char* DelSafeCStrToString(const char* p) {');
+    Emit('    if (!p) return "";');
+    Emit('    size_t len = strlen(p);');
+    Emit('    char* res = (char*)malloc(len + 1);');
+    Emit('    if (!res) return "";');
+    Emit('    memcpy(res, p, len + 1);');
+    Emit('    return res;');
+    Emit('}');
+    Emit('');
+  end;
+
+  if Pos('DelSafeStringAsCStr', ReachText) > 0 then
+  begin
+    Emit('static inline const char* DelSafeStringAsCStr(const char* s) {');
+    Emit('    return s ? s : "";');
+    Emit('}');
+    Emit('');
+  end;
+
   if Pos('DelSafeStringConcat', ReachText) > 0 then
   begin
     Emit('static inline char* DelSafeStringConcat(const char* a, const char* b) {');

@@ -327,6 +327,8 @@ begin
   if (T = 'Int8') or (T = 'Int16') or (T = 'Int32') or (T = 'Int64') or
      (T = 'UInt8') or (T = 'UInt16') or (T = 'UInt32') or (T = 'UInt64') or
      (T = 'USize') or (T = 'ISize') or
+     (T = 'CChar') or (T = 'CShort') or (T = 'CInt') or (T = 'CUInt') or
+     (T = 'CLong') or (T = 'CULong') or
      (T = 'Float32') or (T = 'Float64') or (T = 'Bool') or (T = 'Char') or
      (T = 'Pointer') or (T = 'CStr') or (Pos('^', T) = 1) or (Pos('fn(', T) = 1) or
      (Pos('cfn(', T) = 1) or (Pos('Span<', T) = 1) or (Pos('Slice<', T) = 1) or

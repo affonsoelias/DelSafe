@@ -440,22 +440,22 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 65: FFI ABI Hardening & C Interoperability Enhancements (Planned)
+### ✅ Phase 65: FFI ABI Hardening & C Interoperability Enhancements (Completed)
 
 > **Goal**: Eliminate ABI mismatches and untyped assumptions when wrapping real-world C libraries (SQLite, Raylib, SDL2, OpenSSL, libpq, zlib) and exporting DelSafe libraries to C/C++/Python.
 
-- [ ] **65.1 Typed Foreign Signatures & ABI Scalar Aliases**:
-  - Replace the silent `Float64` fallback in `TDelSafeTypeChecker.InferForeignFunctionReturnType` with strict signature validation (requiring `extern c` / `extern pascal` declarations or `bindgen` definitions for foreign calls).
-  - Add standard C ABI scalar aliases (`CChar`, `CShort`, `CInt`, `CUInt`, `CLong`, `CULong`) complementing existing `CStr`, `USize`, and `ISize`.
-- [ ] **65.2 Layout Attributes, Variadics & Symbol Aliasing**:
-  - Add `@repr(C)` alongside `packed record` / `@packed` and `@align(N)` (Phase 62.2), building on typed C-ABI function pointers (Phase 62.3) and `union` support (Phase 62.6) for native callbacks (`sqlite3_exec`, Win32, GTK) and C structs.
-  - Support C variadic declarations (`extern c function snprintf(...; ...) return CInt;`, emitting `...` in C99 and `cdecl; varargs;` in FPC).
-  - Add `@link_name("c_symbol")` so DelSafe routines can expose idiomatic names while binding to exact external linker symbols (`__asm__` / FPC `external ... name '...'`), plus explicit static archive linking (`.a` / `.lib`).
-- [ ] **65.3 Safe `CStr` / `String` Ownership Boundaries**:
-  - Separate borrowed C strings (`CStr`) from DelSafe-managed `String` values with explicit conversion helpers (`CStrToString`, `StringAsCStr`) so C-returned `const char*` pointers are never leaked or double-freed.
-- [ ] **65.4 `delsafec emit-header` Fixes & Completeness (`uDelSafeHeaderGen.pas`)**:
-  - Fix `owBorrow` record parameters emitting by-value instead of `const T*` to match C99 emitter ABI.
-  - Emit fixed-size array fields inside `struct`, function-pointer callback parameters, exported `const` definitions, and Windows `stdcall` annotations.
+- [x] **65.1 Typed Foreign Signatures & ABI Scalar Aliases**:
+  - Replaced the silent `Float64` fallback in `TDelSafeTypeChecker` with strict `E0425` diagnostics requiring explicit typed `extern c` / `extern pascal` declarations for foreign functions.
+  - Added C ABI scalar types (`CChar`, `CShort`, `CInt`, `CUInt`, `CLong`, `CULong`) across C99 (`char`/`short`/`int`/`unsigned int`/`long`/`unsigned long`), Free Pascal (`ShortInt`/`SmallInt`/`LongInt`/`LongWord` and target-aware `TDelSafeCLong`/`TDelSafeCULong`), and `emit-header` (`tests/language/ffi/cabi_types_and_cstr_test.dels`, `tests/compile_fail/undeclared_foreign_fn_fail.dels`).
+- [x] **65.2 Layout Attributes, Variadics & Symbol Aliasing**:
+  - Added `@repr(C)` and `@repr(C, packed)` alongside `packed record` / `@packed`, `@align(N)`, typed C-ABI function pointers (`cfn(...)`), and `union` support (`{$PUSH}{$PACKRECORDS C}`...`{$POP}` in FPC; natural/packed C layout in C99).
+  - Added C variadic `extern c` declarations (`...` in DelSafe/C99 and `cdecl; varargs;` in FPC with `E0308`/`E0061` validation and portable CRT binding).
+  - Added `@link_name("c_symbol")` for both `extern c` and exported routines (`__asm__` with `__APPLE__` prefix handling in C99; `external ... name` / `public name` / `exports` in FPC) plus static archive resolution and linking for `.a` / `.lib` (`{$LINKLIB ...}` + `-Fl` in FPC; direct archive arguments in GCC/Clang) (`tests/language/ffi/ffi_repr_varargs_linkname_test.dels`, `variadic_non_extern_fail.dels`, `variadic_too_few_args_fail.dels`).
+- [x] **65.3 Safe `CStr` / `String` Ownership Boundaries**:
+  - Kept borrowed `CStr` pointers strictly separated from managed `String` values (`E0308` on implicit `CStr -> String`), adding hosted-only `CStrToString(cs)` (fresh owned copy, `nil`-safe `""`) and `StringAsCStr(borrow s)` conversion intrinsics across both backends (`tests/language/ffi/cabi_types_and_cstr_test.dels`, `tests/compile_fail/cstr_implicit_to_string_fail.dels`).
+- [x] **65.4 `delsafec emit-header` Fixes & Completeness (`uDelSafeHeaderGen.pas`)**:
+  - Aligned `owBorrow` (by-value matching C99 ABI) and `owMutBorrow` pointer parameters in `BuildFuncPrototype`.
+  - Added `FormatCDeclarator` for fixed-size array fields/aliases (`array[N] of T`), C function-pointer callbacks (`cfn(...)`), and `DelSafeSpan_<T>` structs (`Span<T>`/`Slice<T>`), plus `union`/`DELSAFE_PACKED`/`DELSAFE_ALIGNED(N)` structs, exported literal `const` `#define`s, `DELSAFE_STDCALL`, `DELSAFE_NORETURN`, `, ...` variadics, and `@link_name` symbol names.
 
 ---
 

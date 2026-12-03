@@ -78,6 +78,8 @@ Type
       Function AtomicTypeTag(Const AType: String): string;
       Function UsesAtomicHelpers(Const RefText: String): Boolean;
       Procedure EmitAtomicHelpers(Const RefText: String);
+      Procedure EmitCAbiTypeDecls(Const RefText: String);
+      Procedure EmitStaticLinkLibDirectives;
 
       Function ResolvePascalExternLib(Const LibName: String): string;
 
@@ -1092,6 +1094,71 @@ Type
         Emit('');
       End;
 
+      Procedure TDelSafeEmitterPascal.EmitCAbiTypeDecls(Const RefText: String);
+      Begin
+        If (Pos('TDelSafeCLong', RefText) = 0) And (Pos('TDelSafeCULong', RefText) = 0) And
+           (Pos('PDelSafeCLong', RefText) = 0) And (Pos('PDelSafeCULong', RefText) = 0) And
+           (Pos('PDelSafePtr_CLong', RefText) = 0) And (Pos('PDelSafePtr_CULong', RefText) = 0) Then
+          Exit;
+        Emit('type');
+        Emit('  {$IFDEF CPU64}{$IFNDEF WINDOWS}');
+        Emit('  TDelSafeCLong = Int64;');
+        Emit('  TDelSafeCULong = UInt64;');
+        Emit('  {$ELSE}');
+        Emit('  TDelSafeCLong = Int32;');
+        Emit('  TDelSafeCULong = UInt32;');
+        Emit('  {$ENDIF}{$ELSE}');
+        Emit('  TDelSafeCLong = Int32;');
+        Emit('  TDelSafeCULong = UInt32;');
+        Emit('  {$ENDIF}');
+        Emit('  PDelSafeCLong = ^TDelSafeCLong;');
+        Emit('  PDelSafeCULong = ^TDelSafeCULong;');
+        Emit('  PDelSafePtr_CLong = ^TDelSafeCLong;');
+        Emit('  PDelSafePtr_CULong = ^TDelSafeCULong;');
+        Emit('');
+      End;
+
+      Procedure TDelSafeEmitterPascal.EmitStaticLinkLibDirectives;
+      Var
+        I: Integer;
+        Raw, Ext: string;
+        Seen: TStringList;
+        Fn: TASTFunction;
+      Begin
+        If Not Assigned(FModule) Then Exit;
+        Seen := TStringList.Create;
+        Try
+          For I := 0 To FModule.LinkDirectives.Count - 1 Do
+          Begin
+            Raw := Trim(FModule.LinkDirectives[I]);
+            Ext := LowerCase(ExtractFileExt(Raw));
+            If ((Ext = '.a') Or (Ext = '.lib')) And (Seen.IndexOf(ExtractFileName(Raw)) < 0) Then
+            Begin
+              Seen.Add(ExtractFileName(Raw));
+              Emit(Format('{$LINKLIB %s}', [ExtractFileName(Raw)]));
+            End;
+          End;
+          For I := 0 To FModule.Functions.Count - 1 Do
+          Begin
+            Fn := TASTFunction(FModule.Functions[I]);
+            If Fn.IsExtern Then
+            Begin
+              Raw := Trim(Fn.ExternLib);
+              Ext := LowerCase(ExtractFileExt(Raw));
+              If ((Ext = '.a') Or (Ext = '.lib')) And (Seen.IndexOf(ExtractFileName(Raw)) < 0) Then
+              Begin
+                Seen.Add(ExtractFileName(Raw));
+                Emit(Format('{$LINKLIB %s}', [ExtractFileName(Raw)]));
+              End;
+            End;
+          End;
+          If Seen.Count > 0 Then
+            Emit('');
+        Finally
+          Seen.Free;
+        End;
+      End;
+
       destructor TDelSafeEmitterPascal.Destroy;
       Begin
         FVolatileWriteTypes.Free;
@@ -1329,6 +1396,8 @@ Type
                   (AType = 'UInt8') Or (AType = 'UInt16') Or (AType = 'UInt32')
                   Or (AType = 'UInt64') Or
                   (AType = 'USize') Or (AType = 'ISize') Or
+                  (AType = 'CChar') Or (AType = 'CShort') Or (AType = 'CInt') Or
+                  (AType = 'CUInt') Or (AType = 'CLong') Or (AType = 'CULong') Or
                   (AType = 'IntLiteral');
       End;
 
@@ -2600,6 +2669,8 @@ Begin
      (AName = 'UInt8') Or (AName = 'UInt16') Or (AName = 'UInt32') Or (AName =
      'UInt64') Or
      (AName = 'USize') Or (AName = 'ISize') Or
+     (AName = 'CChar') Or (AName = 'CShort') Or (AName = 'CInt') Or (AName =
+     'CUInt') Or (AName = 'CLong') Or (AName = 'CULong') Or
      (AName = 'Float32') Or (AName = 'Float64') Or (AName = 'Bool') Or (AName =
      'Char') Or
      (AName = 'String') Or (AName = 'CStr') Or (AName = 'Pointer') Then
@@ -4108,6 +4179,8 @@ Begin
      SameText(Call.Callee, 'ReadFence') Or SameText(Call.Callee, 'WriteFence') Or
      SameText(Call.Callee, 'CompilerFence') Or SameText(Call.Callee, 'CpuRelax') Then
     Exit('Void');
+  If SameText(Call.Callee, 'CStrToString') Then Exit('String');
+  If SameText(Call.Callee, 'StringAsCStr') Then Exit('CStr');
   If IsTypeIdentifier(Call.Callee) Then Exit(Call.Callee);
   If Assigned(FModule) Then
     Begin
@@ -4179,6 +4252,12 @@ Begin
   Else If AType = 'Float64' Then Result := 'Double'
   Else If AType = 'USize' Then Result := 'PtrUInt'
   Else If AType = 'ISize' Then Result := 'PtrInt'
+  Else If AType = 'CChar' Then Result := 'ShortInt'
+  Else If AType = 'CShort' Then Result := 'SmallInt'
+  Else If AType = 'CInt' Then Result := 'LongInt'
+  Else If AType = 'CUInt' Then Result := 'LongWord'
+  Else If AType = 'CLong' Then Result := 'TDelSafeCLong'
+  Else If AType = 'CULong' Then Result := 'TDelSafeCULong'
   Else If AType = 'CStr' Then Result := 'PChar'
   Else If AType = 'Void' Then Result := ''
   Else If (AType = 'Int8') Or (AType = 'Int16') Or (AType = 'Int32') Or (AType =
@@ -4202,6 +4281,12 @@ Begin
                Else If Inner = 'UInt64' Then Result := 'PUInt64'
                Else If Inner = 'USize' Then Result := 'PPtrUInt'
                Else If Inner = 'ISize' Then Result := 'PPtrInt'
+               Else If Inner = 'CChar' Then Result := 'PShortInt'
+               Else If Inner = 'CShort' Then Result := 'PSmallInt'
+               Else If Inner = 'CInt' Then Result := 'PLongInt'
+               Else If Inner = 'CUInt' Then Result := 'PLongWord'
+               Else If Inner = 'CLong' Then Result := 'PDelSafeCLong'
+               Else If Inner = 'CULong' Then Result := 'PDelSafeCULong'
                Else If Inner = 'Float32' Then Result := 'PSingle'
                Else If Inner = 'Float64' Then Result := 'PDouble'
                Else If Inner = 'Bool' Then Result := 'PBoolean'
@@ -4221,6 +4306,8 @@ Begin
                   (Inner = 'UInt8') Or (Inner = 'UInt16') Or (Inner = 'UInt32') Or (
                   Inner = 'UInt64') Or
                   (Inner = 'USize') Or (Inner = 'ISize') Or
+                  (Inner = 'CChar') Or (Inner = 'CShort') Or (Inner = 'CInt') Or
+                  (Inner = 'CUInt') Or (Inner = 'CLong') Or (Inner = 'CULong') Or
                   (Inner = 'Float32') Or (Inner = 'Float64') Or (Inner = 'Bool') Or
                   (Inner = 'Char') Or
                   (Inner = 'String') Then
@@ -5654,6 +5741,10 @@ Begin
       If SameText(Call.Callee, 'WriteFence') Then Exit('DelSafeWriteFence()');
       If SameText(Call.Callee, 'CompilerFence') Then Exit('DelSafeCompilerFence()');
       If SameText(Call.Callee, 'CpuRelax') Then Exit('DelSafeCpuRelax()');
+      If SameText(Call.Callee, 'CStrToString') Then
+        Exit(Format('DelSafeCStrToString(PChar(%s))', [EmitExpr(TASTCallArg(Call.Args[0]).Expr)]));
+      If SameText(Call.Callee, 'StringAsCStr') Then
+        Exit(Format('PChar(%s)', [EmitExpr(TASTCallArg(Call.Args[0]).Expr)]));
 
       If (Call.Args.Count = 1) And IsTypeIdentifier(Call.Callee) And Not
          IsEnumName(Call.Callee) And Not IsRecordName(Call.Callee) Then
@@ -7512,6 +7603,8 @@ Var
   I: Integer;
   Field: TASTRecordField;
 Begin
+  If Rec.IsReprC And (Not Rec.IsPacked) Then
+    Emit('{$PUSH}{$PACKRECORDS C}');
   If Rec.AlignBytes > 0 Then
     Emit(Format('{$PUSH}{$CODEALIGN RECORDMIN=%d}', [Rec.AlignBytes]));
   If Rec.IsPacked Then
@@ -7539,6 +7632,8 @@ Begin
   DecIndent;
   Emit('end;');
   If Rec.AlignBytes > 0 Then
+    Emit('{$POP}');
+  If Rec.IsReprC And (Not Rec.IsPacked) Then
     Emit('{$POP}');
   Emit('');
 End;
@@ -7749,16 +7844,31 @@ Begin
 
       If Func.ExternAbi = 'asm' Then
         Begin
-          If Func.ExternLib <> '' Then
+          If Func.LinkName <> '' Then
+            CleanLib := Func.LinkName
+          Else If Func.ExternLib <> '' Then
             CleanLib := Func.ExternLib
           Else
             CleanLib := Func.Name;
           LibClause := Format(' external name ''%s'';', [CleanLib]);
         End
+      Else If (Func.ExternLib <> '') And
+              ((LowerCase(ExtractFileExt(Trim(Func.ExternLib))) = '.a') Or
+               (LowerCase(ExtractFileExt(Trim(Func.ExternLib))) = '.lib') Or
+               SameText(Trim(Func.ExternLib), 'static')) Then
+        Begin
+          If Func.LinkName <> '' Then
+            LibClause := Format(' external name ''%s'';', [Func.LinkName])
+          Else
+            LibClause := ' external;';
+        End
       Else If Func.ExternLib <> '' Then
         Begin
           CleanLib := ResolvePascalExternLib(Func.ExternLib);
-          LibClause := Format(' external ''%s'';', [CleanLib]);
+          If Func.LinkName <> '' Then
+            LibClause := Format(' external ''%s'' name ''%s'';', [CleanLib, Func.LinkName])
+          Else
+            LibClause := Format(' external ''%s'';', [CleanLib]);
           LowLib := LowerCase(CleanLib);
           If Copy(LowLib, Length(LowLib) - 5, 6) = '.dylib' Then
             CleanLib := Copy(CleanLib, 1, Length(CleanLib) - 6)
@@ -7775,7 +7885,12 @@ Begin
             Emit(Format('{$IFDEF DARWIN}{$linklib %s}{$ENDIF}', [CleanLib]));
         End
       Else
-        LibClause := ' external ''msvcrt'';';
+        Begin
+          If Func.LinkName <> '' Then
+            LibClause := Format(' external {$IFDEF WINDOWS}''msvcrt''{$ELSE}''c''{$ENDIF} name ''%s'';', [Func.LinkName])
+          Else
+            LibClause := ' external {$IFDEF WINDOWS}''msvcrt''{$ELSE}''c''{$ENDIF};';
+        End;
       // Standard C runtime on Windows/FPC
 
       ParamListStr := '';
@@ -7796,10 +7911,11 @@ Begin
             ParamListStr := ParamListStr + '; ';
         End;
 
+      If Func.IsVariadic Then LowLib := ' cdecl; varargs;' Else LowLib := ' cdecl;';
       If (Func.ReturnType = 'Void') Or (Func.ReturnType = '') Then
         Begin
-          ExportClause := Format('procedure %s(%s); cdecl;%s', [Func.Name, ParamListStr,
-                          LibClause]);
+          ExportClause := Format('procedure %s(%s);%s%s', [Func.Name, ParamListStr,
+                          LowLib, LibClause]);
           If Func.IsNoReturn Then ExportClause := ExportClause + ' noreturn;';
           Emit(ExportClause);
         End
@@ -7807,8 +7923,8 @@ Begin
         Begin
           ParamType := EmitTypeRef(Func.ReturnType);
           If SameText(Func.ReturnType, 'String') Then ParamType := 'PChar';
-          ExportClause := Format('function %s(%s): %s; cdecl;%s', [Func.Name, ParamListStr,
-                          ParamType, LibClause]);
+          ExportClause := Format('function %s(%s): %s;%s%s', [Func.Name, ParamListStr,
+                          ParamType, LowLib, LibClause]);
           If Func.IsNoReturn Then ExportClause := ExportClause + ' noreturn;';
           Emit(ExportClause);
         End;
@@ -7834,15 +7950,20 @@ Begin
     End;
 
   ExportClause := '';
+  If SameText(Func.ExportAbi, 'stdcall') Then
+    ModStr := '{$IFDEF WINDOWS}stdcall{$ELSE}cdecl{$ENDIF}'
+  Else
+    ModStr := 'cdecl';
   If Func.IsExport Then
     Begin
-      If FFreestanding Then
-        ExportClause := Format(' cdecl; public name ''%s'';', [Func.Name])
+      If Func.LinkName <> '' Then CleanLib := Func.LinkName Else CleanLib := Func.Name;
+      If FFreestanding Or (Func.LinkName <> '') Then
+        ExportClause := Format(' %s; public name ''%s'';', [ModStr, CleanLib])
       Else
-        ExportClause := ' cdecl;';
+        ExportClause := Format(' %s;', [ModStr]);
     End
   Else If Func.IsCdecl Then
-    ExportClause := ' cdecl;';
+    ExportClause := Format(' %s;', [ModStr]);
   If Func.IsNoReturn Then
     ExportClause := ExportClause + ' noreturn;';
   If Func.IsNaked Then
@@ -8200,16 +8321,37 @@ Begin
 
       If Func.ExternAbi = 'asm' Then
         Begin
-          If Func.ExternLib <> '' Then
+          If Func.LinkName <> '' Then
+            LibClause := Format(' external name ''%s'';', [Func.LinkName])
+          Else If Func.ExternLib <> '' Then
             LibClause := Format(' external name ''%s'';', [Func.ExternLib])
           Else
             LibClause := Format(' external name ''%s'';', [Func.Name]);
         End
+      Else If (Func.ExternLib <> '') And
+              ((LowerCase(ExtractFileExt(Trim(Func.ExternLib))) = '.a') Or
+               (LowerCase(ExtractFileExt(Trim(Func.ExternLib))) = '.lib') Or
+               SameText(Trim(Func.ExternLib), 'static')) Then
+        Begin
+          If Func.LinkName <> '' Then
+            LibClause := Format(' external name ''%s'';', [Func.LinkName])
+          Else
+            LibClause := ' external;';
+        End
       Else If Func.ExternLib <> '' Then
-        LibClause := Format(' external ''%s'';', [ResolvePascalExternLib(Func.
-                     ExternLib)])
+        Begin
+          If Func.LinkName <> '' Then
+            LibClause := Format(' external ''%s'' name ''%s'';', [ResolvePascalExternLib(Func.ExternLib), Func.LinkName])
+          Else
+            LibClause := Format(' external ''%s'';', [ResolvePascalExternLib(Func.ExternLib)]);
+        End
       Else
-        LibClause := ' external ''msvcrt'';';
+        Begin
+          If Func.LinkName <> '' Then
+            LibClause := Format(' external {$IFDEF WINDOWS}''msvcrt''{$ELSE}''c''{$ENDIF} name ''%s'';', [Func.LinkName])
+          Else
+            LibClause := ' external {$IFDEF WINDOWS}''msvcrt''{$ELSE}''c''{$ENDIF};';
+        End;
 
       ParamListStr := '';
       For J := 0 To Func.Params.Count - 1 Do
@@ -8229,15 +8371,16 @@ Begin
             ParamListStr := ParamListStr + '; ';
         End;
 
+      If Func.IsVariadic Then ModStr := ' cdecl; varargs;' Else ModStr := ' cdecl;';
       If (Func.ReturnType = 'Void') Or (Func.ReturnType = '') Then
-        Result := Format('procedure %s(%s); cdecl;%s', [Func.Name, ParamListStr,
+        Result := Format('procedure %s(%s);%s%s', [Func.Name, ParamListStr, ModStr,
                   LibClause])
       Else
         Begin
           ParamType := EmitTypeRef(Func.ReturnType);
           If SameText(Func.ReturnType, 'String') Then ParamType := 'PChar';
-          Result := Format('function %s(%s): %s; cdecl;%s', [Func.Name,
-                    ParamListStr, ParamType, LibClause]);
+          Result := Format('function %s(%s): %s;%s%s', [Func.Name,
+                    ParamListStr, ParamType, ModStr, LibClause]);
         End;
       If Func.IsNoReturn Then Result := Result + ' noreturn;';
       Exit;
@@ -8262,7 +8405,12 @@ Begin
 
   ExportClause := '';
   If Func.IsExport Or Func.IsCdecl Then
-    ExportClause := ' cdecl;';
+  Begin
+    If SameText(Func.ExportAbi, 'stdcall') Then
+      ExportClause := ' {$IFDEF WINDOWS}stdcall{$ELSE}cdecl{$ENDIF};'
+    Else
+      ExportClause := ' cdecl;';
+  End;
   If Func.IsNoReturn Then
     ExportClause := ExportClause + ' noreturn;';
 
@@ -8400,6 +8548,9 @@ Begin
       Emit(
 
 '  PDelSafePtr_UInt8 = ^UInt8; PDelSafePtr_UInt16 = ^UInt16; PDelSafePtr_UInt32 = ^UInt32; PDelSafePtr_UInt64 = ^UInt64; PDelSafePtr_USize = ^PtrUInt; PDelSafePtr_ISize = ^PtrInt;'
+      );
+      Emit(
+'  PDelSafePtr_CChar = ^ShortInt; PDelSafePtr_CShort = ^SmallInt; PDelSafePtr_CInt = ^LongInt; PDelSafePtr_CUInt = ^LongWord;'
       );
       Emit(
 
@@ -8563,6 +8714,11 @@ Begin
   If Pos('DelSafeCharAt', RefText) > 0 Then
     Begin
       Emit('function DelSafeCharAt(const S: string; Index: Cardinal): string;');
+      EmittedAny := True;
+    End;
+  If Pos('DelSafeCStrToString', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeCStrToString(const P: PChar): String;');
       EmittedAny := True;
     End;
   If Pos('DelSafeByteAt', RefText) > 0 Then
@@ -9479,6 +9635,16 @@ Begin
 
 '  if (Index + 1 <= Cardinal(Length(S))) then Result := S[Index + 1] else Result := '''';'
       );
+      Emit('end;');
+      Emit('');
+    End;
+
+  If Pos('DelSafeCStrToString', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeCStrToString(const P: PChar): String;');
+      Emit('begin');
+      Emit('  if P = nil then Exit('''');');
+      Emit('  Result := String(P);');
       Emit('end;');
       Emit('');
     End;
@@ -11934,6 +12100,8 @@ Begin
             Emit(UsesClause);
             Emit('');
           End;
+        EmitCAbiTypeDecls(ReachText);
+        EmitStaticLinkLibDirectives;
 
         HasPubConst := False;
         For I := 0 To AModule.Constants.Count - 1 Do
@@ -12221,6 +12389,8 @@ Begin
 
         EmitRuntimeTypeDecls(ReachText, MapTags, MapKeys, MapVals, True,
                              SharedRuntime);
+        EmitCAbiTypeDecls(ReachText);
+        EmitStaticLinkLibDirectives;
 
         HasPubConst := False;
         For I := 0 To AModule.Constants.Count - 1 Do
@@ -12573,6 +12743,8 @@ Begin
 
         If Not FFreestanding Then
           EmitRuntimeTypeDecls(ReachText, MapTags, MapKeys, MapVals, False);
+        EmitCAbiTypeDecls(ReachText);
+        EmitStaticLinkLibDirectives;
 
         HasPubConst := False;
         For I := 0 To AModule.Constants.Count - 1 Do
@@ -12799,11 +12971,12 @@ Begin
                     If Func.IsExport Then
                       Begin
                         Inc(CurExp);
+                        If Func.LinkName <> '' Then ImpName := Func.LinkName Else ImpName := Func.Name;
                         If CurExp = ExportCount Then
-                          Emit(Format('%s name ''%s'';', [Func.Name, Func.Name])
+                          Emit(Format('%s name ''%s'';', [Func.Name, ImpName])
                           )
                         Else
-                          Emit(Format('%s name ''%s'',', [Func.Name, Func.Name])
+                          Emit(Format('%s name ''%s'',', [Func.Name, ImpName])
                           );
                       End;
                   End;

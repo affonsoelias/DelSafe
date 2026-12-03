@@ -18,7 +18,9 @@ begin
   T := LowerCase(Trim(AType));
   Result := (T = 'int32') or (T = 'int64') or (T = 'uint32') or (T = 'uint64') or
             (T = 'int16') or (T = 'uint16') or (T = 'int8') or (T = 'uint8') or
-            (T = 'usize') or (T = 'isize') or (T = 'int');
+            (T = 'usize') or (T = 'isize') or (T = 'int') or
+            (T = 'cchar') or (T = 'cshort') or (T = 'cint') or
+            (T = 'cuint') or (T = 'clong') or (T = 'culong');
 end;
 
 function IsFloatType(const AType: string): Boolean;
