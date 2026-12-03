@@ -8727,6 +8727,7 @@ begin
   Emit('#include <stdlib.h>');
   Emit('#include <stdint.h>');
   Emit('#include <stdbool.h>');
+  Emit('#include <stddef.h>');
   Emit('#include <string.h>');
   Emit('#include <assert.h>');
   Emit('#include <math.h>');
