@@ -1,176 +1,174 @@
-
-Unit uDelSafeTokens;
+unit uDelSafeTokens;
 
 {$mode objfpc}{$H+}
 
-Interface
+interface
 
-Uses 
-SysUtils;
+uses
+  SysUtils;
 
-Type 
+type
   TTokenKind = (
-                // Control and Special
-                tokEOF,
-                tokUnknown,
+    // Control and Special
+    tokEOF,
+    tokUnknown,
 
-                // Identifiers and Literals
-                tokIdentifier,
-                tokIntLiteral,
-                tokFloatLiteral,
-                tokStringLiteral,
-                tokInterpStringLiteral,
-                tokCharLiteral,
+    // Identifiers and Literals
+    tokIdentifier,
+    tokIntLiteral,
+    tokFloatLiteral,
+    tokStringLiteral,
+    tokInterpStringLiteral,
+    tokCharLiteral,
 
-                // Keywords: Structure
-                tokModule,
-                tokProgram,
-                tokInterface,
-                tokImplementation,
-                tokInitialization,
-                tokFinalization,
-                tokImport,
-                tokAs,
-                tokPub,
-                tokPriv,
-                tokExtern,
-                tokExport,
-                tokCdecl,
-                tokPascal,
+    // Keywords: Structure
+    tokModule,
+    tokProgram,
+    tokInterface,
+    tokImplementation,
+    tokInitialization,
+    tokFinalization,
+    tokImport,
+    tokAs,
+    tokPub,
+    tokPriv,
+    tokExtern,
+    tokExport,
+    tokCdecl,
+    tokPascal,
 
-                // Keywords: Types and Type Contracts (Traits)
-                tokType,
-                tokRecord,
-                tokEnum,
-                tokTrait,
-                tokImpl,
-                tokArray,
-                tokOf,
-                tokSet,
-                tokMap,
+    // Keywords: Types and Type Contracts (Traits)
+    tokType,
+    tokRecord,
+    tokEnum,
+    tokTrait,
+    tokImpl,
+    tokArray,
+    tokOf,
+    tokSet,
+    tokMap,
 
-                // Keywords: Concurrency and Async
-                tokAsync,
-                tokAwait,
-                tokSpawn,
-                tokYield,
+    // Keywords: Concurrency and Async
+    tokAsync,
+    tokAwait,
+    tokSpawn,
+    tokYield,
 
-                // Keywords: Functions, Procedures, and Contracts
-                tokFunction,
-                tokProcedure,
-                tokIs,
-                tokContract,
-                tokRequire,
-                tokEnsure,
+    // Keywords: Functions, Procedures, and Contracts
+    tokFunction,
+    tokProcedure,
+    tokIs,
+    tokContract,
+    tokRequire,
+    tokEnsure,
 
-                // Keywords: Constants and Variables
-                tokConst,
-                tokVar,
-                tokLet,
+    // Keywords: Constants and Variables
+    tokConst,
+    tokVar,
+    tokLet,
 
-                // Keywords: Blocks and Control Flow
-                tokBegin,
-                tokEnd,
-                tokIf,
-                tokThen,
-                tokElse,
-                tokWhile,
-                tokDo,
-                tokFor,
-                tokIn,
-                tokTo,
-                tokDownto,
-                tokRepeat,
-                tokUntil,
-                tokBreak,
-                tokContinue,
-                tokMatch,
-                tokWith,
-                tokCase,
-                tokReturn,
-                tokAsm,
-                tokDefer,
-                tokTry,
-                tokExcept,
-                tokRaise,
-                tokUnsafe,
+    // Keywords: Blocks and Control Flow
+    tokBegin,
+    tokEnd,
+    tokIf,
+    tokThen,
+    tokElse,
+    tokWhile,
+    tokDo,
+    tokFor,
+    tokIn,
+    tokTo,
+    tokDownto,
+    tokRepeat,
+    tokUntil,
+    tokBreak,
+    tokContinue,
+    tokMatch,
+    tokWith,
+    tokCase,
+    tokReturn,
+    tokAsm,
+    tokDefer,
+    tokTry,
+    tokExcept,
+    tokRaise,
+    tokUnsafe,
 
-                // Keywords: Ownership and Borrowing
-                tokTake,
-                tokBorrow,
-                tokMut,
+    // Keywords: Ownership and Borrowing
+    tokTake,
+    tokBorrow,
+    tokMut,
 
-                // Keywords: Logic, Bitwise, and Values
-                tokAnd,
-                tokOr,
-                tokNot,
-                tokXor,
-                tokShl,
-                tokShr,
-                tokImplies,
-                tokTrue,
-                tokFalse,
-                tokNil,
-                tokMod,
-                tokDiv,
+    // Keywords: Logic, Bitwise, and Values
+    tokAnd,
+    tokOr,
+    tokNot,
+    tokXor,
+    tokShl,
+    tokShr,
+    tokImplies,
+    tokTrue,
+    tokFalse,
+    tokNil,
+    tokMod,
+    tokDiv,
 
-                // Punctuation and Operators
-                tokColon,          // :
-                tokSemicolon,      // ;
-                tokComma,          // ,
-                tokDot,            // .
-                tokDotDot,         // ..
-                tokEllipsis,       // ...
-                tokAssign,         // :=
-                tokPlusAssign,     // +=
-                tokMinusAssign,    // -=
-                tokStarAssign,     // *=
-                tokSlashAssign,    // /=
-                tokModAssign,      // mod= / %=
-                tokBitAndAssign,   // &=
-                tokBitOrAssign,    // |=
-                tokBitXorAssign,   // ^=
-                tokShlAssign,      // <<=
-                tokShrAssign,      // >>=
-                tokEqual,          // =
-                tokFatArrow,       // =>
-                tokNotEqual,       // <>
-                tokLess,           // <
-                tokLessEqual,      // <=
-                tokGreater,        // >
-                tokGreaterEqual,   // >=
-                tokPlus,           // +
-                tokMinus,          // -
-                tokStar,           // *
-                tokSlash,          // /
-                tokLParen,         // (
-                tokRParen,         // )
-                tokLBracket,       // [
-                tokRBracket,       // ]
-                tokUnderscore,     // _
-                tokAt,             // @
-                tokCaret,          // ^
-                tokQuestion        // ?
-               );
+    // Punctuation and Operators
+    tokColon,          // :
+    tokSemicolon,      // ;
+    tokComma,          // ,
+    tokDot,            // .
+    tokDotDot,         // ..
+    tokEllipsis,       // ...
+    tokAssign,         // :=
+    tokPlusAssign,     // +=
+    tokMinusAssign,    // -=
+    tokStarAssign,     // *=
+    tokSlashAssign,    // /=
+    tokModAssign,      // mod= / %=
+    tokBitAndAssign,   // &=
+    tokBitOrAssign,    // |=
+    tokBitXorAssign,   // ^=
+    tokShlAssign,      // <<=
+    tokShrAssign,      // >>=
+    tokEqual,          // =
+    tokFatArrow,       // =>
+    tokNotEqual,       // <>
+    tokLess,           // <
+    tokLessEqual,      // <=
+    tokGreater,        // >
+    tokGreaterEqual,   // >=
+    tokPlus,           // +
+    tokMinus,          // -
+    tokStar,           // *
+    tokSlash,          // /
+    tokLParen,         // (
+    tokRParen,         // )
+    tokLBracket,       // [
+    tokRBracket,       // ]
+    tokUnderscore,     // _
+    tokAt,             // @
+    tokCaret,          // ^
+    tokQuestion        // ?
+  );
 
-  TToken = Record
+  TToken = record
     Kind: TTokenKind;
     Value: string;
     Line: Integer;
     Col: Integer;
     DocComment: string;
-  End;
+  end;
 
-Function TokenKindToString(Kind: TTokenKind): string;
-Function LookupKeyword(Const S: String): TTokenKind;
-Function CreateToken(Kind: TTokenKind; Const Value: String; Line, Col: Integer;
-                     Const ADocComment: String = ''): TToken;
+function TokenKindToString(Kind: TTokenKind): string;
+function LookupKeyword(const S: string): TTokenKind;
+function CreateToken(Kind: TTokenKind; const Value: string; Line, Col: Integer; const ADocComment: string = ''): TToken;
 
-Implementation
+implementation
 
-Function TokenKindToString(Kind: TTokenKind): string;
-Begin
-  Case Kind Of 
+function TokenKindToString(Kind: TTokenKind): string;
+begin
+  case Kind of
     tokEOF:           Result := 'EOF';
     tokUnknown:       Result := 'Unknown';
     tokIdentifier:    Result := 'Identifier';
@@ -263,7 +261,6 @@ Begin
     tokDot:           Result := '.';
     tokDotDot:        Result := '..';
     tokEllipsis:      Result := '...';
-    tokDotDot:        Result := '..';
     tokAssign:        Result := ':=';
     tokPlusAssign:    Result := '+=';
     tokMinusAssign:   Result := '-=';
@@ -294,104 +291,102 @@ Begin
     tokAt:            Result := '@';
     tokCaret:         Result := '^';
     tokQuestion:      Result := '?';
-    Else
-      Result := 'Unknown';
-  End;
-End;
+  else
+    Result := 'Unknown';
+  end;
+end;
 
-Function LookupKeyword(Const S: String): TTokenKind;
-
-Var 
+function LookupKeyword(const S: string): TTokenKind;
+var
   Lower: string;
-Begin
+begin
   Lower := LowerCase(S);
-  If Lower = 'module' Then Result := tokModule
-  Else If Lower = 'program' Then Result := tokProgram
-  Else If Lower = 'interface' Then Result := tokInterface
-  Else If Lower = 'implementation' Then Result := tokImplementation
-  Else If Lower = 'initialization' Then Result := tokInitialization
-  Else If Lower = 'finalization' Then Result := tokFinalization
-  Else If Lower = 'import' Then Result := tokImport
-  Else If Lower = 'as' Then Result := tokAs
-  Else If Lower = 'pub' Then Result := tokPub
-  Else If (Lower = 'priv') Or (Lower = 'private') Then Result := tokPriv
-  Else If Lower = 'extern' Then Result := tokExtern
-  Else If Lower = 'export' Then Result := tokExport
-  Else If Lower = 'cdecl' Then Result := tokCdecl
-  Else If Lower = 'pascal' Then Result := tokPascal
-  Else If Lower = 'type' Then Result := tokType
-  Else If Lower = 'record' Then Result := tokRecord
-  Else If Lower = 'enum' Then Result := tokEnum
-  Else If Lower = 'trait' Then Result := tokTrait
-  Else If Lower = 'impl' Then Result := tokImpl
-  Else If Lower = 'array' Then Result := tokArray
-  Else If Lower = 'of' Then Result := tokOf
-  Else If Lower = 'set' Then Result := tokSet
-  Else If Lower = 'map' Then Result := tokMap
-  Else If Lower = 'function' Then Result := tokFunction
-  Else If Lower = 'procedure' Then Result := tokProcedure
-  Else If Lower = 'is' Then Result := tokIs
-  Else If Lower = 'contract' Then Result := tokContract
-  Else If Lower = 'require' Then Result := tokRequire
-  Else If Lower = 'ensure' Then Result := tokEnsure
-  Else If Lower = 'const' Then Result := tokConst
-  Else If Lower = 'var' Then Result := tokVar
-  Else If Lower = 'let' Then Result := tokLet
-  Else If Lower = 'begin' Then Result := tokBegin
-  Else If Lower = 'end' Then Result := tokEnd
-  Else If Lower = 'if' Then Result := tokIf
-  Else If Lower = 'then' Then Result := tokThen
-  Else If Lower = 'else' Then Result := tokElse
-  Else If Lower = 'while' Then Result := tokWhile
-  Else If Lower = 'do' Then Result := tokDo
-  Else If Lower = 'for' Then Result := tokFor
-  Else If Lower = 'in' Then Result := tokIn
-  Else If Lower = 'to' Then Result := tokTo
-  Else If Lower = 'downto' Then Result := tokDownto
-  Else If Lower = 'repeat' Then Result := tokRepeat
-  Else If Lower = 'until' Then Result := tokUntil
-  Else If Lower = 'break' Then Result := tokBreak
-  Else If Lower = 'continue' Then Result := tokContinue
-  Else If Lower = 'match' Then Result := tokMatch
-  Else If Lower = 'with' Then Result := tokWith
-  Else If Lower = 'case' Then Result := tokCase
-  Else If Lower = 'return' Then Result := tokReturn
-  Else If Lower = 'asm' Then Result := tokAsm
-  Else If Lower = 'defer' Then Result := tokDefer
-  Else If Lower = 'try' Then Result := tokTry
-  Else If Lower = 'except' Then Result := tokExcept
-  Else If Lower = 'raise' Then Result := tokRaise
-  Else If Lower = 'unsafe' Then Result := tokUnsafe
-  Else If Lower = 'async' Then Result := tokAsync
-  Else If Lower = 'await' Then Result := tokAwait
-  Else If Lower = 'spawn' Then Result := tokSpawn
-  Else If Lower = 'yield' Then Result := tokYield
-  Else If Lower = 'take' Then Result := tokTake
-  Else If Lower = 'borrow' Then Result := tokBorrow
-  Else If Lower = 'mut' Then Result := tokMut
-  Else If Lower = 'and' Then Result := tokAnd
-  Else If Lower = 'or' Then Result := tokOr
-  Else If Lower = 'not' Then Result := tokNot
-  Else If Lower = 'xor' Then Result := tokXor
-  Else If Lower = 'shl' Then Result := tokShl
-  Else If Lower = 'shr' Then Result := tokShr
-  Else If Lower = 'implies' Then Result := tokImplies
-  Else If Lower = 'true' Then Result := tokTrue
-  Else If Lower = 'false' Then Result := tokFalse
-  Else If Lower = 'nil' Then Result := tokNil
-  Else If Lower = 'mod' Then Result := tokMod
-  Else If Lower = 'div' Then Result := tokDiv
-  Else Result := tokIdentifier;
-End;
+  if Lower = 'module' then Result := tokModule
+  else if Lower = 'program' then Result := tokProgram
+  else if Lower = 'interface' then Result := tokInterface
+  else if Lower = 'implementation' then Result := tokImplementation
+  else if Lower = 'initialization' then Result := tokInitialization
+  else if Lower = 'finalization' then Result := tokFinalization
+  else if Lower = 'import' then Result := tokImport
+  else if Lower = 'as' then Result := tokAs
+  else if Lower = 'pub' then Result := tokPub
+  else if (Lower = 'priv') or (Lower = 'private') then Result := tokPriv
+  else if Lower = 'extern' then Result := tokExtern
+  else if Lower = 'export' then Result := tokExport
+  else if Lower = 'cdecl' then Result := tokCdecl
+  else if Lower = 'pascal' then Result := tokPascal
+  else if Lower = 'type' then Result := tokType
+  else if Lower = 'record' then Result := tokRecord
+  else if Lower = 'enum' then Result := tokEnum
+  else if Lower = 'trait' then Result := tokTrait
+  else if Lower = 'impl' then Result := tokImpl
+  else if Lower = 'array' then Result := tokArray
+  else if Lower = 'of' then Result := tokOf
+  else if Lower = 'set' then Result := tokSet
+  else if Lower = 'map' then Result := tokMap
+  else if Lower = 'function' then Result := tokFunction
+  else if Lower = 'procedure' then Result := tokProcedure
+  else if Lower = 'is' then Result := tokIs
+  else if Lower = 'contract' then Result := tokContract
+  else if Lower = 'require' then Result := tokRequire
+  else if Lower = 'ensure' then Result := tokEnsure
+  else if Lower = 'const' then Result := tokConst
+  else if Lower = 'var' then Result := tokVar
+  else if Lower = 'let' then Result := tokLet
+  else if Lower = 'begin' then Result := tokBegin
+  else if Lower = 'end' then Result := tokEnd
+  else if Lower = 'if' then Result := tokIf
+  else if Lower = 'then' then Result := tokThen
+  else if Lower = 'else' then Result := tokElse
+  else if Lower = 'while' then Result := tokWhile
+  else if Lower = 'do' then Result := tokDo
+  else if Lower = 'for' then Result := tokFor
+  else if Lower = 'in' then Result := tokIn
+  else if Lower = 'to' then Result := tokTo
+  else if Lower = 'downto' then Result := tokDownto
+  else if Lower = 'repeat' then Result := tokRepeat
+  else if Lower = 'until' then Result := tokUntil
+  else if Lower = 'break' then Result := tokBreak
+  else if Lower = 'continue' then Result := tokContinue
+  else if Lower = 'match' then Result := tokMatch
+  else if Lower = 'with' then Result := tokWith
+  else if Lower = 'case' then Result := tokCase
+  else if Lower = 'return' then Result := tokReturn
+  else if Lower = 'asm' then Result := tokAsm
+  else if Lower = 'defer' then Result := tokDefer
+  else if Lower = 'try' then Result := tokTry
+  else if Lower = 'except' then Result := tokExcept
+  else if Lower = 'raise' then Result := tokRaise
+  else if Lower = 'unsafe' then Result := tokUnsafe
+  else if Lower = 'async' then Result := tokAsync
+  else if Lower = 'await' then Result := tokAwait
+  else if Lower = 'spawn' then Result := tokSpawn
+  else if Lower = 'yield' then Result := tokYield
+  else if Lower = 'take' then Result := tokTake
+  else if Lower = 'borrow' then Result := tokBorrow
+  else if Lower = 'mut' then Result := tokMut
+  else if Lower = 'and' then Result := tokAnd
+  else if Lower = 'or' then Result := tokOr
+  else if Lower = 'not' then Result := tokNot
+  else if Lower = 'xor' then Result := tokXor
+  else if Lower = 'shl' then Result := tokShl
+  else if Lower = 'shr' then Result := tokShr
+  else if Lower = 'implies' then Result := tokImplies
+  else if Lower = 'true' then Result := tokTrue
+  else if Lower = 'false' then Result := tokFalse
+  else if Lower = 'nil' then Result := tokNil
+  else if Lower = 'mod' then Result := tokMod
+  else if Lower = 'div' then Result := tokDiv
+  else Result := tokIdentifier;
+end;
 
-Function CreateToken(Kind: TTokenKind; Const Value: String; Line, Col: Integer;
-                     Const ADocComment: String = ''): TToken;
-Begin
+function CreateToken(Kind: TTokenKind; const Value: string; Line, Col: Integer; const ADocComment: string = ''): TToken;
+begin
   Result.Kind := Kind;
   Result.Value := Value;
   Result.Line := Line;
   Result.Col := Col;
   Result.DocComment := ADocComment;
-End;
+end;
 
-End.
+end.

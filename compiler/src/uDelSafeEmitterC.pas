@@ -7780,18 +7780,18 @@ begin
     ExportPrefix := ExportPrefix + ModStr + ' ';
 
   if Func.IsExport then
-  begin
     ExportPrefix := ExportPrefix + 'DELSAFE_EXPORT ';
-    if SameText(Func.ExportAbi, 'stdcall') then
-      ExportPrefix := ExportPrefix + 'DELSAFE_STDCALL ';
-  end;
+
+  ModStr := '';
+  if Func.IsExport and SameText(Func.ExportAbi, 'stdcall') then
+    ModStr := 'DELSAFE_STDCALL ';
 
   if Func.IsAsync then
-    Emit(Format('%s%s %s(%s) {', [ExportPrefix, EmitTypeRef('Task<' + Func.ReturnType + '>'), Func.Name, ParamListStr]))
+    Emit(Format('%s%s %s%s(%s) {', [ExportPrefix, EmitTypeRef('Task<' + Func.ReturnType + '>'), ModStr, Func.Name, ParamListStr]))
   else if (Func.ReturnType = 'Void') or (Func.ReturnType = '') then
-    Emit(Format('%svoid %s(%s) {', [ExportPrefix, Func.Name, ParamListStr]))
+    Emit(Format('%svoid %s%s(%s) {', [ExportPrefix, ModStr, Func.Name, ParamListStr]))
   else
-    Emit(Format('%s%s %s(%s) {', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr]));
+    Emit(Format('%s%s %s%s(%s) {', [ExportPrefix, EmitTypeRef(Func.ReturnType), ModStr, Func.Name, ParamListStr]));
   IncIndent;
 
   if Func.IsNaked then
@@ -7994,7 +7994,7 @@ var
   Func: TASTFunction;
   Rec: TASTRecordDecl;
   Param: TASTParam;
-  ImpName, GuardName, ParamListStr, ModStr, ExportPrefix: string;
+  ImpName, GuardName, ParamListStr, ModStr, ExportPrefix, CallConvStr: string;
   HasPublicExports, HasPubConst, HasPubType, HasPubVar, HasPubFunc: Boolean;
   ImpList: TStringList;
   TypeUsed, OptUsed, ResUsed: array of Boolean;
@@ -8217,18 +8217,25 @@ begin
       else
       begin
         if Func.IsExport then
-        begin
           ExportPrefix := ExportPrefix + 'DELSAFE_EXPORT ';
-          if SameText(Func.ExportAbi, 'stdcall') then
-            ExportPrefix := ExportPrefix + 'DELSAFE_STDCALL ';
-        end;
-        ModStr := '';
-        if Func.LinkName <> '' then
-          ModStr := Format(#10'#ifdef __APPLE__'#10'__asm__("_%s")'#10'#else'#10'__asm__("%s")'#10'#endif', [Func.LinkName, Func.LinkName]);
-        if (Func.ReturnType = 'Void') or (Func.ReturnType = '') then
-          Emit(Format('%svoid %s(%s)%s;', [ExportPrefix, Func.Name, ParamListStr, ModStr]))
+        if Func.IsExport and SameText(Func.ExportAbi, 'stdcall') then
+          CallConvStr := 'DELSAFE_STDCALL '
         else
-          Emit(Format('%s%s %s(%s)%s;', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, ModStr]));
+          CallConvStr := '';
+        if (Func.ReturnType = 'Void') or (Func.ReturnType = '') then
+          ModStr := Format('%svoid %s%s(%s)', [ExportPrefix, CallConvStr, Func.Name, ParamListStr])
+        else
+          ModStr := Format('%s%s %s%s(%s)', [ExportPrefix, EmitTypeRef(Func.ReturnType), CallConvStr, Func.Name, ParamListStr]);
+        if Func.LinkName <> '' then
+        begin
+          Emit('#ifdef __APPLE__');
+          Emit(Format('%s __asm__("_%s");', [ModStr, Func.LinkName]));
+          Emit('#else');
+          Emit(Format('%s __asm__("%s");', [ModStr, Func.LinkName]));
+          Emit('#endif');
+        end
+        else
+          Emit(ModStr + ';');
       end;
       HasPubFunc := True;
     end;
@@ -8251,7 +8258,7 @@ var
   Param: TASTParam;
   ConstDecl: TASTConstDecl;
   VarDecl: TASTVarDecl;
-  ParamListStr, ModStr, ExportPrefix, ReachText, ProgText, MapText, FnHelperText, VarDeclStr: string;
+  ParamListStr, ModStr, ExportPrefix, CallConvStr, ReachText, ProgText, MapText, FnHelperText, VarDeclStr: string;
   HasExports, KeepAll, Changed, HasLocalPanic, NeedPanicExtern: Boolean;
   NeedSockets, NeedFileIO, NeedJson, NeedDyn, NeedRaise, NeedTime, NeedResult, NeedOption, NeedTask, NeedSync: Boolean;
   MapTags, MapKeys, MapVals: TStringList;
@@ -8434,20 +8441,21 @@ begin
       ModStr := BuildCAttributes(False, Func.AlignBytes, Func.SectionName);
       if ModStr <> '' then ExportPrefix := ExportPrefix + ModStr + ' ';
       if Func.IsExport then
-      begin
         ExportPrefix := ExportPrefix + 'DELSAFE_EXPORT ';
-        if SameText(Func.ExportAbi, 'stdcall') then
-          ExportPrefix := ExportPrefix + 'DELSAFE_STDCALL ';
-      end;
-      ModStr := '';
-      if Func.LinkName <> '' then
-        ModStr := Format(#10'#ifdef __APPLE__'#10'__asm__("_%s")'#10'#else'#10'__asm__("%s")'#10'#endif', [Func.LinkName, Func.LinkName]);
-      if Func.IsAsync then
-        FuncProtos[I] := Format('%s%s %s(%s)%s;', [ExportPrefix, EmitTypeRef('Task<' + Func.ReturnType + '>'), Func.Name, ParamListStr, ModStr])
-      else if (Func.ReturnType = 'Void') or (Func.ReturnType = '') then
-        FuncProtos[I] := Format('%svoid %s(%s)%s;', [ExportPrefix, Func.Name, ParamListStr, ModStr])
+      if Func.IsExport and SameText(Func.ExportAbi, 'stdcall') then
+        CallConvStr := 'DELSAFE_STDCALL '
       else
-        FuncProtos[I] := Format('%s%s %s(%s)%s;', [ExportPrefix, EmitTypeRef(Func.ReturnType), Func.Name, ParamListStr, ModStr]);
+        CallConvStr := '';
+      if Func.IsAsync then
+        ModStr := Format('%s%s %s%s(%s)', [ExportPrefix, EmitTypeRef('Task<' + Func.ReturnType + '>'), CallConvStr, Func.Name, ParamListStr])
+      else if (Func.ReturnType = 'Void') or (Func.ReturnType = '') then
+        ModStr := Format('%svoid %s%s(%s)', [ExportPrefix, CallConvStr, Func.Name, ParamListStr])
+      else
+        ModStr := Format('%s%s %s%s(%s)', [ExportPrefix, EmitTypeRef(Func.ReturnType), CallConvStr, Func.Name, ParamListStr]);
+      if Func.LinkName <> '' then
+        FuncProtos[I] := Format('#ifdef __APPLE__'#10'%s __asm__("_%s");'#10'#else'#10'%s __asm__("%s");'#10'#endif', [ModStr, Func.LinkName, ModStr, Func.LinkName])
+      else
+        FuncProtos[I] := ModStr + ';';
     end;
     FOutput.Clear;
     FIndent := 0;
