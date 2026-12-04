@@ -84,9 +84,10 @@ To run it:
 ./bin/my_first_app.exe
 ```
 
-To compile using the **C99 Backend** (via GCC):
+To compile using the **C99 Backend** (via GCC) — optionally adding `--debug` for DWARF `.dels` source maps:
 ```bash
 ./bin/delsafec my_first_app.dels --target=c
+./bin/delsafec my_first_app.dels --target=c --debug
 ```
 
 ---
@@ -103,8 +104,9 @@ cd my_project
 # 2. Compile and run immediately
 delsafec run
 
-# 3. Run unit tests across FPC and C99
+# 3. Run unit tests across FPC and C99 (or verify dual-backend parity)
 delsafec test --target=all
+delsafec test --diff
 
 # 4. Emit a Free Pascal unit for BlaiseVue integration
 delsafec emit pascal src/my_project.dels --unit
@@ -124,6 +126,7 @@ Now that you have the compiler running, check out:
 - [DelSafe Syntax Cheatsheet](SYNTAX_CHEATSHEET.md): Quick reference for modules, Units, `program Main;`, typed `end` closers, and `asm ... end asm;`.
 - [Standard Library Reference](STANDARD_LIBRARY.md): Complete guide to `std/*.dels` modules and built-in intrinsics.
 - [Complete CLI Guide](CLI_GUIDE.md): All `delsafec` commands, subcommands, and flags.
+- [Debugging Guide (DWARF & C99 `#line`)](DEBUGGING.md): Setting breakpoints and inspecting stack traces directly on `.dels` files in GDB, LLDB, and VS Code.
 - [BlaiseVue & Zephyr Integration](../technical/BLAISEVUE_AND_PASCAL_INTEGRATION.md): Using DelSafe in the BlaiseVue ecosystem with `--unit` and `--watch`.
 - [Package Management](PACKAGE_MANAGEMENT.md): Managing Registry, Git, local, and native (`add-sys` / `add-fpc`) dependencies.
 - [Ownership & Borrowing Concepts](OWNERSHIP_AND_BORROWING.md): How DelSafe guarantees memory safety without a Garbage Collector.

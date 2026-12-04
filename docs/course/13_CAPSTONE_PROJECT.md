@@ -183,6 +183,16 @@ Output:
 ========================================================
 ```
 
+### Step 4: C99 Sanitizers & Native Source-Level Debugging
+Verify C99 runtime safety under UndefinedBehaviorSanitizer (or `--sanitize=all` on Linux/macOS), or step directly through `.dels` source lines in GDB/LLDB/VS Code with `--debug`:
+
+```bash
+delsafec test --target=c --sanitize=undefined
+delsafec secure_cache.dels --target=c --debug -o bin/secure_cache_dbg.exe
+```
+
+See the [Debugging Guide](../user-guide/DEBUGGING.md) for GDB/LLDB workflows and `.vscode/launch.json` recipes.
+
 ---
 
 ## 3. Graduation & Next Steps

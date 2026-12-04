@@ -295,6 +295,7 @@ end CExample.
 - **`@link_name("c_symbol")` & `export stdcall`:** Maps a DelSafe routine name to an exact external/exported linker symbol (`__asm__` with automatic `_` prefix under `__APPLE__` in C99; `external ... name` / `public name` / `exports` in FPC). `export stdcall` emits `DELSAFE_STDCALL` in C and `{$IFDEF WINDOWS}stdcall{$ELSE}cdecl{$ENDIF}` in FPC.
 - **Static Archive Linking (`.a` / `.lib`):** Declaring `import link "path/to/libfoo.a";` or `extern c "libfoo.a"` resolves archives relative to source/CWD/project root (`{$LINKLIB}` + `-Fl` in FPC; direct archive arguments without `-l` or `pkg-config` in GCC/Clang) and is allowed in `--freestanding` mode.
 - **Complete Header Emission (`delsafec emit-header`):** Generates C99/C++ headers with `DELSAFE_API`, `DELSAFE_STDCALL`, `DELSAFE_PACKED`, `DELSAFE_ALIGNED(n)`, `DELSAFE_NORETURN`, exported literal `#define` constants, `DelSafeSpan_<T>` views, `struct`/`union` fixed arrays, `cfn` callback typedefs/params, C99-aligned `borrow`/`mut borrow` params, `, ...`, and `@link_name` symbol names.
+- **Automated Binding Generation (`delsafec bindgen`):** Parses C headers via host `clang -Xclang -ast-dump=json -fsyntax-only` or Free Pascal `interface` units (`--pascal` / `-p`, auto-detected for `.pas`/`.pp`/`.inc`) to emit typed DelSafe `.dels` binding modules with literal constants, `@repr(C)`/`packed` records, unions, enums, `cdecl` callbacks, opaque stubs, `import link`, and `extern c` / `extern pascal` declarations.
 
 ---
 

@@ -13,7 +13,8 @@
 - **Structured Concurrency**: Native lightweight coroutines with `async function`, `await`, and `Task<T>`.
 - **Native OS Sockets & HTTP**: Kernel-level socket abstractions with zero-copy request handling (`std/net.dels`).
 - **BlaiseVue Ready**: Seamless unit generation (`--unit`) and home to **Zephyr**, BlaiseVue's native high-performance backend.
-- **Built-in Developer Tooling**: Embedded Language Server (`delsafec lsp`), benchmark runner (`delsafec bench`), documentation generator (`delsafec doc`), and package management via **[delsafe-ecosystem](https://github.com/affonsoelias/delsafe-ecosystem)**.
+- **Verification & Native Debugging**: Built-in dual-backend differential testing (`delsafec test --diff`), C99 sanitizers (`--sanitize=address|undefined|all`), `libFuzzer` / `--replay` fuzz harnesses (`delsafec fuzz`), and source-level `.dels` DWARF debugging (`--debug` / `-g` emitting C99 `#line` maps and `-gw -gl` for GDB/LLDB/VS Code).
+- **Built-in Developer Tooling**: Embedded Language Server (`delsafec lsp`), automated C/Pascal binding generator (`delsafec bindgen`), static linter (`delsafec lint`), formatter (`delsafec fmt`), heap leak profiler (`delsafec profile`), benchmark runner (`delsafec bench`), documentation generator (`delsafec doc`), and package management via **[delsafe-ecosystem](https://github.com/affonsoelias/delsafe-ecosystem)**.
 
 ---
 
@@ -145,6 +146,7 @@ DelSafe uses a streamlined single-branch workflow during pre-1.0 development:
 - [The DelSafe Masterclass Course](docs/course/README.md)
 - [Documentation Index](docs/README.md)
 - [CLI Reference Manual](docs/user-guide/CLI_GUIDE.md)
+- [Debugging Guide (DWARF & C99 `#line`)](docs/user-guide/DEBUGGING.md)
 - [Concurrency, Inline Assembly & Freestanding](docs/technical/CONCURRENCY_AND_LOW_LEVEL.md)
 - [Test Suite Guide](tests/README.md)
 - [Roadmap & Development Plan](docs/planning/DEVELOPMENT_ROADMAP.md)

@@ -462,7 +462,7 @@ This document tracks the official development status of the compiler toolchain a
 ### ✅ Phase 66: Automated Binding Generator (`delsafec bindgen`) (Completed)
 
 - [x] **66.1 C Header Binding Generator (`delsafec bindgen <header.h>`)**:
-  - Invokes host `clang -Xclang -ast-dump=json -fsyntax-only` (supporting `-I<dir>`, `-D<macro>`, `--clang-args`, `--lib <lib>`, `--module <name>`, `-o <out.dels>`) to generate self-contained DelSafe Units (`.dels`) containing literal `#define` constants, `@repr(C)` / `@repr(C, packed)` records, unions, enums, opaque handle records, `cdecl` callback aliases, variadics `...`, `import link`, and `extern c` declarations.
+  - Invokes host `clang -Xclang -ast-dump=json -fsyntax-only` (supporting `-I<dir>`, `--lib <lib>`, `--module <name>`, `-o` / `--out=<out.dels>`, `--stdout`) to generate self-contained DelSafe Units (`.dels`) containing literal `#define` constants, `@repr(C)` / `@repr(C, packed)` records, unions, enums, opaque handle records, `cdecl` callback aliases, variadics `...`, `import link`, and `extern c` declarations.
 - [x] **66.2 Pascal Unit Interface Generator (`delsafec bindgen --pascal <Unit.pas>`)**:
   - Parses Free Pascal `interface` sections (auto-detected for `.pas`/`.pp`/`.inc` or explicit `--pascal`) to generate typed `import pascal` / `extern pascal` DelSafe wrapper units mapping Pascal scalar types, `const`/`var` parameters to `borrow`/`mut borrow`, `AnsiString`/`String`, `PChar` (`CStr`), enums, records, and constants.
 

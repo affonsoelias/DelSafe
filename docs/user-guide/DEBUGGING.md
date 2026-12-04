@@ -19,7 +19,11 @@ When compiled with `--debug` (or `-g`), `delsafec`:
 ### Common Commands
 
 ```bash
-# Compile a C99 binary with full .dels source maps and DWARF symbols
+# Build or run a delsafe.json project in debug mode
+delsafec build --target=c --debug
+delsafec run --target=c --debug
+
+# Compile a single C99 binary with full .dels source maps and DWARF symbols
 delsafec src/app.dels --target=c --debug -o bin/app.exe
 
 # Inspect emitted C99 #line directives directly
@@ -34,6 +38,12 @@ delsafec src/app.dels --target=pascal --debug -o bin/app_pas.exe
 # Combine C99 Sanitizers with full DWARF .dels backtraces
 delsafec src/app.dels --target=c --sanitize=all --debug -o bin/app_asan.exe
 ```
+
+### Multi-File, Contract & `@derive` Line Mapping
+
+- **Imported Units:** `delsafec` tracks each module's originating file path on the AST (`ModuleFiles`), so `#line` directives inside functions or methods imported from another `.dels` file resolve directly to that imported `.dels` file rather than the root entry file.
+- **Contracts & Derives:** Runtime `contract require` / `contract ensure` assertions and synthesized `@derive(...)` / `impl` methods preserve the originating `.dels` source line numbers.
+- **Headers & Optimizations:** Header emission (`delsafec emit-header`) and tree-shaking pre-passes never emit `#line` directives.
 
 ---
 

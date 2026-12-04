@@ -383,19 +383,20 @@ Generates an **ANSI C99 / C++ compatible** header (`.h`) with `extern "C"` linka
 Automatically generates a typed DelSafe interface unit (`.dels`) from either a **C header** (using the host `clang -Xclang -ast-dump=json -fsyntax-only` AST) or a **Free Pascal unit** (`interface` section parser):
 
 ```bash
-# Generate DelSafe FFI bindings from a C header (supports -I, -D, --clang-args, --lib):
+# Generate DelSafe FFI bindings from a C header (supports -I, --lib, --module, -o/--out=, --stdout):
 delsafec bindgen include/mylib.h --lib=libmylib.a --module=mylib_bindings -Iinclude -o src/mylib_bindings.dels
 
-# Generate DelSafe wrapper bindings from a Free Pascal unit (--pascal auto-detected for .pas/.pp/.inc):
+# Generate DelSafe wrapper bindings from a Free Pascal unit (--pascal / -p auto-detected for .pas/.pp/.inc):
 delsafec bindgen --pascal src/PasDemo.pas --module=pasdemo_bindings -o src/pasdemo_bindings.dels
 ```
 
 Options:
-- `--pascal`: Force Pascal `interface` parsing (auto-detected automatically for `.pas`, `.pp`, `.inc`);
-- `-o <file.dels>`: Output file path (defaults to `<stem>_bindings.dels` in current working directory);
-- `--module <name>`: Override the generated DelSafe `module` identifier;
-- `--lib <lib>`: Specify the native library passed to `import link "<lib>"` and `extern c "<lib>"` (defaults to `<stem>` for C headers);
-- `-I <dir>` / `-D <MACRO[=VAL]>` / `--clang-args="<flags>"`: Forward include paths, preprocessor defines, and extra flags to `clang` when parsing C headers.
+- `--pascal` / `-p`: Force Pascal `interface` parsing (auto-detected automatically for `.pas`, `.pp`, `.inc`);
+- `-o <file.dels>` / `--out=<file.dels>`: Output file path (defaults to `<stem>_bindings.dels` in current working directory);
+- `--stdout`: Write generated DelSafe bindings directly to standard output instead of a file;
+- `--module <name>` / `--module=<name>`: Override the generated DelSafe `module` identifier;
+- `--lib <lib>` / `--lib=<lib>`: Specify the native library passed to `import link "<lib>"` and `extern c "<lib>"` (defaults to `<stem>` for C headers);
+- `-I <dir>` / `-I<dir>`: Forward header include search directories to `clang` when parsing C headers.
 
 ---
 

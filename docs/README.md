@@ -19,7 +19,8 @@ Practical manuals for writing, building, and maintaining applications in DelSafe
 - **[Beginner's Guide](user-guide/BEGINNERS_GUIDE.md):** Environment requirements (Free Pascal, MSYS2/GCC, Clang, `pkg-config`), quickstart, `delsafec --doctor`, and creating projects with `delsafec new`.
 - **[Syntax Cheatsheet](user-guide/SYNTAX_CHEATSHEET.md):** Concise reference for `program Main;`, `interface`/`implementation` Units, mandatory typed `end` closers, and `asm ... end asm;`.
 - **[Standard Library & Intrinsics](user-guide/STANDARD_LIBRARY.md):** Complete reference of all 10 `std/*.dels` modules (`Collections`, `FS`, `HTTP`, `IO`, `JSON`, `Math`, `Net`, `Strings`, `Sync`, `Time`) and built-in intrinsics.
-- **[CLI Reference Manual](user-guide/CLI_GUIDE.md):** Complete reference of all `delsafec` compiler commands (`new`, `build`, `run`, `test`, `fuzz`, `bench`, `profile`, `lint`, `fmt`, `doc`, `emit`, `emit-header`, `upgrade`, `channel`, `--sanitize`, `--diff`).
+- **[CLI Reference Manual](user-guide/CLI_GUIDE.md):** Complete reference of all `delsafec` compiler commands (`new`, `build`, `run`, `test`, `fuzz`, `bench`, `profile`, `lint`, `fmt`, `doc`, `emit`, `emit-header`, `bindgen`, `upgrade`, `channel`, `--debug`, `--no-line-directives`, `--sanitize`, `--diff`).
+- **[Debugging Guide (DWARF & `#line`)](user-guide/DEBUGGING.md):** Native GDB, LLDB, and VS Code debugging with `--debug`/`-g`, C99 `#line` `.dels` source maps, Free Pascal `-gw -gl`, and ready-to-use `.vscode/launch.json` + `.vscode/tasks.json` recipes.
 - **[Package Manager](user-guide/PACKAGE_MANAGEMENT.md):** Managing Registry, Git, local, and native (`add-sys`, `add-fpc`) dependencies, `delsafe.lock`, and security audits.
 - **[Ownership & Borrowing Concepts](user-guide/OWNERSHIP_AND_BORROWING.md):** Practical guide to `take`, `borrow`, `mut borrow`, disjoint field borrows, `Box<T>`, and RAII `Drop`.
 

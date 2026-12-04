@@ -108,7 +108,7 @@ The `delsafec` compiler comes equipped with built-in developer tools:
 |:-------------------------------------- |:----------------------------------------------------------------------------------------------------- |
 | `delsafec --doctor`                    | Diagnoses installed toolchains (`fpc`, `gcc`, `clang`, MSYS2, `pkg-config`, and `pas2js`).            |
 | `delsafec new [name \| .]`             | Scaffolds a new project with `delsafe.json`, `src/`, and `tests/`.                                    |
-| `delsafec build` / `delsafec run`      | Compiles (or compiles and executes) the project configured in `delsafe.json`.                         |
+| `delsafec build` / `delsafec run`      | Compiles (or compiles and executes) the project configured in `delsafe.json` (`--debug` / `-g`, `--sanitize`). |
 | `delsafec <file.dels> --check-only`    | Runs parsing, semantic analysis, and borrow checking without emitting binaries (fast validation).     |
 | `delsafec test [filter]`               | Automatically discovers and executes unit tests in `tests/` (`--target=pascal\|c\|all`, `--diff`, `--sanitize=...`). |
 | `delsafec fuzz <file.dels> [--replay]` | Builds and executes a C99 fuzz harness (`libFuzzer` or deterministic corpus replay under sanitizers).   |
@@ -117,6 +117,7 @@ The `delsafec` compiler comes equipped with built-in developer tools:
 | `delsafec doc [path]`                  | Generates HTML and Markdown documentation (`--test` runs embedded doctests).                          |
 | `delsafec profile <file.dels>`         | Compiles with heap instrumentation, profiling execution and certifying zero memory leaks.             |
 | `delsafec emit-header <file.dels>`     | Generates ANSI C/C++ header files (`.h`) for exported libraries.                                      |
+| `delsafec bindgen <file>`              | Generates DelSafe binding modules (`.dels`) automatically from C headers (`.h`) or Pascal units (`.pas`). |
 | `delsafec channel [stable \| nightly]` | Views or switches the persistent default release channel.                                             |
 | `delsafec upgrade`                     | Self-updates the DelSafe compiler toolchain (`--check`, `--binary`, `--from-source`, `--rollback`).   |
 
