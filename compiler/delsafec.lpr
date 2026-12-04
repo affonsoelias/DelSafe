@@ -22,7 +22,6 @@ uDelSafeProject,
 uDelSafeFormatter,
 uDelSafeIncremental,
 uDelSafeOptimizer,
-uDelSafeBootstrap,
 uDelSafeDoc,
 uDelSafeRegistry,
 uDelSafeHeaderGen,
@@ -71,7 +70,6 @@ Begin
   WriteLn('  channel [name]    View or switch the active release channel (stable, nightly)');
   WriteLn('  upgrade           Upgrade the DelSafe compiler toolchain (--check, --binary, --from-source, --rollback)');
   WriteLn('  clean             Clean project build artifacts (bin/ and generated/)');
-  WriteLn('  bootstrap         Run full self-hosting cycle (Stage 1, 2, and 3)');
   WriteLn('');
   WriteLn('Code Emission and Inspection Commands (BlaiseVue Integration):');
   WriteLn('  emit <pascal|c|wasm|runtime> [file] [options]');
@@ -3588,22 +3586,6 @@ Begin
         on E: Exception Do
           Begin
             WriteLn(ErrOutput, 'Error cleaning project: ', E.Message);
-            Halt(1);
-          End;
-      End;
-    End;
-
-  // Check self-hosting command: bootstrap
-  If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'bootstrap') Then
-    Begin
-      PrintBanner;
-      Try
-        HandleBootstrapCommand();
-        Halt(0);
-      Except
-        on E: Exception Do
-          Begin
-            WriteLn(ErrOutput, 'Error during bootstrap process: ', E.Message);
             Halt(1);
           End;
       End;

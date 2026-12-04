@@ -535,11 +535,12 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 72: Self-Hosted Compiler (`compiler/dels/`) Alignment & `v1.0` Stabilization (Planned)
+### 🔄 Phase 72: Canonical Compiler Architecture & `v1.0` Stabilization (In Progress)
 
-> **Goal**: Resolve the feature divergence between the bootstrap Pascal compiler (Phases 1–65) and the self-hosted `compiler/dels/` prototype (Phase 29) before `v1.0.0`.
+> **Goal**: Designate the Free Pascal `delsafec` compiler as the single canonical compiler and stabilize language semantics, compatibility guarantees, and release verification ahead of `v1.0.0`.
 
-- [ ] **72.1 Architectural Alignment Decision**:
-  - Either bring `compiler/dels/` to full language parity (ADTs, traits, typed `end`, FFI, freestanding) or formally scope it as a minimal bootstrapping proof-of-concept while stabilizing `delsafec` for `v1.0.0`.
+- [x] **72.1 Architectural Decision (Canonical Free Pascal Compiler)**:
+  - Designated the Free Pascal `delsafec` compiler (`compiler/delsafec.lpr` + `compiler/src/`) as the single official compiler for DelSafe, avoiding dual-compiler maintenance overhead while keeping full focus on C99/Free Pascal interoperability, stdlib coverage, and production tooling.
+  - Removed the legacy `compiler/dels/` self-hosting prototype and `uDelSafeBootstrap.pas` (`delsafec bootstrap`).
 - [ ] **72.2 Pre-`v1.0.0` Specification Freeze & CI Matrix**:
   - Finalize language specification freeze, SemVer compatibility guarantees, and the full cross-platform CI verification matrix.

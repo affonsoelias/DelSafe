@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Canonical Compiler Architecture (Phase 72.1)**: Designated the Free Pascal `delsafec` implementation (`compiler/delsafec.lpr` + `compiler/src/`) as the single canonical compiler, eliminating dual-compiler parity overhead ahead of `v1.0.0`.
+
+### Removed
+- **Legacy Self-Hosting Prototype**: Removed `compiler/dels/` and `uDelSafeBootstrap.pas` (`delsafec bootstrap`).
+
 ### Added
 - **Debugging Experience — C99 `#line` Source Maps, DWARF Symbols & VS Code Recipes (Phase 69)**:
   - **C99 `#line` Source Directives (Phase 69.1)**: Added `TASTModule.SourceFile` / `ModuleFiles` transitive source mapping and emitted ANSI C99 `#line <line> "<path.dels>"` directives in `uDelSafeEmitterC.pas` under `--debug` / `-g` (with `--no-line-directives` opt-out) across functions, `impl` and `@derive(...)` methods, lambdas, `main`, `contract require`/`ensure` assertions, and statements, suppressing `#line` in headers and tree-shaking pre-passes.

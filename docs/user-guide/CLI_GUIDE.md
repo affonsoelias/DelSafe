@@ -617,26 +617,7 @@ Prints the lexer token stream or Abstract Syntax Tree (AST) for debugging and co
 
 ---
 
-## 6. Self-Hosting & Closed-Loop Bootstrapping (`delsafec bootstrap`)
-
-The `bootstrap` command executes full *Stage 3 Bootstrapping* to verify self-hosting independence and deterministic output:
-
-```bash
-delsafec bootstrap
-```
-
-### What it executes:
-1. **Stage 1 (Compile the DelSafe Compiler)**: The Pascal bootstrap compiler compiles `compiler/dels/main.dels` using GCC C99 in optimized release mode into `bin/bootstrap/delsafec-stage1.exe`.
-2. **Stage 2 (Stage-1 Self-Compilation)**: `delsafec-stage1.exe` emits C99 (`stage2_compiler.c` and `stage2_suite.c`) and builds the Stage 2 binary with GCC.
-3. **Stage 3 (Fixed-Point Verification)**: Repeats the cycle in isolation (`stage3_compiler.c`, `stage3_suite.c`).
-4. **Runtime & Bit-for-Bit Determinism Check**:
-   - Stage 2 and Stage 3 binaries execute and produce identical outputs.
-   - SHA-256 digests and byte sizes of Stage 2 and Stage 3 artifacts are compared.
-   - Zero-byte diff confirms **FULL CONVERGENCE (Fixed Point)** and **100% BIT-FOR-BIT DETERMINISM**.
-
----
-
-## 7. Structured Concurrency & Async/Await (`Task<T>`)
+## 6. Structured Concurrency & Async/Await (`Task<T>`)
 
 Since **Phase 31**, DelSafe supports native structured concurrency and lightweight cooperative tasks (`Task<T>`):
 
@@ -681,7 +662,7 @@ Async tasks run across all compiler backends:
 
 ---
 
-## 8. Canonical Documentation Generator (`delsafec doc`)
+## 7. Canonical Documentation Generator (`delsafec doc`)
 
 Since **Phase 32**, DelSafe includes a built-in documentation generator (`delsafec doc`) that parses `.dels` modules, extracts doc comments (`///`), contracts (`require` / `ensure`), ownership modes (`borrow`, `mut borrow`, `take`), and runs doctests automatically.
 
