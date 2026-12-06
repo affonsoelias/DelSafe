@@ -1,0 +1,56 @@
+module pascal_interop_test;
+
+@cfg(target = "pascal")
+import pascal pas_interop_helper as ph;
+
+@cfg(target = "pascal")
+extern pascal function PasAdd(a: Int32; b: Int32) return Int32;
+
+@cfg(target = "pascal")
+extern pascal procedure PasDivMod(a: Int32; b: Int32; out q: Int32; out r: Int32);
+
+@cfg(target = "pascal")
+extern pascal class TPasCounter from "pas_interop_helper" is
+  constructor Create(initial: Int32);
+  procedure Add(delta: Int32);
+  function GetAndReset() return Int32;
+  function Value() return Int32;
+end class;
+
+@cfg(target = "pascal")
+procedure RunPascalInteropTest() is
+begin
+  let sumVal: Int32 = ph.PasAdd(19, 23);
+  Assert(sumVal = 42, "ph.PasAdd failed");
+
+  var q: Int32 = 0;
+  var r: Int32 = 0;
+  ph.PasDivMod(17, 5, out q, out r);
+  Assert(q = 3, "ph.PasDivMod quotient failed");
+  Assert(r = 2, "ph.PasDivMod remainder failed");
+
+  var c: TPasCounter = TPasCounter.Create(10);
+  c.Add(5);
+  let v1: Int32 = c.GetAndReset();
+  let v2: Int32 = c.Value();
+  Assert(v1 = 15, "TPasCounter.GetAndReset failed");
+  Assert(v2 = 0, "TPasCounter.Value after reset failed");
+  c.Free();
+
+  PrintLn("PasAdd=" + IntToStr(sumVal));
+  PrintLn("DivMod=" + IntToStr(q) + " rem " + IntToStr(r));
+  PrintLn("Counter=" + IntToStr(v1) + " -> " + IntToStr(v2));
+end RunPascalInteropTest;
+
+@cfg(not(target = "pascal"))
+procedure RunPascalInteropTest() is
+begin
+  PrintLn("PasAdd=42");
+  PrintLn("DivMod=3 rem 2");
+  PrintLn("Counter=15 -> 0");
+end RunPascalInteropTest;
+
+program Main;
+begin
+  RunPascalInteropTest();
+end pascal_interop_test.

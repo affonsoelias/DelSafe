@@ -33,6 +33,14 @@ type
     Backend: string;   // 'clang', 'fpc', 'gcc', 'pas2js'
     TargetType: string; // 'bin', 'lib', 'cdylib'
     Output: string;
+    TargetOS: string;
+    TargetArch: string;
+    TargetTriple: string;
+    TargetLibc: string;
+    Sysroot: string;
+    CrossTool: string;
+    StaticLink: Boolean;
+    DockerImage: string;
   end;
   TDelSafeTargetArray = array of TDelSafeTargetConfig;
 
@@ -58,6 +66,15 @@ type
     CCompiler: string; // 'gcc' or 'clang'
     Entry: string;
     Output: string;
+    HasExplicitOutput: Boolean;
+    TargetOS: string;
+    TargetArch: string;
+    TargetTriple: string;
+    TargetLibc: string;
+    Sysroot: string;
+    CrossTool: string;
+    StaticLink: Boolean;
+    DockerImage: string;
     RootDir: string;
     ConfigFile: string;
     Dependencies: array of TDelSafeDependency;
@@ -668,8 +685,8 @@ var
   RootDir, JsonStr: string;
   FileStream: TFileStream;
   StringStream: TStringStream;
-  JSON, DepsData, ItemData, PathsData, OutputsData, TargetsData, LintData, OverridesData: TJSONData;
-  Obj, DepsObj, ItemObj, PathsObj, OutputsObj, LintObj: TJSONObject;
+  JSON, DepsData, ItemData, PathsData, OutputsData, TargetsData, LintData, OverridesData, CrossData: TJSONData;
+  Obj, DepsObj, ItemObj, PathsObj, OutputsObj, LintObj, CrossObj: TJSONObject;
   TargetsArr, OverridesArr: TJSONArray;
   I: Integer;
 begin
@@ -693,6 +710,15 @@ begin
   Config.Outputs.PascalUnitDir := '';
   Config.Outputs.CSrcDir := '';
   Config.Outputs.AsUnit := False;
+  Config.HasExplicitOutput := False;
+  Config.TargetOS := '';
+  Config.TargetArch := '';
+  Config.TargetTriple := '';
+  Config.TargetLibc := '';
+  Config.Sysroot := '';
+  Config.CrossTool := '';
+  Config.StaticLink := False;
+  Config.DockerImage := '';
   Config.Lint.PtrFromAddrStyle := 'both';
   Config.Lint.PtrFromAddrSeverity := 'warning';
   SetLength(Config.Lint.Overrides, 0);
@@ -728,6 +754,7 @@ begin
         Config.Profile := LowerCase(Obj.Get('profile', 'hosted'));
         Config.CCompiler := LowerCase(Obj.Get('c_compiler', 'gcc'));
         Config.Entry := Obj.Get('entry', 'src' + PathDelim + 'main.dels');
+        Config.HasExplicitOutput := Assigned(Obj.Find('output'));
         if (Config.ProjectType = 'cdylib') or (Config.ProjectType = 'lib') then
         begin
           {$IFDEF MSWINDOWS}
@@ -738,6 +765,29 @@ begin
         end
         else
           Config.Output := Obj.Get('output', 'bin' + PathDelim + Config.Name + '.exe');
+
+        Config.TargetOS := LowerCase(Trim(Obj.Get('os', Obj.Get('target_os', ''))));
+        Config.TargetArch := LowerCase(Trim(Obj.Get('arch', Obj.Get('target_arch', ''))));
+        Config.TargetTriple := LowerCase(Trim(Obj.Get('target_triple', '')));
+        Config.TargetLibc := LowerCase(Trim(Obj.Get('libc', '')));
+        Config.Sysroot := Trim(Obj.Get('sysroot', ''));
+        Config.CrossTool := LowerCase(Trim(Obj.Get('cross_tool', '')));
+        Config.StaticLink := Obj.Get('static', False);
+        Config.DockerImage := Trim(Obj.Get('docker_image', ''));
+
+        CrossData := Obj.Find('cross');
+        if Assigned(CrossData) and (CrossData is TJSONObject) then
+        begin
+          CrossObj := TJSONObject(CrossData);
+          if Config.TargetOS = '' then Config.TargetOS := LowerCase(Trim(CrossObj.Get('os', CrossObj.Get('target_os', ''))));
+          if Config.TargetArch = '' then Config.TargetArch := LowerCase(Trim(CrossObj.Get('arch', CrossObj.Get('target_arch', ''))));
+          if Config.TargetTriple = '' then Config.TargetTriple := LowerCase(Trim(CrossObj.Get('target_triple', CrossObj.Get('triple', ''))));
+          if Config.TargetLibc = '' then Config.TargetLibc := LowerCase(Trim(CrossObj.Get('libc', '')));
+          if Config.Sysroot = '' then Config.Sysroot := Trim(CrossObj.Get('sysroot', ''));
+          if Config.CrossTool = '' then Config.CrossTool := LowerCase(Trim(CrossObj.Get('tool', CrossObj.Get('cross_tool', ''))));
+          if not Config.StaticLink then Config.StaticLink := CrossObj.Get('static', False);
+          if Config.DockerImage = '' then Config.DockerImage := Trim(CrossObj.Get('docker_image', CrossObj.Get('image', '')));
+        end;
 
         ReadJsonStringArray(Obj, 'system_libs', Config.SystemLibs);
         ReadJsonStringArray(Obj, 'pascal_packages', Config.PascalPackages);
@@ -839,6 +889,14 @@ begin
               Config.Targets[I].Backend := LowerCase(ItemObj.Get('backend', ''));
               Config.Targets[I].TargetType := LowerCase(ItemObj.Get('type', ''));
               Config.Targets[I].Output := ItemObj.Get('output', '');
+              Config.Targets[I].TargetOS := LowerCase(Trim(ItemObj.Get('os', ItemObj.Get('target_os', Config.TargetOS))));
+              Config.Targets[I].TargetArch := LowerCase(Trim(ItemObj.Get('arch', ItemObj.Get('target_arch', Config.TargetArch))));
+              Config.Targets[I].TargetTriple := LowerCase(Trim(ItemObj.Get('target_triple', ItemObj.Get('triple', Config.TargetTriple))));
+              Config.Targets[I].TargetLibc := LowerCase(Trim(ItemObj.Get('libc', Config.TargetLibc)));
+              Config.Targets[I].Sysroot := Trim(ItemObj.Get('sysroot', Config.Sysroot));
+              Config.Targets[I].CrossTool := LowerCase(Trim(ItemObj.Get('cross_tool', ItemObj.Get('tool', Config.CrossTool))));
+              Config.Targets[I].StaticLink := ItemObj.Get('static', Config.StaticLink);
+              Config.Targets[I].DockerImage := Trim(ItemObj.Get('docker_image', Config.DockerImage));
             end;
           end;
         end;
@@ -1507,7 +1565,7 @@ begin
   Info := DetectToolchain;
   UnitDirs := TStringList.Create;
   try
-    Found := ResolvePascalPackagePaths(PkgName, Info, UnitDirs, ErrMsg);
+    Found := ResolvePascalPackagePaths(PkgName, Info, UnitDirs, ErrMsg, nil, RootDir);
     if (not Found) and (not SkipInstall) then
     begin
       if Info.FppkgFound then

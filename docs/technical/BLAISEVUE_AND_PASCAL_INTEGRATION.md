@@ -151,10 +151,31 @@ delsafec emit pascal src/UserStore.dels --unit --out-dir=.blaisevue/generated --
 ```
 On success, it exits cleanly with **code 0**. On type or borrow-checker failure, it returns **code 1** with formatted diagnostics.
 
-### 4.4 Shared Runtime Unit & `fppkg` / OPM Integration
+### 4.4 Shared Runtime Unit, Package Discovery, `--lpk`, & `--pascal-helpers`
 - **Shared Runtime (`--shared-runtime` / `emit runtime`):** When emitting multiple units into the same Pascal project, pass `--shared-runtime` (or run `delsafec emit runtime --out-dir=...`) to centralize helper types and routines inside a single `uDelSafeRuntime.pas` unit instead of duplicating helpers per generated `.pas`.
-- **FPC Package Discovery (`--fpc-pkg` / `delsafec pkg add-fpc`):** Register external Free Pascal or Lazarus OPM packages (`"pascal_packages"` in `delsafe.json`) so DelSafe automatically passes their unit paths during compilation.
+- **Lazarus `.lpk`, Boss, & `fppkg`/OPM Resolution (`--fpc-pkg` / `delsafec pkg add-fpc`):** Register external packages in `"pascal_packages"` inside `delsafe.json`. `ResolvePascalPackagePaths` scans `fppkg`, Lazarus Online Package Manager (OPM), Lazarus `.lpk` XML manifests (`<OtherUnitFiles>`, `<UnitOutputDirectory>`, `<IncludeFiles>`, `<PackageName>`), and Boss (`boss.json` / `modules/`), automatically wiring `-Fu` and `-Fi` flags for Horse, ZeosLib, Synapse, Indy, DataSet-Serialize, and Lazarus component packs.
+- **Strict Visibility Mapping (`emit pascal --unit`):** Emits `pub` symbols cleanly inside the Pascal `interface` section while keeping `priv` declarations encapsulated inside `implementation`, automatically promoting types referenced transitively by public signatures.
+- **Lazarus Package Generation (`--lpk` / `--pkg-name=<Name>`):** Passing `--lpk` with `delsafec emit pascal --unit` generates an installable Lazarus package (`.lpk`) bundling the emitted unit(s) and `uDelSafeRuntime.pas` (when paired with `--shared-runtime`).
+- **Object Pascal Record Helpers (`--pascal-helpers`):** Emits `{$modeswitch typehelpers}` Object Pascal `record helper` wrappers alongside record types so DelSafe UFCS methods (e.g., `user.ToJSON()`, `user.Clone()`) can be invoked directly with native dot-notation from Lazarus/BlaiseVue code.
 - **Manifest `outputs` Block:** Configure `"pascal_src_dir"`, `"pascal_unit_dir"`, and `"as_unit": true` directly inside `delsafe.json` so `delsafec build` emits units straight into BlaiseVue's target folders.
+
+### 4.5 Consuming Pascal / Lazarus Classes from DelSafe (`import pascal`, `extern pascal class`)
+DelSafe can consume existing Free Pascal units, Lazarus classes, and BlaiseVue components cleanly via qualified imports and typed external class declarations (guarded with `@cfg(target = "pascal")` when building multi-backend libraries — unguarded Pascal FFI emits `E0701` under `--target=c` or `--target=wasm`):
+
+```delsafe
+@cfg(target = "pascal")
+import pascal SysUtils as PasSys;
+
+@cfg(target = "pascal")
+extern pascal class TStringList from "Classes"
+    function Create() return Self;
+    procedure Add(borrow line: String);
+    function Count() return Int32;
+    procedure Free();
+end class;
+```
+
+Method parameters map `borrow` -> `const`, `mut borrow` -> `var`, and `out` -> `out` in generated Free Pascal bindings.
 
 ---
 

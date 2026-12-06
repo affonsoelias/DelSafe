@@ -5,7 +5,7 @@ unit uDelSafeToolchain;
 interface
 
 uses
-  SysUtils, Classes, Process
+  SysUtils, Classes, Process, fpjson, jsonparser
   {$IFDEF MSWINDOWS}
   , Windows
   {$ENDIF}
@@ -45,8 +45,36 @@ type
     FpcUnitsDir: string;
     FppkgUnitsDir: string;
     LazarusOpmDir: string;
+
+    LLDFound: Boolean;
+    LLDPath: string;
+    ZigFound: Boolean;
+    ZigPath: string;
+    ZigVersion: string;
+    DockerFound: Boolean;
+    DockerPath: string;
+    DockerVersion: string;
   end;
 
+  TCrossTargetSpec = record
+    OS: string;          // 'linux', 'windows', 'macos'
+    Arch: string;        // 'x86_64', 'aarch64'
+    Libc: string;        // 'musl', 'gnu', ''
+    Triple: string;      // e.g. 'x86_64-linux-musl', 'aarch64-linux-gnu'
+    ZigTarget: string;   // e.g. 'x86_64-linux-musl', 'aarch64-macos'
+    Sysroot: string;
+    CrossTool: string;   // 'auto', 'zig', 'clang', 'docker'
+    StaticLink: Boolean;
+    DockerImage: string;
+    IsForeign: Boolean;  // Target differs from host OS or host Arch
+    UseCross: Boolean;   // Foreign target or explicit cross-compiler options
+  end;
+
+function GetHostOSName: string;
+function GetHostArchName: string;
+function ResolveCrossTargetSpec(const RawOS, RawArch, RawTriple, RawLibc, RawSysroot, RawCrossTool: string;
+                                StaticLink: Boolean; const RawDockerImage: string;
+                                out Spec: TCrossTargetSpec; out ErrMsg: string): Boolean;
 function DetectToolchain: TToolchainInfo;
 procedure PrintDoctorReport;
 function RunCommandCapture(const ExePath, Params: string; const ExtraPathDir: string; var OutText: string): Integer;
@@ -66,12 +94,16 @@ function BundleMSYS2Dlls(const TargetBinary: string; const Info: TToolchainInfo;
                          Silent: Boolean = False; ExtraDllNames: TStrings = nil): Integer;
 function InstallMSYS2SystemLib(const LibName: string; const Info: TToolchainInfo;
                                out InstalledPkg, OutputLog: string): Boolean;
+function ParseLazarusLpkManifest(const LpkPath: string; OutUnitPaths, OutIncludePaths, OutRequiredPkgs: TStrings): Boolean;
 function ResolvePascalPackagePaths(const PkgName: string; const Info: TToolchainInfo;
-                                   OutUnitPaths: TStrings; out ErrorMsg: string): Boolean;
+                                   OutUnitPaths: TStrings; out ErrorMsg: string;
+                                   OutIncludePaths: TStrings = nil; const BaseDir: string = ''): Boolean;
 function InstallFpcPackage(const PkgName: string; const Info: TToolchainInfo; var OutputLog: string): Boolean;
 function CompileWithFPC(const PascalSource, OutExe: string; var OutputLog: string; ReleaseMode: Boolean = False;
                         UnitPaths: TStrings = nil; LibDirs: TStrings = nil; const UnitOutputDir: string = '';
-                        CompileUnitOnly: Boolean = False; DebugMode: Boolean = False): Boolean;
+                        CompileUnitOnly: Boolean = False; DebugMode: Boolean = False;
+                        IncludePaths: TStrings = nil;
+                        const TargetOS: string = ''; const TargetArch: string = ''): Boolean;
 function CompileWithGCC(const CSource, OutExe: string; var OutputLog: string; ReleaseMode: Boolean = False;
                         IncludePaths: TStrings = nil; ExtraCSources: TStrings = nil;
                         LibDirs: TStrings = nil; Libs: TStrings = nil; ExtraCFlags: TStrings = nil;
@@ -83,6 +115,12 @@ function CompileWithClang(const CSource, OutExe: string; var OutputLog: string; 
 function CompileWithC(const CompilerType: string; const CSource, OutExe: string; var OutputLog: string; ReleaseMode: Boolean = False;
                       IncludePaths: TStrings = nil; ExtraCSources: TStrings = nil;
                       LibDirs: TStrings = nil; Libs: TStrings = nil; ExtraCFlags: TStrings = nil): Boolean;
+function CompileWithCrossC(const Spec: TCrossTargetSpec; const CSource, OutExe: string;
+                           var OutputLog: string; ReleaseMode: Boolean = False;
+                           IncludePaths: TStrings = nil; ExtraCSources: TStrings = nil;
+                           LibDirs: TStrings = nil; Libs: TStrings = nil;
+                           ExtraCFlags: TStrings = nil; DebugMode: Boolean = False;
+                           Freestanding: Boolean = False): Boolean;
 function CompileWithClangWasm(const CSource, OutWasm: string; var OutputLog: string; ReleaseMode: Boolean = False): Boolean;
 function CompileWithPas2JS(const PascalSource, OutJS: string; var OutputLog: string; ReleaseMode: Boolean = False;
                            UnitPaths: TStrings = nil): Boolean;
@@ -253,6 +291,244 @@ function RunProcessCaptureExact(const ExePath, Params: string; const ExtraPathDi
                                 const ExtraEnvName: string = ''; const ExtraEnvVal: string = ''): Integer;
 begin
   Result := RunCommandCaptureRaw(ExePath, Params, ExtraPathDir, CaptureStdErr, False, NormalizeCRLF, OutText, ExtraEnvName, ExtraEnvVal);
+end;
+
+function GetHostOSName: string;
+begin
+  {$IFDEF MSWINDOWS}
+  Result := 'windows';
+  {$ELSE}
+    {$IFDEF DARWIN}
+    Result := 'macos';
+    {$ELSE}
+    Result := 'linux';
+    {$ENDIF}
+  {$ENDIF}
+end;
+
+function GetHostArchName: string;
+begin
+  {$IFDEF CPUAARCH64}
+  Result := 'aarch64';
+  {$ELSE}
+    {$IFDEF CPUARM64}
+    Result := 'aarch64';
+    {$ELSE}
+    Result := 'x86_64';
+    {$ENDIF}
+  {$ENDIF}
+end;
+
+function NormalizeTargetOS(const Raw: string; out NormOS: string): Boolean;
+var
+  S: string;
+begin
+  S := LowerCase(Trim(Raw));
+  if S = '' then
+  begin
+    NormOS := '';
+    Exit(True);
+  end;
+  if (S = 'linux') or (S = 'linux-gnu') or (S = 'linux-musl') then
+    NormOS := 'linux'
+  else if (S = 'windows') or (S = 'win') or (S = 'win64') or (S = 'win32') then
+    NormOS := 'windows'
+  else if (S = 'macos') or (S = 'darwin') or (S = 'osx') then
+    NormOS := 'macos'
+  else
+  begin
+    NormOS := '';
+    Exit(False);
+  end;
+  Result := True;
+end;
+
+function NormalizeTargetArch(const Raw: string; out NormArch: string): Boolean;
+var
+  S: string;
+begin
+  S := LowerCase(Trim(Raw));
+  if S = '' then
+  begin
+    NormArch := '';
+    Exit(True);
+  end;
+  if (S = 'x86_64') or (S = 'amd64') or (S = 'x64') then
+    NormArch := 'x86_64'
+  else if (S = 'aarch64') or (S = 'arm64') then
+    NormArch := 'aarch64'
+  else
+  begin
+    NormArch := '';
+    Exit(False);
+  end;
+  Result := True;
+end;
+
+function NormalizeTargetLibc(const Raw: string; out NormLibc: string): Boolean;
+var
+  S: string;
+begin
+  S := LowerCase(Trim(Raw));
+  if S = '' then
+  begin
+    NormLibc := '';
+    Exit(True);
+  end;
+  if (S = 'musl') then
+    NormLibc := 'musl'
+  else if (S = 'gnu') or (S = 'glibc') then
+    NormLibc := 'gnu'
+  else if (S = 'mingw') or (S = 'msvc') then
+    NormLibc := 'gnu'
+  else
+  begin
+    NormLibc := '';
+    Exit(False);
+  end;
+  Result := True;
+end;
+
+function ResolveCrossTargetSpec(const RawOS, RawArch, RawTriple, RawLibc, RawSysroot, RawCrossTool: string;
+                                StaticLink: Boolean; const RawDockerImage: string;
+                                out Spec: TCrossTargetSpec; out ErrMsg: string): Boolean;
+var
+  HostOS, HostArch, ParsedOS, ParsedArch, ParsedLibc, Part, CleanTriple: string;
+  Parts: TStringList;
+  I: Integer;
+begin
+  Result := False;
+  ErrMsg := '';
+  FillChar(Spec, SizeOf(Spec), 0);
+  HostOS := GetHostOSName;
+  HostArch := GetHostArchName;
+
+  Spec.OS := '';
+  Spec.Arch := '';
+  Spec.Libc := '';
+  Spec.Sysroot := Trim(RawSysroot);
+  Spec.StaticLink := StaticLink;
+  Spec.DockerImage := Trim(RawDockerImage);
+  Spec.CrossTool := LowerCase(Trim(RawCrossTool));
+  if Spec.CrossTool = '' then Spec.CrossTool := 'auto';
+
+  if (Spec.CrossTool <> 'auto') and (Spec.CrossTool <> 'zig') and
+     (Spec.CrossTool <> 'clang') and (Spec.CrossTool <> 'docker') then
+  begin
+    ErrMsg := Format('Unsupported --cross-tool "%s". Supported drivers: auto, zig, clang, docker.', [RawCrossTool]);
+    Exit(False);
+  end;
+
+  CleanTriple := LowerCase(Trim(RawTriple));
+  if CleanTriple <> '' then
+  begin
+    Parts := TStringList.Create;
+    try
+      Parts.Delimiter := '-';
+      Parts.StrictDelimiter := True;
+      Parts.DelimitedText := CleanTriple;
+      if Parts.Count < 2 then
+      begin
+        ErrMsg := Format('Invalid --target-triple "%s". Expected format like "x86_64-linux-musl" or "aarch64-linux-gnu".', [RawTriple]);
+        Exit(False);
+      end;
+
+      if not NormalizeTargetArch(Parts[0], ParsedArch) then
+      begin
+        ErrMsg := Format('Unsupported architecture "%s" in target triple "%s". Supported: x86_64, aarch64.', [Parts[0], RawTriple]);
+        Exit(False);
+      end;
+      Spec.Arch := ParsedArch;
+
+      ParsedOS := '';
+      ParsedLibc := '';
+      for I := 1 to Parts.Count - 1 do
+      begin
+        Part := Trim(Parts[I]);
+        if (Part = 'unknown') or (Part = 'pc') or (Part = 'apple') or (Part = 'none') then
+          Continue;
+        if (ParsedOS = '') and NormalizeTargetOS(Part, ParsedOS) then
+          Continue;
+        if (ParsedLibc = '') and NormalizeTargetLibc(Part, ParsedLibc) then
+          Continue;
+        ErrMsg := Format('Unrecognized segment "%s" in target triple "%s".', [Part, RawTriple]);
+        Exit(False);
+      end;
+      if ParsedOS = '' then
+      begin
+        ErrMsg := Format('Missing OS in target triple "%s". Expected linux, windows, or macos/darwin.', [RawTriple]);
+        Exit(False);
+      end;
+      Spec.OS := ParsedOS;
+      Spec.Libc := ParsedLibc;
+    finally
+      Parts.Free;
+    end;
+  end;
+
+  if Trim(RawOS) <> '' then
+  begin
+    if not NormalizeTargetOS(RawOS, ParsedOS) then
+    begin
+      ErrMsg := Format('Unsupported target OS "%s". Supported: linux, windows, macos.', [RawOS]);
+      Exit(False);
+    end;
+    Spec.OS := ParsedOS;
+  end;
+
+  if Trim(RawArch) <> '' then
+  begin
+    if not NormalizeTargetArch(RawArch, ParsedArch) then
+    begin
+      ErrMsg := Format('Unsupported target architecture "%s". Supported: x86_64, aarch64.', [RawArch]);
+      Exit(False);
+    end;
+    Spec.Arch := ParsedArch;
+  end;
+
+  if Trim(RawLibc) <> '' then
+  begin
+    if not NormalizeTargetLibc(RawLibc, ParsedLibc) then
+    begin
+      ErrMsg := Format('Unsupported --libc "%s". Supported: musl, gnu.', [RawLibc]);
+      Exit(False);
+    end;
+    Spec.Libc := ParsedLibc;
+  end;
+
+  if Spec.OS = '' then Spec.OS := HostOS;
+  if Spec.Arch = '' then Spec.Arch := HostArch;
+
+  if Spec.OS = 'linux' then
+  begin
+    if Spec.Libc = '' then
+    begin
+      if Spec.StaticLink then
+        Spec.Libc := 'musl'
+      else
+        Spec.Libc := 'gnu';
+    end;
+    Spec.Triple := Spec.Arch + '-linux-' + Spec.Libc;
+    Spec.ZigTarget := Spec.Triple;
+  end
+  else if Spec.OS = 'windows' then
+  begin
+    if Spec.Libc = '' then Spec.Libc := 'gnu';
+    Spec.Triple := Spec.Arch + '-w64-windows-gnu';
+    Spec.ZigTarget := Spec.Arch + '-windows-gnu';
+  end
+  else // macos
+  begin
+    Spec.Libc := '';
+    Spec.Triple := Spec.Arch + '-apple-darwin';
+    Spec.ZigTarget := Spec.Arch + '-macos';
+  end;
+
+  Spec.IsForeign := (Spec.OS <> HostOS) or (Spec.Arch <> HostArch);
+  Spec.UseCross := Spec.IsForeign or (RawTriple <> '') or (RawOS <> '') or (RawArch <> '') or
+                   (Spec.Sysroot <> '') or (Spec.CrossTool <> 'auto') or Spec.StaticLink or
+                   ((Spec.OS = 'linux') and (Spec.Libc = 'musl'));
+  Result := True;
 end;
 
 function DetectToolchain: TToolchainInfo;
@@ -556,6 +832,114 @@ begin
   if DirectoryExists('/usr/lib/fpc') then
     Result.FpcUnitsDir := '/usr/lib/fpc';
   {$ENDIF}
+
+  // --- 7. Cross-Compilation Tools (ld.lld, zig cc, docker/podman) ---
+  {$IFDEF MSWINDOWS}
+  SetLength(CandidatePaths, 4);
+  if Result.MSYS2BinDir <> '' then
+    CandidatePaths[0] := IncludeTrailingPathDelimiter(Result.MSYS2BinDir) + 'ld.lld.exe'
+  else
+    CandidatePaths[0] := 'ld.lld.exe';
+  CandidatePaths[1] := 'C:\msys64\ucrt64\bin\ld.lld.exe';
+  CandidatePaths[2] := 'C:\msys64\clang64\bin\ld.lld.exe';
+  CandidatePaths[3] := 'ld.lld.exe';
+  {$ELSE}
+  SetLength(CandidatePaths, 3);
+  CandidatePaths[0] := 'ld.lld';
+  CandidatePaths[1] := '/usr/bin/ld.lld';
+  CandidatePaths[2] := '/usr/local/bin/ld.lld';
+  {$ENDIF}
+  for P in CandidatePaths do
+  begin
+    if (P = 'ld.lld.exe') or (P = 'ld.lld') or FileExists(P) then
+      if RunCommandCapture(P, '--version', Result.MSYS2BinDir, OutText) = 0 then
+      begin
+        Result.LLDFound := True;
+        Result.LLDPath := P;
+        Break;
+      end;
+  end;
+
+  P := Trim(SysUtils.GetEnvironmentVariable('ZIG_EXE'));
+  if (P <> '') and FileExists(P) then
+  begin
+    Code := RunCommandCapture(P, 'version', '', OutText);
+    if Code = 0 then
+    begin
+      Result.ZigFound := True;
+      Result.ZigPath := P;
+      Result.ZigVersion := Trim(OutText);
+    end;
+  end;
+  if not Result.ZigFound then
+  begin
+    {$IFDEF MSWINDOWS}
+    SetLength(CandidatePaths, 6);
+    CandidatePaths[0] := 'zig.exe';
+    CandidatePaths[1] := 'C:\zig\zig.exe';
+    CandidatePaths[2] := SysUtils.GetEnvironmentVariable('LOCALAPPDATA') + '\Programs\zig\zig.exe';
+    CandidatePaths[3] := SysUtils.GetEnvironmentVariable('USERPROFILE') + '\scoop\shims\zig.exe';
+    CandidatePaths[4] := 'C:\ProgramData\chocolatey\bin\zig.exe';
+    if Result.MSYS2BinDir <> '' then
+      CandidatePaths[5] := IncludeTrailingPathDelimiter(Result.MSYS2BinDir) + 'zig.exe'
+    else
+      CandidatePaths[5] := 'C:\msys64\ucrt64\bin\zig.exe';
+    {$ELSE}
+    SetLength(CandidatePaths, 4);
+    CandidatePaths[0] := 'zig';
+    CandidatePaths[1] := '/usr/bin/zig';
+    CandidatePaths[2] := '/usr/local/bin/zig';
+    CandidatePaths[3] := '/opt/zig/zig';
+    {$ENDIF}
+    for P in CandidatePaths do
+    begin
+      if (P = 'zig.exe') or (P = 'zig') or FileExists(P) then
+      begin
+        Code := RunCommandCapture(P, 'version', Result.MSYS2BinDir, OutText);
+        if Code = 0 then
+        begin
+          Result.ZigFound := True;
+          Result.ZigPath := P;
+          Result.ZigVersion := Trim(OutText);
+          Break;
+        end;
+      end;
+    end;
+  end;
+
+  P := Trim(SysUtils.GetEnvironmentVariable('DOCKER_EXE'));
+  if (P <> '') and FileExists(P) then
+  begin
+    Code := RunCommandCapture(P, '--version', '', OutText);
+    if Code = 0 then
+    begin
+      Result.DockerFound := True;
+      Result.DockerPath := P;
+      Result.DockerVersion := Trim(OutText);
+    end;
+  end;
+  if not Result.DockerFound then
+  begin
+    SetLength(CandidatePaths, 2);
+    {$IFDEF MSWINDOWS}
+    CandidatePaths[0] := 'docker.exe';
+    CandidatePaths[1] := 'podman.exe';
+    {$ELSE}
+    CandidatePaths[0] := 'docker';
+    CandidatePaths[1] := 'podman';
+    {$ENDIF}
+    for P in CandidatePaths do
+    begin
+      Code := RunCommandCapture(P, '--version', '', OutText);
+      if Code = 0 then
+      begin
+        Result.DockerFound := True;
+        Result.DockerPath := P;
+        Result.DockerVersion := Trim(OutText);
+        Break;
+      end;
+    end;
+  end;
 end;
 
 procedure AddUniqueStr(List: TStrings; const Val: string);
@@ -988,7 +1372,194 @@ begin
   Result := (Code = 0);
 end;
 
-procedure ScanPackageDirMatches(const BaseDir, PkgName: string; Depth: Integer; OutUnitPaths: TStrings);
+procedure ExtractXmlTagValueAttrs(const XmlText, TagName: string; ValuesOut: TStrings);
+var
+  LowerXml, OpenTag, CloseQuote: string;
+  SearchPos, TagPos, EndPos, ValPos, QStart, QEnd: Integer;
+begin
+  if not Assigned(ValuesOut) then Exit;
+  LowerXml := LowerCase(XmlText);
+  OpenTag := '<' + LowerCase(TagName);
+  SearchPos := 1;
+  while SearchPos <= Length(LowerXml) do
+  begin
+    TagPos := Pos(OpenTag, Copy(LowerXml, SearchPos, Length(LowerXml)));
+    if TagPos = 0 then Break;
+    TagPos := SearchPos + TagPos - 1;
+    // Ensure tag boundary (<TagName followed by space, >, or /)
+    if (TagPos + Length(OpenTag) <= Length(LowerXml)) and
+       (not (LowerXml[TagPos + Length(OpenTag)] in [' ', #9, #10, #13, '>', '/'])) then
+    begin
+      SearchPos := TagPos + Length(OpenTag);
+      Continue;
+    end;
+    EndPos := Pos('>', Copy(XmlText, TagPos, Length(XmlText)));
+    if EndPos = 0 then Break;
+    EndPos := TagPos + EndPos - 1;
+    ValPos := Pos('value="', Copy(LowerXml, TagPos, EndPos - TagPos + 1));
+    if ValPos = 0 then
+      ValPos := Pos('value=''', Copy(LowerXml, TagPos, EndPos - TagPos + 1));
+    if ValPos > 0 then
+    begin
+      ValPos := TagPos + ValPos - 1;
+      CloseQuote := LowerXml[ValPos + 6];
+      QStart := ValPos + 7;
+      QEnd := Pos(CloseQuote, Copy(XmlText, QStart, EndPos - QStart + 1));
+      if QEnd > 0 then
+      begin
+        QEnd := QStart + QEnd - 1;
+        ValuesOut.Add(Copy(XmlText, QStart, QEnd - QStart));
+      end;
+    end;
+    SearchPos := EndPos + 1;
+  end;
+end;
+
+procedure ExpandLpkSearchList(const RawList, PkgDir: string; OutDirs: TStrings);
+var
+  Parts: TStringList;
+  I: Integer;
+  Item, CpuName, OsName, Candidate: string;
+begin
+  if (not Assigned(OutDirs)) or (Trim(RawList) = '') then Exit;
+  {$IFDEF CPUX86_64}
+  CpuName := 'x86_64';
+  {$ELSE}
+    {$IFDEF CPUAARCH64}
+    CpuName := 'aarch64';
+    {$ELSE}
+    CpuName := 'i386';
+    {$ENDIF}
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+    {$IFDEF CPU64}
+    OsName := 'win64';
+    {$ELSE}
+    OsName := 'win32';
+    {$ENDIF}
+  {$ELSE}
+    {$IFDEF DARWIN}
+    OsName := 'darwin';
+    {$ELSE}
+    OsName := 'linux';
+    {$ENDIF}
+  {$ENDIF}
+
+  Parts := TStringList.Create;
+  try
+    Parts.Delimiter := ';';
+    Parts.StrictDelimiter := True;
+    Parts.DelimitedText := RawList;
+    for I := 0 to Parts.Count - 1 do
+    begin
+      Item := Trim(Parts[I]);
+      if Item = '' then Continue;
+      Item := StringReplace(Item, '$(PkgDir)', PkgDir, [rfReplaceAll, rfIgnoreCase]);
+      Item := StringReplace(Item, '$PkgDir', PkgDir, [rfReplaceAll, rfIgnoreCase]);
+      Item := StringReplace(Item, '$(TargetCPU)', CpuName, [rfReplaceAll, rfIgnoreCase]);
+      Item := StringReplace(Item, '$TargetCPU', CpuName, [rfReplaceAll, rfIgnoreCase]);
+      Item := StringReplace(Item, '$(TargetOS)', OsName, [rfReplaceAll, rfIgnoreCase]);
+      Item := StringReplace(Item, '$TargetOS', OsName, [rfReplaceAll, rfIgnoreCase]);
+      Item := StringReplace(Item, '/', PathDelim, [rfReplaceAll]);
+      Item := StringReplace(Item, '\', PathDelim, [rfReplaceAll]);
+
+      if (Length(Item) >= 2) and (Item[2] = ':') then
+        Candidate := ExpandFileName(Item)
+      else if (Length(Item) >= 1) and ((Item[1] = '\') or (Item[1] = '/')) then
+        Candidate := ExpandFileName(Item)
+      else
+        Candidate := ExpandFileName(IncludeTrailingPathDelimiter(PkgDir) + Item);
+
+      if DirectoryExists(Candidate) then
+        AddUniqueStr(OutDirs, ExcludeTrailingPathDelimiter(Candidate));
+    end;
+  finally
+    Parts.Free;
+  end;
+end;
+
+function ParseLazarusLpkManifest(const LpkPath: string; OutUnitPaths, OutIncludePaths, OutRequiredPkgs: TStrings): Boolean;
+var
+  SL, Vals: TStringList;
+  FullLpk, PkgDir, XmlText: string;
+  I: Integer;
+begin
+  Result := False;
+  if not FileExists(LpkPath) then Exit(False);
+  FullLpk := ExpandFileName(LpkPath);
+  PkgDir := ExcludeTrailingPathDelimiter(ExtractFileDir(FullLpk));
+  SL := TStringList.Create;
+  Vals := TStringList.Create;
+  try
+    SL.LoadFromFile(FullLpk);
+    XmlText := SL.Text;
+    if Pos('<package', LowerCase(XmlText)) = 0 then Exit(False);
+
+    if Assigned(OutUnitPaths) and DirectoryExists(PkgDir) then
+      AddUniqueStr(OutUnitPaths, PkgDir);
+
+    Vals.Clear;
+    ExtractXmlTagValueAttrs(XmlText, 'OtherUnitFiles', Vals);
+    for I := 0 to Vals.Count - 1 do
+      ExpandLpkSearchList(Vals[I], PkgDir, OutUnitPaths);
+
+    Vals.Clear;
+    ExtractXmlTagValueAttrs(XmlText, 'UnitOutputDirectory', Vals);
+    for I := 0 to Vals.Count - 1 do
+      ExpandLpkSearchList(Vals[I], PkgDir, OutUnitPaths);
+
+    if Assigned(OutIncludePaths) then
+    begin
+      Vals.Clear;
+      ExtractXmlTagValueAttrs(XmlText, 'IncludeFiles', Vals);
+      for I := 0 to Vals.Count - 1 do
+        ExpandLpkSearchList(Vals[I], PkgDir, OutIncludePaths);
+    end;
+
+    if Assigned(OutRequiredPkgs) then
+    begin
+      Vals.Clear;
+      ExtractXmlTagValueAttrs(XmlText, 'PackageName', Vals);
+      for I := 0 to Vals.Count - 1 do
+        if Trim(Vals[I]) <> '' then
+          AddUniqueStr(OutRequiredPkgs, Trim(Vals[I]));
+    end;
+
+    Result := True;
+  finally
+    Vals.Free;
+    SL.Free;
+  end;
+end;
+
+procedure CollectLpkFilesInDir(const DirPath, PreferPkg: string; OutUnitPaths, OutIncludePaths, OutRequiredPkgs: TStrings);
+var
+  SR: TSearchRec;
+  FullLpk: string;
+begin
+  if (DirPath = '') or (not DirectoryExists(DirPath)) then Exit;
+  if FindFirst(IncludeTrailingPathDelimiter(DirPath) + '*.lpk', faAnyFile, SR) = 0 then
+  begin
+    try
+      repeat
+        if (SR.Attr and faDirectory) <> 0 then Continue;
+        FullLpk := IncludeTrailingPathDelimiter(DirPath) + SR.Name;
+        if (PreferPkg = '') or
+           SameText(ChangeFileExt(SR.Name, ''), PreferPkg) or
+           (Pos(LowerCase(PreferPkg), LowerCase(SR.Name)) > 0) then
+          ParseLazarusLpkManifest(FullLpk, OutUnitPaths, OutIncludePaths, OutRequiredPkgs)
+        else
+          ParseLazarusLpkManifest(FullLpk, OutUnitPaths, OutIncludePaths, OutRequiredPkgs);
+      until FindNext(SR) <> 0;
+    finally
+      SysUtils.FindClose(SR);
+    end;
+  end;
+end;
+
+procedure ScanPackageDirMatches(const BaseDir, PkgName: string; Depth: Integer;
+                                OutUnitPaths: TStrings; OutIncludePaths: TStrings = nil;
+                                OutRequiredPkgs: TStrings = nil);
 var
   SR: TSearchRec;
   SubDir, TargetSub: string;
@@ -1003,13 +1574,22 @@ begin
         SubDir := IncludeTrailingPathDelimiter(BaseDir) + SR.Name;
         if SameText(SR.Name, PkgName) then
         begin
+          CollectLpkFilesInDir(SubDir, PkgName, OutUnitPaths, OutIncludePaths, OutRequiredPkgs);
           FoundSub := False;
-          for TargetSub in ['units', 'lib', 'src', 'source'] do
+          for TargetSub in ['units', 'lib', 'src', 'source', 'include', 'inc'] do
           begin
             if DirectoryExists(SubDir + PathDelim + TargetSub) then
             begin
-              AddUniqueStr(OutUnitPaths, SubDir + PathDelim + TargetSub);
-              ScanPackageDirMatches(SubDir + PathDelim + TargetSub, '', Depth + 1, OutUnitPaths);
+              if SameText(TargetSub, 'include') or SameText(TargetSub, 'inc') then
+              begin
+                if Assigned(OutIncludePaths) then
+                  AddUniqueStr(OutIncludePaths, SubDir + PathDelim + TargetSub);
+              end
+              else
+              begin
+                AddUniqueStr(OutUnitPaths, SubDir + PathDelim + TargetSub);
+                ScanPackageDirMatches(SubDir + PathDelim + TargetSub, '', Depth + 1, OutUnitPaths, OutIncludePaths, OutRequiredPkgs);
+              end;
               FoundSub := True;
             end;
           end;
@@ -1024,7 +1604,7 @@ begin
           AddUniqueStr(OutUnitPaths, SubDir);
         end
         else if Depth < 2 then
-          ScanPackageDirMatches(SubDir, PkgName, Depth + 1, OutUnitPaths);
+          ScanPackageDirMatches(SubDir, PkgName, Depth + 1, OutUnitPaths, OutIncludePaths, OutRequiredPkgs);
       until FindNext(SR) <> 0;
     finally
       SysUtils.FindClose(SR);
@@ -1032,22 +1612,196 @@ begin
   end;
 end;
 
-function ResolvePascalPackagePaths(const PkgName: string; const Info: TToolchainInfo;
-                                   OutUnitPaths: TStrings; out ErrorMsg: string): Boolean;
+function FindBossModulesDir(const StartDir: string): string;
 var
+  Cur: string;
+  Steps: Integer;
+begin
+  Result := '';
+  if StartDir <> '' then Cur := ExcludeTrailingPathDelimiter(ExpandFileName(StartDir))
+  else Cur := ExcludeTrailingPathDelimiter(GetCurrentDir);
+  Steps := 0;
+  while (Cur <> '') and (Steps < 4) do
+  begin
+    if DirectoryExists(Cur + PathDelim + 'modules') then
+      Exit(Cur + PathDelim + 'modules');
+    if FileExists(Cur + PathDelim + 'boss.json') and DirectoryExists(Cur + PathDelim + 'modules') then
+      Exit(Cur + PathDelim + 'modules');
+    Cur := ExtractFileDir(Cur);
+    Inc(Steps);
+  end;
+end;
+
+function ExtractBossMainSrc(const PkgDir: string): string;
+var
+  BossFile: string;
+  SL: TStringList;
+  JData: TJSONData;
+  Obj: TJSONObject;
+begin
+  Result := 'src';
+  BossFile := IncludeTrailingPathDelimiter(PkgDir) + 'boss.json';
+  if not FileExists(BossFile) then Exit;
+  SL := TStringList.Create;
+  try
+    SL.LoadFromFile(BossFile);
+    JData := GetJSON(SL.Text);
+    try
+      if JData is TJSONObject then
+      begin
+        Obj := TJSONObject(JData);
+        if Obj.Find('mainsrc') <> nil then
+          Result := Trim(Obj.Get('mainsrc', 'src'));
+      end;
+    finally
+      JData.Free;
+    end;
+  except
+    Result := 'src';
+  end;
+  SL.Free;
+  if Result = '' then Result := 'src';
+end;
+
+function ResolveBossPackages(const BaseDir, PkgName: string;
+                             OutUnitPaths, OutIncludePaths, OutRequiredPkgs: TStrings): Boolean;
+var
+  ModulesDir, ShortPkg, SubDir, MainSrc, MainPath, ExtraSub: string;
+  SR: TSearchRec;
   BeforeCount: Integer;
+  MatchAll: Boolean;
+begin
+  Result := False;
+  BeforeCount := OutUnitPaths.Count;
+  ModulesDir := FindBossModulesDir(BaseDir);
+  if (ModulesDir = '') and (BaseDir <> '') then
+    ModulesDir := FindBossModulesDir(GetCurrentDir);
+  if (ModulesDir = '') or (not DirectoryExists(ModulesDir)) then Exit(False);
+
+  ShortPkg := Trim(PkgName);
+  if Pos('/', ShortPkg) > 0 then
+    ShortPkg := Copy(ShortPkg, LastDelimiter('/', ShortPkg) + 1, Length(ShortPkg));
+  if Pos('\', ShortPkg) > 0 then
+    ShortPkg := Copy(ShortPkg, LastDelimiter('\', ShortPkg) + 1, Length(ShortPkg));
+  MatchAll := SameText(ShortPkg, 'boss') or SameText(ShortPkg, 'boss.json');
+
+  if FindFirst(IncludeTrailingPathDelimiter(ModulesDir) + '*', faDirectory, SR) = 0 then
+  begin
+    try
+      repeat
+        if (SR.Name = '.') or (SR.Name = '..') or ((SR.Attr and faDirectory) = 0) then Continue;
+        SubDir := IncludeTrailingPathDelimiter(ModulesDir) + SR.Name;
+        if MatchAll or SameText(SR.Name, PkgName) or SameText(SR.Name, ShortPkg) then
+        begin
+          AddUniqueStr(OutUnitPaths, SubDir);
+          MainSrc := ExtractBossMainSrc(SubDir);
+          MainSrc := StringReplace(MainSrc, '/', PathDelim, [rfReplaceAll]);
+          MainSrc := StringReplace(MainSrc, '\', PathDelim, [rfReplaceAll]);
+          MainPath := ExcludeTrailingPathDelimiter(ExpandFileName(IncludeTrailingPathDelimiter(SubDir) + MainSrc));
+          if DirectoryExists(MainPath) then
+          begin
+            AddUniqueStr(OutUnitPaths, MainPath);
+            if Assigned(OutIncludePaths) then
+              AddUniqueStr(OutIncludePaths, MainPath);
+          end;
+          for ExtraSub in ['src', 'source', 'units', 'lib'] do
+          begin
+            if DirectoryExists(SubDir + PathDelim + ExtraSub) then
+              AddUniqueStr(OutUnitPaths, SubDir + PathDelim + ExtraSub);
+          end;
+          if Assigned(OutIncludePaths) and DirectoryExists(SubDir + PathDelim + 'include') then
+            AddUniqueStr(OutIncludePaths, SubDir + PathDelim + 'include');
+          CollectLpkFilesInDir(SubDir, ShortPkg, OutUnitPaths, OutIncludePaths, OutRequiredPkgs);
+        end;
+      until FindNext(SR) <> 0;
+    finally
+      SysUtils.FindClose(SR);
+    end;
+  end;
+  Result := (OutUnitPaths.Count > BeforeCount);
+end;
+
+function IsBuiltinFpcMetaPkg(const Name: string): Boolean;
+begin
+  Result := SameText(Name, 'FCL') or SameText(Name, 'LCL') or
+            SameText(Name, 'LCLBase') or SameText(Name, 'LazUtils') or
+            SameText(Name, 'IDEIntf');
+end;
+
+function ResolvePascalPackageInternal(const PkgName: string; const Info: TToolchainInfo;
+                                      OutUnitPaths, OutIncludePaths, Visited: TStrings;
+                                      const BaseDir: string): Boolean;
+var
+  CleanPkg, CandidateLpk, EffBase, VendorDir: string;
+  BeforeCount, I: Integer;
+  ReqPkgs: TStringList;
+begin
+  CleanPkg := Trim(PkgName);
+  if CleanPkg = '' then Exit(False);
+  if Visited.IndexOf(CleanPkg) >= 0 then Exit(True);
+  Visited.Add(CleanPkg);
+
+  if BaseDir <> '' then EffBase := BaseDir else EffBase := GetCurrentDir;
+  BeforeCount := OutUnitPaths.Count;
+  ReqPkgs := TStringList.Create;
+  try
+    // 1. Direct .lpk manifest path (absolute or relative to project/source directory)
+    if SameText(ExtractFileExt(CleanPkg), '.lpk') then
+    begin
+      CandidateLpk := CleanPkg;
+      if (not FileExists(CandidateLpk)) and (EffBase <> '') then
+        CandidateLpk := IncludeTrailingPathDelimiter(EffBase) + CleanPkg;
+      if FileExists(CandidateLpk) then
+        ParseLazarusLpkManifest(CandidateLpk, OutUnitPaths, OutIncludePaths, ReqPkgs);
+    end;
+
+    // 2. Boss (boss.json / modules/)
+    ResolveBossPackages(EffBase, CleanPkg, OutUnitPaths, OutIncludePaths, ReqPkgs);
+
+    // 3. Local packages/ or vendor/ directories
+    for VendorDir in ['packages', 'vendor', 'third_party'] do
+    begin
+      CandidateLpk := IncludeTrailingPathDelimiter(EffBase) + VendorDir;
+      if DirectoryExists(CandidateLpk) then
+        ScanPackageDirMatches(CandidateLpk, CleanPkg, 0, OutUnitPaths, OutIncludePaths, ReqPkgs);
+    end;
+
+    // 4. System-wide fppkg / Lazarus OPM / FPC units directories
+    if Info.FppkgUnitsDir <> '' then
+      ScanPackageDirMatches(Info.FppkgUnitsDir, CleanPkg, 0, OutUnitPaths, OutIncludePaths, ReqPkgs);
+    if Info.LazarusOpmDir <> '' then
+      ScanPackageDirMatches(Info.LazarusOpmDir, CleanPkg, 0, OutUnitPaths, OutIncludePaths, ReqPkgs);
+    if Info.FpcUnitsDir <> '' then
+      ScanPackageDirMatches(Info.FpcUnitsDir, CleanPkg, 0, OutUnitPaths, OutIncludePaths, ReqPkgs);
+
+    for I := 0 to ReqPkgs.Count - 1 do
+    begin
+      if not IsBuiltinFpcMetaPkg(ReqPkgs[I]) then
+        ResolvePascalPackageInternal(ReqPkgs[I], Info, OutUnitPaths, OutIncludePaths, Visited, EffBase);
+    end;
+  finally
+    ReqPkgs.Free;
+  end;
+
+  Result := (OutUnitPaths.Count > BeforeCount);
+end;
+
+function ResolvePascalPackagePaths(const PkgName: string; const Info: TToolchainInfo;
+                                   OutUnitPaths: TStrings; out ErrorMsg: string;
+                                   OutIncludePaths: TStrings = nil; const BaseDir: string = ''): Boolean;
+var
+  Visited: TStringList;
 begin
   ErrorMsg := '';
-  BeforeCount := OutUnitPaths.Count;
-  if Info.FppkgUnitsDir <> '' then
-    ScanPackageDirMatches(Info.FppkgUnitsDir, PkgName, 0, OutUnitPaths);
-  if Info.LazarusOpmDir <> '' then
-    ScanPackageDirMatches(Info.LazarusOpmDir, PkgName, 0, OutUnitPaths);
-  if Info.FpcUnitsDir <> '' then
-    ScanPackageDirMatches(Info.FpcUnitsDir, PkgName, 0, OutUnitPaths);
-  Result := (OutUnitPaths.Count > BeforeCount);
+  Visited := TStringList.Create;
+  Visited.CaseSensitive := False;
+  try
+    Result := ResolvePascalPackageInternal(PkgName, Info, OutUnitPaths, OutIncludePaths, Visited, BaseDir);
+  finally
+    Visited.Free;
+  end;
   if not Result then
-    ErrorMsg := Format('Free Pascal package "%s" not found in fppkg/Lazarus OPM/FPC units directories. Run "delsafec pkg add-fpc %s" or "fppkg install %s".', [PkgName, PkgName, PkgName]);
+    ErrorMsg := Format('Free Pascal / Lazarus / Boss package "%s" not found (checked .lpk, boss modules/, OPM, fppkg, and FPC units). Run "delsafec pkg add-fpc %s" or "fppkg install %s".', [PkgName, PkgName, PkgName]);
 end;
 
 function InstallFpcPackage(const PkgName: string; const Info: TToolchainInfo; var OutputLog: string): Boolean;
@@ -1173,6 +1927,21 @@ begin
   if Info.LazarusOpmDir <> '' then
     WriteLn('     Laz OPM : ', Info.LazarusOpmDir);
 
+  WriteLn('');
+  WriteLn('[INFO] Cross-Compilation Toolchains (--os / --arch / --target-triple):');
+  if Info.ZigFound then
+    WriteLn(Format('     zig cc  : %s (%s)', [Info.ZigPath, Info.ZigVersion]))
+  else
+    WriteLn('     zig cc  : not found (recommended for zero-sysroot Linux cross-builds: winget install zig.zig)');
+  if Info.ClangFound and Info.LLDFound then
+    WriteLn(Format('     clang+lld: %s + %s (requires --sysroot or --freestanding)', [Info.ClangPath, Info.LLDPath]))
+  else if Info.ClangFound then
+    WriteLn(Format('     clang   : %s (use --freestanding or --sysroot=<dir>)', [Info.ClangPath]));
+  if Info.DockerFound then
+    WriteLn(Format('     docker  : %s (%s)', [Info.DockerPath, Info.DockerVersion]))
+  else
+    WriteLn('     docker  : not found');
+
   WriteLn('--------------------------------------------------------');
   if Info.FPCFound and Info.GCCFound and Info.ClangFound and Info.Pas2JSFound then
     WriteLn('Overall Status: Perfect! All 4 backends (Pascal, C, Wasm, and JS) are 100% operational.')
@@ -1187,10 +1956,12 @@ end;
 
 function CompileWithFPC(const PascalSource, OutExe: string; var OutputLog: string; ReleaseMode: Boolean = False;
                         UnitPaths: TStrings = nil; LibDirs: TStrings = nil; const UnitOutputDir: string = '';
-                        CompileUnitOnly: Boolean = False; DebugMode: Boolean = False): Boolean;
+                        CompileUnitOnly: Boolean = False; DebugMode: Boolean = False;
+                        IncludePaths: TStrings = nil;
+                        const TargetOS: string = ''; const TargetArch: string = ''): Boolean;
 var
   Info: TToolchainInfo;
-  Params, ExtraFlags: string;
+  Params, ExtraFlags, CleanTOS, CleanTArch, FpcOS, FpcArch: string;
   Code, I: Integer;
 begin
   Info := DetectToolchain;
@@ -1201,11 +1972,33 @@ begin
   end;
 
   ExtraFlags := '';
+  CleanTOS := LowerCase(Trim(TargetOS));
+  CleanTArch := LowerCase(Trim(TargetArch));
+  if (CleanTOS <> '') and (CleanTOS <> GetHostOSName) then
+  begin
+    if CleanTOS = 'windows' then FpcOS := 'win64'
+    else if CleanTOS = 'macos' then FpcOS := 'darwin'
+    else FpcOS := CleanTOS;
+    ExtraFlags := ExtraFlags + ' -T' + FpcOS;
+  end;
+  if (CleanTArch <> '') and (CleanTArch <> GetHostArchName) then
+  begin
+    if CleanTArch = 'arm64' then FpcArch := 'aarch64'
+    else FpcArch := CleanTArch;
+    ExtraFlags := ExtraFlags + ' -P' + FpcArch;
+  end;
   if Assigned(UnitPaths) then
   begin
     for I := 0 to UnitPaths.Count - 1 do
       if Trim(UnitPaths[I]) <> '' then
         ExtraFlags := ExtraFlags + Format(' -Fu"%s"', [Trim(UnitPaths[I])]);
+  end;
+
+  if Assigned(IncludePaths) then
+  begin
+    for I := 0 to IncludePaths.Count - 1 do
+      if Trim(IncludePaths[I]) <> '' then
+        ExtraFlags := ExtraFlags + Format(' -Fi"%s"', [Trim(IncludePaths[I])]);
   end;
 
   if Assigned(LibDirs) then
@@ -1660,6 +2453,242 @@ begin
     Result := CompileWithClang(CSource, OutExe, OutputLog, ReleaseMode, IncludePaths, ExtraCSources, LibDirs, Libs, ExtraCFlags)
   else
     Result := CompileWithGCC(CSource, OutExe, OutputLog, ReleaseMode, IncludePaths, ExtraCSources, LibDirs, Libs, ExtraCFlags);
+end;
+
+function FindCommonWorkRoot(const PathA, PathB: string): string;
+var
+  DirA, DirB, Cur: string;
+begin
+  DirA := ExcludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(PathA)));
+  DirB := ExcludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(PathB)));
+  if (DirA = '') then Exit(DirB);
+  if (DirB = '') then Exit(DirA);
+  Cur := DirA;
+  while Cur <> '' do
+  begin
+    if (SameText(Cur, DirB)) or
+       (Pos(LowerCase(IncludeTrailingPathDelimiter(Cur)), LowerCase(IncludeTrailingPathDelimiter(DirB))) = 1) then
+      Exit(Cur);
+    if ExtractFileDir(Cur) = Cur then Break;
+    Cur := ExtractFileDir(Cur);
+  end;
+  Result := DirA;
+end;
+
+function ToContainerWorkPath(const WorkRoot, HostPath: string): string;
+var
+  ExpRoot, ExpPath, Rel: string;
+begin
+  ExpRoot := IncludeTrailingPathDelimiter(ExpandFileName(WorkRoot));
+  ExpPath := ExpandFileName(HostPath);
+  if Pos(LowerCase(ExpRoot), LowerCase(ExpPath)) = 1 then
+  begin
+    Rel := Copy(ExpPath, Length(ExpRoot) + 1, Length(ExpPath));
+    Result := '/work/' + StringReplace(Rel, '\', '/', [rfReplaceAll]);
+  end
+  else
+    Result := StringReplace(ExpPath, '\', '/', [rfReplaceAll]);
+end;
+
+function CompileWithCrossC(const Spec: TCrossTargetSpec; const CSource, OutExe: string;
+                           var OutputLog: string; ReleaseMode: Boolean = False;
+                           IncludePaths: TStrings = nil; ExtraCSources: TStrings = nil;
+                           LibDirs: TStrings = nil; Libs: TStrings = nil;
+                           ExtraCFlags: TStrings = nil; DebugMode: Boolean = False;
+                           Freestanding: Boolean = False): Boolean;
+var
+  Info: TToolchainInfo;
+  ChosenTool, Ext, SharedFlag, OptFlags, ExtraIncludes, ExtraFlags, ExtraSources, ExtraLibs: string;
+  OSLibs, StaticStr, SysrootStr, LldStr, Params, WorkRoot, PlatformStr, ImageStr, InnerCmd: string;
+  Code, I: Integer;
+  ObjectOnly: Boolean;
+begin
+  Result := False;
+  OutputLog := '';
+  Info := DetectToolchain;
+
+  if ExtractFileDir(OutExe) <> '' then
+    ForceDirectories(ExtractFileDir(OutExe));
+
+  Ext := LowerCase(ExtractFileExt(OutExe));
+  ObjectOnly := Freestanding or (Ext = '.o') or (Ext = '.obj');
+
+  ChosenTool := LowerCase(Trim(Spec.CrossTool));
+  if (ChosenTool = '') or (ChosenTool = 'auto') then
+  begin
+    if Info.ZigFound then
+      ChosenTool := 'zig'
+    else if Info.ClangFound and (ObjectOnly or (Spec.Sysroot <> '') or (not Spec.IsForeign)) then
+      ChosenTool := 'clang'
+    else if Info.DockerFound and (Spec.OS = 'linux') then
+      ChosenTool := 'docker'
+    else if Info.ClangFound then
+      ChosenTool := 'clang'
+    else
+    begin
+      OutputLog := Format(
+        'No cross-compilation toolchain available for target "%s".' + LineEnding +
+        'Install one of the following options:' + LineEnding +
+        '  1. Zig C cross-compiler (recommended, zero sysroot): winget install zig.zig' + LineEnding +
+        '  2. Clang + lld with a Linux sysroot: pass --sysroot=<path> (or use --freestanding for ELF .o)' + LineEnding +
+        '  3. Docker Desktop / Podman (--cross-tool=docker)',
+        [Spec.Triple]);
+      Exit(False);
+    end;
+  end;
+
+  SharedFlag := '';
+  if (not ObjectOnly) and ((Ext = '.dll') or (Ext = '.so') or (Ext = '.dylib')) then
+    SharedFlag := ' -shared -fPIC';
+
+  ExtraIncludes := '';
+  if Assigned(IncludePaths) then
+    for I := 0 to IncludePaths.Count - 1 do
+      if Trim(IncludePaths[I]) <> '' then
+        ExtraIncludes := ExtraIncludes + Format(' -I"%s"', [Trim(IncludePaths[I])]);
+
+  ExtraFlags := '';
+  if Assigned(ExtraCFlags) then
+    for I := 0 to ExtraCFlags.Count - 1 do
+      if Trim(ExtraCFlags[I]) <> '' then
+        ExtraFlags := ExtraFlags + ' ' + Trim(ExtraCFlags[I]);
+
+  ExtraSources := '';
+  if Assigned(ExtraCSources) then
+    for I := 0 to ExtraCSources.Count - 1 do
+      if Trim(ExtraCSources[I]) <> '' then
+        ExtraSources := ExtraSources + Format(' "%s"', [Trim(ExtraCSources[I])]);
+
+  ExtraLibs := '';
+  if not ObjectOnly then
+  begin
+    if Assigned(LibDirs) then
+      for I := 0 to LibDirs.Count - 1 do
+        if Trim(LibDirs[I]) <> '' then
+          ExtraLibs := ExtraLibs + Format(' -L"%s"', [Trim(LibDirs[I])]);
+    ExtraLibs := ExtraLibs + FormatCLibFlags(Libs);
+  end;
+
+  if ObjectOnly then
+  begin
+    if DebugMode then OptFlags := '-O0 -g -ffreestanding -c'
+    else if ReleaseMode then OptFlags := '-O3 -ffreestanding -c'
+    else OptFlags := '-O2 -ffreestanding -c';
+    OSLibs := '';
+  end
+  else
+  begin
+    if HasSanitizerFlags(ExtraCFlags) then
+    begin
+      OptFlags := '-O1';
+      if DebugMode and (Pos(' -g', ' ' + ExtraFlags) = 0) then
+        OptFlags := OptFlags + ' -g';
+    end
+    else if DebugMode and ReleaseMode then
+      OptFlags := '-O2 -g'
+    else if DebugMode then
+      OptFlags := '-O0 -g'
+    else if ReleaseMode then
+      OptFlags := '-O3 -s'
+    else
+      OptFlags := '-O2';
+
+    if Spec.OS = 'linux' then
+      OSLibs := ' -pthread -lm'
+    else if Spec.OS = 'windows' then
+      OSLibs := ' -lws2_32 -lm'
+    else
+      OSLibs := ' -lm';
+  end;
+
+  StaticStr := '';
+  if Spec.StaticLink and (not ObjectOnly) then
+    StaticStr := ' -static';
+
+  if ChosenTool = 'zig' then
+  begin
+    if not Info.ZigFound then
+    begin
+      OutputLog := 'Zig ("zig") was requested via --cross-tool=zig but was not found on PATH.';
+      Exit(False);
+    end;
+    Params := Format('cc -target %s%s %s%s%s%s "%s"%s -o "%s"%s%s',
+      [Spec.ZigTarget, StaticStr, OptFlags, SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs, OSLibs]);
+    Code := RunCommandCapture(Info.ZigPath, Params, '', OutputLog);
+    Exit((Code = 0) and FileExists(OutExe));
+  end;
+
+  if ChosenTool = 'clang' then
+  begin
+    if not Info.ClangFound then
+    begin
+      OutputLog := 'Clang was requested via --cross-tool=clang but was not found on the system.';
+      Exit(False);
+    end;
+    if Spec.IsForeign and (not ObjectOnly) and (Spec.Sysroot = '') then
+    begin
+      OutputLog := Format(
+        'Cannot link hosted binary for foreign target "%s" with Clang alone without a target sysroot.' + LineEnding +
+        'Options:' + LineEnding +
+        '  - Install zig and use "--cross-tool=zig" (or default "auto"): winget install zig.zig' + LineEnding +
+        '  - Provide a target sysroot via "--sysroot=<path>"' + LineEnding +
+        '  - Use container cross-compilation via "--cross-tool=docker"' + LineEnding +
+        '  - Pass "--freestanding" to emit a relocatable ELF object (.o) via Clang + LLD.',
+        [Spec.Triple]);
+      Exit(False);
+    end;
+    SysrootStr := '';
+    if Spec.Sysroot <> '' then
+      SysrootStr := Format(' --sysroot="%s"', [Spec.Sysroot]);
+    LldStr := '';
+    if Info.LLDFound and (not ObjectOnly) then
+      LldStr := ' -fuse-ld=lld';
+    Params := Format('--target=%s%s%s%s %s%s%s%s "%s"%s -o "%s"%s%s',
+      [Spec.Triple, SysrootStr, LldStr, StaticStr, OptFlags, SharedFlag, ExtraIncludes, ExtraFlags, CSource, ExtraSources, OutExe, ExtraLibs, OSLibs]);
+    Code := RunCommandCapture(Info.ClangPath, Params, Info.MSYS2BinDir, OutputLog);
+    Exit((Code = 0) and FileExists(OutExe));
+  end;
+
+  if ChosenTool = 'docker' then
+  begin
+    if not Info.DockerFound then
+    begin
+      OutputLog := 'Docker/Podman was requested via --cross-tool=docker but was not found on PATH.';
+      Exit(False);
+    end;
+    if Spec.OS <> 'linux' then
+    begin
+      OutputLog := Format('Docker cross-compilation supports Linux targets (got OS="%s").', [Spec.OS]);
+      Exit(False);
+    end;
+    if Spec.Arch = 'aarch64' then PlatformStr := 'linux/arm64' else PlatformStr := 'linux/amd64';
+    ImageStr := Spec.DockerImage;
+    if ImageStr = '' then
+    begin
+      if Spec.Libc = 'musl' then ImageStr := 'alpine:3.20'
+      else ImageStr := 'gcc:14';
+    end;
+    WorkRoot := FindCommonWorkRoot(CSource, OutExe);
+    ExtraIncludes := '';
+    if Assigned(IncludePaths) then
+      for I := 0 to IncludePaths.Count - 1 do
+        if Trim(IncludePaths[I]) <> '' then
+          ExtraIncludes := ExtraIncludes + Format(' -I"%s"', [ToContainerWorkPath(WorkRoot, Trim(IncludePaths[I]))]);
+    ExtraSources := '';
+    if Assigned(ExtraCSources) then
+      for I := 0 to ExtraCSources.Count - 1 do
+        if Trim(ExtraCSources[I]) <> '' then
+          ExtraSources := ExtraSources + Format(' "%s"', [ToContainerWorkPath(WorkRoot, Trim(ExtraCSources[I]))]);
+    InnerCmd := Format('cc%s %s%s%s%s "%s"%s -o "%s"%s',
+      [StaticStr, OptFlags, SharedFlag, ExtraIncludes, ExtraFlags,
+       ToContainerWorkPath(WorkRoot, CSource), ExtraSources, ToContainerWorkPath(WorkRoot, OutExe), OSLibs]);
+    Params := Format('run --rm --platform %s -v "%s:/work" -w /work %s sh -c ''%s''',
+      [PlatformStr, WorkRoot, ImageStr, InnerCmd]);
+    Code := RunCommandCapture(Info.DockerPath, Params, '', OutputLog);
+    Exit((Code = 0) and FileExists(OutExe));
+  end;
+
+  OutputLog := Format('Unknown cross tool "%s".', [ChosenTool]);
 end;
 
 function CompileWithClangWasm(const CSource, OutWasm: string; var OutputLog: string; ReleaseMode: Boolean = False): Boolean;

@@ -999,6 +999,11 @@ begin
     begin
       Result.AddHelp('Handle every missing variant or add a wildcard fallback arm "case _: begin ... end;".');
     end
+    // 6b. Pascal-only FFI on non-Pascal target (`E0701`)
+    else if ACode = 'E0701' then
+    begin
+      Result.AddHelp('Guard Pascal-only declarations with "@cfg(target = "pascal")" or compile with "--target=pascal".');
+    end
     // 7. Syntax Errors (`E0001`)
     else if ACode = 'E0001' then
     begin
@@ -1550,6 +1555,13 @@ begin
     Result :=
       C + ': Member, Method, Variant, Visibility, or Call Error' + LineEnding + LineEnding +
       'The referenced method/field/enum variant does not exist on the target type, is `priv`, or the callee is not callable.'
+  else if C = 'E0701' then
+    Result :=
+      'E0701: Pascal-Only FFI Used on Non-Pascal Target' + LineEnding + LineEnding +
+      '`import pascal`, `extern pascal`, and `extern pascal class` directly depend on the Free Pascal / Lazarus ABI and RTL, ' +
+      'so they cannot be compiled with `--target=c` or `--target=wasm` unless guarded with `@cfg(target = "pascal")`.' + LineEnding +
+      LineEnding +
+      'Fix: Guard the declaration with `@cfg(target = "pascal")` or compile using `--target=pascal`.'
   else if (C = 'E0950') or (C = 'E0951') then
     Result :=
       C + ': Freestanding / Bare-Metal Constraint Violation' + LineEnding + LineEnding +
@@ -1596,6 +1608,7 @@ begin
     '  E0603  Private symbol inaccessible across modules' + LineEnding +
     '  E0609  No field on record type' + LineEnding +
     '  E0618  Expected function, found non-callable value' + LineEnding +
+    '  E0701  Pascal-only FFI unavailable on C/WASM targets' + LineEnding +
     '  E0950  Managed heap/OS feature forbidden in --freestanding' + LineEnding +
     '  E0951  Unsupported inline assembly in --freestanding';
 end;

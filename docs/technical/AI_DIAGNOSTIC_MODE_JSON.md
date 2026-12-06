@@ -6,33 +6,40 @@ When invoked with `--emit-json-diag` (or `--emit-json-diagnostics`), the compile
 
 ---
 
-## 1. JSON Diagnostic Schema
+## 1. JSON Diagnostic Schema (`v2.0`)
 
 ```json
 {
-  "schema_version": "1.0",
+  "schema_version": "2.0",
   "diagnostics": [
     {
       "severity": "Error",
       "code": "E0382",
-      "file": "path/to/file.dels",
+      "file": "tests/compile_fail/borrow_use_after_move_fail.dels",
       "range": {
-        "start": { "line": 25, "col": 12 },
-        "end": { "line": 25, "col": 17 }
+        "start": { "line": 21, "col": 19 },
+        "end": { "line": 21, "col": 25 }
       },
-      "message": "Use of moved value: \"my_buffer\"",
-      "context": {
-        "moved_at": {
-          "line": 24,
-          "col": 19,
-          "note": "Value was moved earlier via \"take\""
+      "message": "Use of field \"buf.id\" after move of variable \"buf\"",
+      "spans": [
+        { "file": "tests/compile_fail/borrow_use_after_move_fail.dels", "start_line": 21, "start_col": 19, "end_line": 21, "end_col": 25, "label": "Use of field \"buf.id\" after move of variable \"buf\"", "is_primary": true },
+        { "file": "tests/compile_fail/borrow_use_after_move_fail.dels", "start_line": 20, "start_col": 19, "end_line": 20, "end_col": 23, "label": "value moved here via \"take\"", "is_primary": false }
+      ],
+      "notes": [
+        "Variables passed with \"take\" transfer ownership and cannot be read or moved again."
+      ],
+      "help": [
+        "Pass as \"borrow\" to read without moving, or call \".Clone()\" if you need an independent owned copy."
+      ],
+      "suggestions": [
+        {
+          "title": "borrow instead of moving with \"take\"",
+          "applicability": "MachineApplicable",
+          "edits": [
+            { "file": "tests/compile_fail/borrow_use_after_move_fail.dels", "start_line": 20, "start_col": 19, "end_line": 20, "end_col": 23, "new_text": "borrow" }
+          ]
         }
-      },
-      "suggested_fix": {
-        "strategy": "borrow_instead_of_move",
-        "description": "Change call-site modifier to \"borrow\" if ownership transfer is not required.",
-        "replacement": "borrow"
-      }
+      ]
     }
   ]
 }
@@ -40,18 +47,26 @@ When invoked with `--emit-json-diag` (or `--emit-json-diagnostics`), the compile
 
 ---
 
-## 2. Payload Fields
+## 2. Payload Fields & Diagnostics Commands
 
 | Field | Type | Description |
 |:---|:---|:---|
-| `schema_version` | String | Schema protocol version (currently `"1.0"`). |
+| `schema_version` | String | Schema protocol version (`"2.0"`). |
 | `severity` | String | Diagnostic level: `"Error"`, `"Warning"`, or `"Info"`. |
 | `code` | String | Standardized error code (e.g., `E0382` ownership, `E0308` type mismatch, `E0004` non-exhaustive match). |
-| `file` | String | Absolute or relative path of the analyzed source file. |
-| `range` | Object | Exact source span (`start` and `end` with `line` and `col`). |
+| `file` | String | Source file path of the primary span. |
+| `range` | Object | Exact primary source span (`start` and `end` with `line` and `col`). |
 | `message` | String | Human-readable error message. |
-| `context` | Object (Optional) | Extra trace information (e.g., where a value was previously moved). |
-| `suggested_fix` | Object (Optional) | Machine-applicable fix suggestion for AI agents and IDEs. |
+| `spans` | Array | Ordered primary (`is_primary: true`) and secondary context spans across files. |
+| `notes` | Array\<String\> | Detailed compiler rationale notes. |
+| `help` | Array\<String\> | Actionable remediation guidance (e.g., Levenshtein `"did you mean"`, `std.*` auto-import hints). |
+| `suggestions` | Array | Structured fix proposals with `title`, `applicability` (`MachineApplicable`, etc.), and precise `edits[]` (`file`, `start_line`, `start_col`, `end_line`, `end_col`, `new_text`). |
+
+### Related Tooling & CLI Options:
+- **`delsafec fix [file] [--dry-run]`**: Automatically applies `MachineApplicable` edits (previewing diffs cleanly under `--dry-run`).
+- **`delsafec --explain <E0xxx | list>`**: Prints built-in error documentation, broken examples, and fixes.
+- **`--max-errors=N` / `--no-color`**: Controls multi-error recovery limit per pass (default: `20`) and disables ANSI terminal color output (also respects `NO_COLOR=1`).
+- **Embedded LSP (`delsafec lsp`)**: Surfaces `textDocument/codeAction` `WorkspaceEdit` quick-fixes and `textDocument/documentSymbol` Outline trees alongside `@cfg`-aware diagnostics.
 
 ---
 
@@ -75,6 +90,7 @@ When invoked with `--emit-json-diag` (or `--emit-json-diagnostics`), the compile
 - **`E0425`:** Unresolved variable, type, or function identifier in scope (including calling an undeclared foreign symbol without a typed `extern c` / `extern pascal` signature).
 - **`E0502`:** Mutable borrow conflict with active shared borrows.
 - **`E0603`:** Access to a private (`priv`) module/unit member from outside its module.
+- **`E0701`:** Pascal-only FFI (`import pascal`, `extern pascal`, `extern pascal class`) used under `--target=c` or `--target=wasm` without a `@cfg(target = "pascal")` guard.
 - **`E0950`:** Hosted/heap/OS construct (`String`, dynamic `array of T`, `map`, `Box<T>`, `async`/`spawn`/`await`, `try`/`raise`, capturing closure, `initialization`/`finalization`, module initializer, dynamic shared FFI library, or hosted built-in such as `CStrToString`/`StringAsCStr`) used in `--freestanding` mode (`.a`/`.lib`/`"static"` archives remain permitted).
 - **`E0951`:** Unsupported instruction or wrong operand count in C99 freestanding inline `asm` (move complex assembly to `.s` via `extern asm`).
 - **`E9991` / `E9992`:** Release SHA-256 verification failure or missing release checksum during `delsafec upgrade`.

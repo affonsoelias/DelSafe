@@ -165,17 +165,19 @@ delsafec pkg clean
 
 ### 4.7 Native C & Free Pascal Dependencies (`add-sys`, `add-fpc`)
 
-DelSafe also manages native OS libraries via **`pkg-config`** / MSYS2 `pacman` and Free Pascal packages via **`fppkg`** / Lazarus OPM:
+DelSafe also manages native OS libraries via **`pkg-config`** / MSYS2 `pacman` and Free Pascal / Lazarus packages via **`fppkg`**, **Lazarus OPM / `.lpk`**, and **Boss**:
 
 ```bash
-# Install/verify a C library via MSYS2 pacman + pkg-config and register in delsafe.json ("system_libs")
+# Install/verify C libraries via MSYS2 pacman + pkg-config and register in delsafe.json ("system_libs")
 delsafec pkg add-sys sqlite3
+delsafec pkg add-sys curl          # Required for std/http outbound HTTPS (libcurl)
 
-# Install/locate a Free Pascal package via fppkg / OPM and register in delsafe.json ("pascal_packages")
+# Install/locate a Free Pascal, Lazarus (.lpk), or Boss package and register in "pascal_packages"
 delsafec pkg add-fpc lazutils
+delsafec pkg add-fpc horse         # Resolves .lpk XML (<OtherUnitFiles>/<IncludeFiles>) or boss.json modules/
 ```
 
-On Windows, transitive MSYS2 DLLs (e.g., `libsqlite3-0.dll`) are automatically bundled next to the compiled executable unless `"bundle_dlls": false` or `--no-bundle-dlls` is passed.
+`ResolvePascalPackagePaths` automatically parses Lazarus `.lpk` XML manifests (`<OtherUnitFiles>`, `<UnitOutputDirectory>`, `<IncludeFiles>`, `<PackageName>`) and Boss (`boss.json` / `modules/`), wiring `-Fu` and `-Fi` flags for Horse, ZeosLib, Synapse, Indy, DataSet-Serialize, and Lazarus packs. On Windows, transitive MSYS2 DLLs (e.g., `libsqlite3-0.dll`, `libcurl-4.dll`) are automatically bundled next to the compiled executable unless `"bundle_dlls": false` or `--no-bundle-dlls` is passed.
 
 ### 4.8 Registry Search & Publishing (`search`, `publish`)
 

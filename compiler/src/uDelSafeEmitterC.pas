@@ -2616,7 +2616,7 @@ begin
       P := TASTParam(Func.Params[J]);
       ParamDecls := ParamDecls + Format(', %s %s', [EmitTypeRef(P.TypeName), P.Name]);
       if J > 0 then CallArgs := CallArgs + ', ';
-      if P.Ownership = owMutBorrow then
+      if P.Ownership in [owMutBorrow, owOut] then
         CallArgs := CallArgs + '&' + P.Name
       else
         CallArgs := CallArgs + P.Name;
@@ -2943,7 +2943,7 @@ begin
   if Assigned(FCurrentFunc) then
     for I := 0 to FCurrentFunc.Params.Count - 1 do
       if SameText(TASTParam(FCurrentFunc.Params[I]).Name, AName) and
-         (TASTParam(FCurrentFunc.Params[I]).Ownership = owMutBorrow) then
+         (TASTParam(FCurrentFunc.Params[I]).Ownership in [owMutBorrow, owOut]) then
         Exit(True);
 end;
 
@@ -5859,7 +5859,7 @@ begin
     begin
       if Assigned(FuncDecl) and (I < FuncDecl.Params.Count) then
       begin
-        if TASTParam(FuncDecl.Params[I]).Ownership = owMutBorrow then
+        if TASTParam(FuncDecl.Params[I]).Ownership in [owMutBorrow, owOut] then
         begin
           if (TASTCallArg(Call.Args[I]).Expr is TASTIdentifierExpr) and
              IsMutBorrowParam(TASTIdentifierExpr(TASTCallArg(Call.Args[I]).Expr).Name) then
@@ -6086,7 +6086,7 @@ begin
     Exit(True);
   Fn := FindFunction(Call.Callee);
   if Assigned(Fn) and (ArgIdx < Fn.Params.Count) then
-    Exit(not (TASTParam(Fn.Params[ArgIdx]).Ownership in [owBorrow, owMutBorrow]));
+    Exit(not (TASTParam(Fn.Params[ArgIdx]).Ownership in [owBorrow, owMutBorrow, owOut]));
   Result := True;
 end;
 
@@ -7793,7 +7793,7 @@ begin
     begin
       Param := TASTParam(Func.Params[I]);
       ModStr := '';
-      if Param.Ownership = owMutBorrow then
+      if Param.Ownership in [owMutBorrow, owOut] then
         ModStr := '*'
       else if Param.Ownership = owBorrow then
         ModStr := '';
@@ -7834,7 +7834,7 @@ begin
   begin
     Param := TASTParam(Func.Params[I]);
     ModStr := '';
-    if Param.Ownership = owMutBorrow then
+    if Param.Ownership in [owMutBorrow, owOut] then
       ModStr := '*'
     else if Param.Ownership = owBorrow then
       ModStr := ''; // Passed by value or const pointer if record
@@ -8279,7 +8279,7 @@ begin
       begin
         Param := TASTParam(Func.Params[J]);
         ModStr := '';
-        if Param.Ownership = owMutBorrow then ModStr := '*';
+        if Param.Ownership in [owMutBorrow, owOut] then ModStr := '*';
         ParamListStr := ParamListStr + Format('%s %s%s', [EmitTypeRef(Param.TypeName), ModStr, Param.Name]);
         if J < Func.Params.Count - 1 then ParamListStr := ParamListStr + ', ';
       end;
@@ -8526,7 +8526,7 @@ begin
       begin
         Param := TASTParam(Func.Params[J]);
         ModStr := '';
-        if Param.Ownership = owMutBorrow then ModStr := '*';
+        if Param.Ownership in [owMutBorrow, owOut] then ModStr := '*';
         ParamListStr := ParamListStr + Format('%s %s%s', [EmitTypeRef(Param.TypeName), ModStr, Param.Name]);
         if J < Func.Params.Count - 1 then ParamListStr := ParamListStr + ', ';
       end;

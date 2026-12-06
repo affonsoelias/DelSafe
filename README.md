@@ -7,7 +7,10 @@
 ## Key Highlights
 
 - **Compile-Time Memory Safety**: Ownership semantics (`take`, `borrow`, `mut borrow`) without a garbage collector or runtime overhead.
-- **Dual Native Toolchain**: Directly targets Free Pascal (`--target=pascal`) and GCC/Clang C99 (`--target=c`), with WebAssembly (`--target=wasm`) and JavaScript (`--target=js`) support.
+- **Dual Native Toolchain & Cross-Compilation (`Windows -> Linux x86_64 / aarch64`)**: Directly targets Free Pascal (`--target=pascal`) and GCC/Clang C99 (`--target=c`), with WebAssembly (`--target=wasm`), JavaScript (`--target=js`), and first-class cross-compilation (`--os`, `--arch`, `--target-triple`, `--libc=musl|gnu`, `--static`) via `zig cc` (zero-sysroot), LLVM `clang + ld.lld`, or Docker/Podman.
+- **Production Web & SaaS Standard Library**: Ships `std/datetime.dels` (UTC/Local, ISO-8601, `Duration`), strict RFC 3629 `std/utf8.dels`, and an audited `libcurl` HTTPS client in `std/http.dels`.
+- **Pascal, Lazarus & BlaiseVue Interop**: Seamless `emit pascal --unit`, Lazarus `.lpk` & Boss package resolution (`delsafec pkg add-fpc`), qualified `import pascal ... as Alias`, typed `extern pascal class`, installable `--lpk` package generation, and `--pascal-helpers` UFCS wrappers.
+- **Rust-Grade Diagnostics & Auto-Fix**: Multi-span snippets, `--explain <E0xxx>`, `delsafec fix [--dry-run]`, JSON diagnostics (`schema_version: "2.0"`), and LSP quick-fixes + Document Outline.
 - **Freestanding / Bare-Metal Ready**: `--freestanding` (or `"profile": "freestanding"` in `delsafe.json`) builds OS kernels and drivers without host libc/RTL to both Free Pascal units (`.pas`) and modular C99 units (`.h`/`.c` with `-masm=intel` inline assembly and `DelSafePanic` contracts), complete with `VolatileRead`/`VolatileWrite`, `@align`/`@section`, `@noreturn`/`@naked`, C-ABI function pointers, `Span<T>`, `AlignOf`/`OffsetOf`, `union`/`packed union`, bit-layout helpers, and freestanding atomics/fences.
 - **Modern Metaprogramming**: Automatic code synthesis for `record` and `enum` types via `[derive(Debug, JSON, Clone, Equals)]`.
 - **Structured Concurrency**: Native lightweight coroutines with `async function`, `await`, and `Task<T>`.
@@ -23,16 +26,28 @@
 ### Prerequisites
 
 - **[Free Pascal Compiler (FPC 3.2+)](https://www.freepascal.org/)** *(Required)* — Builds `delsafec` from source and powers the default Object Pascal backend (`--target=pascal`).
-- **[MSYS2](https://www.msys2.org/) (UCRT64) with GCC, Clang & `pkg-config`** *(Recommended on Windows)* — Required on Windows for the native C99 backend (`--target=c`, `--cc=gcc` or `--cc=clang`), WebAssembly compilation (`--target=wasm` via Clang), native C FFI resolution (`--sys-lib`, `delsafec pkg add-sys`), and automatic MSYS2 DLL bundling (`--bundle-dlls`):
+- **[MSYS2](https://www.msys2.org/) (UCRT64) with GCC, Clang & `pkg-config`** *(Recommended on Windows)* — Required on Windows for the native C99 backend (`--target=c`, `--cc=gcc` or `--cc=clang`), WebAssembly compilation (`--target=wasm` via Clang), native C FFI resolution (`--sys-lib`, `delsafec pkg add-sys`, including `mingw-w64-ucrt-x86_64-curl` for `std/http` HTTPS), and automatic MSYS2 DLL bundling (`--bundle-dlls`):
   ```bash
   # Inside the MSYS2 UCRT64 terminal:
-  pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld mingw-w64-ucrt-x86_64-pkgconf
+  pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-curl
   ```
   Add `C:\msys64\ucrt64\bin` to your Windows `PATH` so `gcc`, `clang`, and `pkg-config` are discovered automatically.
-- **GCC / Clang & `pkg-config` on Linux / macOS** *(Recommended)* — Install via your system package manager (e.g., `sudo apt install fp-compiler gcc clang lld pkg-config` on Debian/Ubuntu, or `brew install fpc llvm pkg-config` on macOS).
+- **[Zig (`zig cc`)](https://ziglang.org/)** *(Recommended for Cross-Compilation)* — DelSafe continues to compile 100% C99, and `zig cc` bundles Clang, LLD, and Linux `musl`/`glibc` sysroots into a single binary. Install Zig to enable effortless zero-sysroot `Windows -> Linux x86_64 / aarch64` cross-compilation (`--os=linux --arch=aarch64 --static`) without needing Docker or manual Linux sysroot directories (note: MSYS2 UCRT64 alone only provides Windows and bare-metal embedded toolchains):
+  ```bash
+  # Windows (recommended)
+  winget install zig.zig
+  # or: scoop install zig
+
+  # macOS
+  brew install zig
+
+  # Linux: install via your distribution package manager or ziglang.org/download (or set ZIG_EXE)
+  ```
+- **Docker / Podman** *(Optional)* — Containerized Linux cross-builds (`--cross-tool=docker`) for projects linking host Linux C libraries (`libcurl`, `sqlite3`, `openssl`).
+- **GCC / Clang & `pkg-config` on Linux / macOS** *(Recommended)* — Install via your system package manager (e.g., `sudo apt install fp-compiler gcc clang lld pkg-config libcurl4-openssl-dev` on Debian/Ubuntu, or `brew install fpc llvm pkg-config curl` on macOS).
 - **Pas2JS** *(Optional)* — Needed only for JavaScript output (`--target=js`; pre-bundled when using [BlaiseVue](https://github.com/affonsoelias/BlaiseVue)).
 
-After building, run `./bin/delsafec --doctor` to verify your detected toolchains (`FPC`, `GCC`, `Clang`, `MSYS2`, `pkg-config`, and `Pas2JS`).
+After building, run `./bin/delsafec --doctor` to verify your detected host and cross-compilation toolchains (`FPC`, `GCC`, `Clang`, `MSYS2`, `pkg-config`, `Pas2JS`, `zig cc`, `clang+lld`, and `docker`).
 
 ### Building the Compiler
 
@@ -92,6 +107,12 @@ end main.
 
 # Compile and run with the GCC C99 backend (high optimization)
 ./bin/delsafec run hello.dels --target=c
+
+# Cross-compile a standalone static Linux x86_64 binary from Windows (using zig cc)
+./bin/delsafec hello.dels --os=linux --arch=x86_64 --static
+
+# Cross-compile for Linux ARM64 (Oracle Cloud Ampere / Raspberry Pi / AWS Graviton)
+./bin/delsafec hello.dels --target-triple=aarch64-linux-gnu
 ```
 
 ---
@@ -110,22 +131,24 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the B
 
 | Command | Description |
 | :--- | :--- |
-| `delsafec build` | Build the current project based on `delsafe.json` (`--debug` / `-g` for DWARF + `.dels` `#line` maps) |
-| `delsafec run [file.dels]` | Compile and execute immediately |
+| `delsafec build` | Build the current project based on `delsafe.json` (`--debug` / `-g` for DWARF + `.dels` `#line`, `--os` / `--arch` / `--target-triple` / `--static` for cross-compilation) |
+| `delsafec run [file.dels]` | Compile and execute immediately (warns and skips execution on foreign cross-compiled binaries) |
 | `delsafec test [filter]` | Run language, compile-fail, freestanding, differential (`--diff`), and C99 sanitizer (`--sanitize=address\|undefined\|all`) tests |
 | `delsafec fuzz <file>` | Build and run C99 fuzz harness via Clang `libFuzzer` or deterministic `--replay` under sanitizers |
 | `delsafec bench [filter]` | Run benchmark harness with multi-backend comparison |
 | `delsafec profile <file>` | Execution profiler and runtime memory leak audit (`--runs=N`, `--json`) |
 | `delsafec lint [path]` | Static linter (`L001`–`L007`, `--ptr-style=both\|intrinsic\|cast`, `--fix`, `--json`) |
+| `delsafec fix [file]` | Automatically apply compiler `MachineApplicable` diagnostics/edits (`--dry-run` to preview) |
 | `delsafec doc [path]` | Generate HTML and Markdown documentation |
-| `delsafec emit pascal --unit` | Emit clean Free Pascal unit for external consumption (add `--freestanding` for bare-metal) |
+| `delsafec emit pascal --unit` | Emit clean Free Pascal unit (add `--lpk` for Lazarus package, `--pascal-helpers` for UFCS helpers, `--freestanding` for bare-metal) |
 | `delsafec emit c --unit --freestanding` | Emit zero-libc bare-metal C99 `.h`/`.c` unit pair (Clang/GCC `-masm=intel`) |
 | `delsafec emit-header <file>` | Generate C header (`.h`) for C/C++ FFI |
 | `delsafec bindgen <file>` | Auto-generate DelSafe FFI bindings (`.dels`) from a C `.h` header (`clang` AST) or Pascal `.pas` unit (`--pascal`) |
-| `delsafec lsp` | Launch Language Server Protocol engine |
+| `delsafec lsp` | Launch Language Server Protocol engine (diagnostics, code actions, document outline, go-to-definition) |
+| `delsafec --explain <E0xxx\|list>` | Print detailed compiler error explanations and fix guidance |
 | `delsafec channel [stable\|nightly]` | View or switch the active release channel (`~/.delsafe/config.json`) |
 | `delsafec upgrade` | Upgrade toolchain (`--check`, `--nightly`, `--from-source`, `--rollback`) |
-| `delsafec --doctor` | Diagnose compiler toolchains (FPC, GCC, Clang, Pas2JS) |
+| `delsafec --doctor` | Diagnose host and cross toolchains (`FPC`, `GCC`, `Clang`, `Pas2JS`, `zig cc`, `clang+lld`, `docker`) |
 
 ---
 
@@ -146,7 +169,9 @@ DelSafe uses a streamlined single-branch workflow during pre-1.0 development:
 - [The DelSafe Masterclass Course](docs/course/README.md)
 - [Documentation Index](docs/README.md)
 - [CLI Reference Manual](docs/user-guide/CLI_GUIDE.md)
+- [Cross-Compilation Guide (`Windows -> Linux x86_64 / aarch64`)](docs/user-guide/CROSS_COMPILATION.md)
 - [Debugging Guide (DWARF & C99 `#line`)](docs/user-guide/DEBUGGING.md)
+- [Standard Library & Intrinsics](docs/user-guide/STANDARD_LIBRARY.md)
 - [Concurrency, Inline Assembly & Freestanding](docs/technical/CONCURRENCY_AND_LOW_LEVEL.md)
 - [Test Suite Guide](tests/README.md)
 - [Roadmap & Development Plan](docs/planning/DEVELOPMENT_ROADMAP.md)

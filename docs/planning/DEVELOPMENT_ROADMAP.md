@@ -468,18 +468,17 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 67: Advanced Free Pascal, Lazarus & BlaiseVue Interoperability (Planned)
+### ✅ Phase 67: Advanced Free Pascal, Lazarus & BlaiseVue Interoperability (Completed)
 
-- [ ] **67.1 Lazarus `.lpk` & Boss Package Resolution (`delsafec pkg add-fpc`)**:
-  - Extend `ResolvePascalPackagePaths` (`uDelSafeToolchain.pas`) beyond `fppkg` / OPM folders to parse Lazarus `.lpk` XML manifests (`OtherUnitFiles`, `IncludeFiles`, `RequiredPackages`) and Boss (`boss.json` / `modules/`), unlocking Horse, ZeosLib, Synapse, Indy, DataSet-Serialize, and Lazarus component packs.
-- [ ] **67.2 Qualified `import pascal` & Typed External Pascal Classes**:
-  - Support `import pascal UnitName as Alias;` to avoid symbol collisions with DelSafe `std/` modules.
-  - Add typed `extern pascal` object/class bindings (`.Create`, methods, `.Free`) with explicit `const` (`borrow`), `var` (`mut borrow`), and `out` parameter mapping.
-  - Emit a clear compile-time diagnostic (`E0701`) when `import pascal` is compiled under `--target=c` without a `@cfg(target = "pascal")` guard.
-- [ ] **67.3 Seamless Consumption of DelSafe Units from Pascal / Lazarus / BlaiseVue**:
-  - Enforce strict visibility mapping (`pub` in `interface`, `priv` hidden in `implementation`) on `emit pascal --unit`.
-  - Add `delsafec emit pascal --lpk` to generate an installable Lazarus package (`.lpk`) bundling generated units and `uDelSafeRuntime.pas` (`--shared-runtime`).
-  - Add optional `--pascal-helpers` emission generating Object Pascal `record helper` types so UFCS DelSafe methods (`user.ToJSON`) work with dot-notation in Free Pascal.
+- [x] **67.1 Lazarus `.lpk` & Boss Package Resolution (`delsafec pkg add-fpc`)**:
+  - Extended `ResolvePascalPackagePaths` (`uDelSafeToolchain.pas`) beyond `fppkg` / OPM folders to parse Lazarus `.lpk` XML manifests (`<OtherUnitFiles>`, `<UnitOutputDirectory>`, `<IncludeFiles>`, `<PackageName>`, wiring `-Fu` and `-Fi`) and Boss (`boss.json` / `modules/`), unlocking Horse, ZeosLib, Synapse, Indy, DataSet-Serialize, and Lazarus component packs.
+- [x] **67.2 Qualified `import pascal` & Typed External Pascal Classes**:
+  - Added `import pascal UnitName as Alias;`, `@cfg(...)`-guarded `import pascal` and `extern pascal class <Name> [from "<Unit>"] ... end class;` bindings (constructors, methods, `.Free`) with `borrow` (`const`), `mut borrow` (`var`), and `out` (`owOut`) parameter mapping.
+  - Emits clear compile-time diagnostic `E0701` (`delsafec --explain E0701`) when unguarded `import pascal` / `extern pascal` is compiled for `--target=c` or `--target=wasm`.
+- [x] **67.3 Seamless Consumption of DelSafe Units from Pascal / Lazarus / BlaiseVue**:
+  - Enforced strict visibility mapping (`pub` in `interface`, `priv` hidden in `implementation` with transitive public type promotion) on `delsafec emit pascal --unit`.
+  - Added `delsafec emit pascal --lpk` (`--pkg-name=<Name>`) to generate an installable Lazarus package (`.lpk`) bundling generated units and `uDelSafeRuntime.pas` (`--shared-runtime`).
+  - Added `--pascal-helpers` emission generating `{$modeswitch typehelpers}` Object Pascal `record helper` wrappers so UFCS DelSafe methods (`user.ToJSON`) work with dot-notation in Free Pascal.
 
 ---
 
@@ -511,14 +510,14 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 70: Cross-Compilation Toolchain (`Windows -> Linux x86_64 / aarch64`) (Planned)
+### ✅ Phase 70: Cross-Compilation Toolchain (`Windows -> Linux x86_64 / aarch64`) (Completed)
 
 > **Goal**: Produce Linux production binaries (e.g., Zephyr services for VPS and Oracle Cloud ARM) directly from Windows or macOS development machines.
 
-- [ ] **70.1 Cross-Target CLI Flags & Manifest Support**:
-  - Add `--os=linux|windows|macos`, `--arch=x86_64|aarch64`, and `--target-triple=...` flags across `delsafec build` and `delsafe.json`.
-- [ ] **70.2 Pluggable C Cross-Compiler Integration**:
-  - Integrate `zig cc`, Clang + sysroot, or container-backed build helpers supporting both static/musl and glibc linking workflows.
+- [x] **70.1 Cross-Target CLI Flags & Manifest Support**:
+  - Added `--os=linux|windows|macos`, `--arch=x86_64|aarch64`, `--target-triple=...`, `--libc=musl|gnu`, `--sysroot=<dir>`, `--cross-tool=auto|zig|clang|docker`, `--static`, and `--docker-image=...` across CLI (`build`, `run`, `emit`, standalone) and `delsafe.json` (top-level, `"cross": {}`, and per-`targets[]`), plus automatic C99 target selection, target-aware output naming, cross build cache isolation, and `@cfg(arch / os)` support (`uDelSafeCfg.pas`, `uDelSafeProject.pas`).
+- [x] **70.2 Pluggable C Cross-Compiler Integration**:
+  - Implemented `ResolveCrossTargetSpec` and `CompileWithCrossC` (`uDelSafeToolchain.pas`) supporting `zig cc` (including `ZIG_EXE`), LLVM `clang` + `ld.lld` + `--sysroot` (and sysroot-less `--freestanding` ELF `.o`), and containerized `docker` / `podman` (`DOCKER_EXE`), with target-OS link flags (`-pthread -lm` for Linux, `-lws2_32 -lm` for Windows, `-lm` for macOS) and `delsafec --doctor` cross-toolchain diagnostics (`docs/user-guide/CROSS_COMPILATION.md`).
 
 ---
 
@@ -566,3 +565,19 @@ This document tracks the official development status of the compiler toolchain a
   - Add `delsafec fix <file | project> [--dry-run]` to apply `MachineApplicable` fixes automatically from the CLI.
 - [x] **73.5 Built-In Error Explanations (`delsafec --explain <E0xxx>`)**:
   - Embed an interactive error manual covering core diagnostic codes (`E0001`–`E0951`) with why the error happens, a minimal failing example, and a minimal fixed example.
+
+---
+
+### 📋 Phase 74: `vcpkg` Native C Library Integration (Planned)
+
+> **Goal**: Complement MSYS2 `pacman` and system `pkg-config` with lean, Python-free, per-project reproducible C library resolution via `vcpkg` across Windows (MinGW triplets compatible with GCC/Clang + FPC), Linux, and macOS.
+
+- [ ] **74.1 `vcpkg` Discovery & Triplet Selection (`uDelSafeToolchain.pas`)**:
+  - Detect `vcpkg` (`VCPKG_EXE`, `VCPKG_ROOT`, `PATH`), project-local manifest installs (`vcpkg_installed/<triplet>/`), and global classic installs (`$VCPKG_ROOT/installed/<triplet>/`), displaying status and active triplet in `delsafec --doctor`.
+  - Auto-select DelSafe-compatible default triplets (`x64-mingw-dynamic` on Windows for MSYS2 GCC/Clang + Free Pascal ABI compatibility, `x64-linux`/`arm64-linux` on Linux, `arm64-osx`/`x64-osx` on macOS) with overrides via `--vcpkg-triplet=<triplet>`, `VCPKG_DEFAULT_TRIPLET`, and `delsafe.json` (`"vcpkg_triplet"`).
+- [ ] **74.2 Unified `pkg-config`, Linker & Runtime DLL Bundling**:
+  - Prepend `<vcpkg_prefix>/lib/pkgconfig` (and `share/pkgconfig`) to `PKG_CONFIG_PATH` during `ResolvePkgConfigFlags` so `--sys-lib=<lib>` and `"system_libs"` resolve seamlessly from `vcpkg` alongside MSYS2/system packages.
+  - Add fallback `-I <vcpkg_prefix>/include` and `-L`/`-Fl <vcpkg_prefix>/lib` resolution for ports without `.pc` files, and extend Windows runtime DLL bundling to copy required DLLs from `<vcpkg_prefix>/bin/` next to output binaries across both FPC and C99 targets.
+- [ ] **74.3 CLI Manifest Workflow (`delsafec pkg add-sys --vcpkg`) & Tests**:
+  - Add `--vcpkg` and `--vcpkg-triplet=<triplet>` flags to `delsafec pkg add-sys <lib>` to manage `vcpkg.json` (manifest mode) / invoke `vcpkg install <lib>:<triplet>` and record the library in `delsafe.json`.
+  - Add deterministic fixture-based unit/E2E tests verifying `vcpkg_installed/<triplet>/` `pkg-config` discovery, fallback header/lib paths, DLL bundling, and `--doctor` output across Windows/Linux/macOS, and document `vcpkg` usage in `docs/user-guide/PACKAGE_MANAGEMENT.md` and `README.md`.

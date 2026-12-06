@@ -1,0 +1,10 @@
+// target: c
+// expect-error: E0701
+module import_pascal_c_target_fail;
+
+import pascal SysUtils;
+
+program Main;
+begin
+  PrintLn("should fail with E0701");
+end import_pascal_c_target_fail.

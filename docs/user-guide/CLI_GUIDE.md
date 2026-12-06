@@ -42,6 +42,18 @@ delsafec build --target=js --html -o public/module.js
 - `--no-line-directives`: Suppresses C99 `#line` emission under `--debug` / `-g` when stepping through generated `.c` code instead of `.dels`.
 - `--sanitize=<address|undefined|all>`: Compiles C99 binaries with ASan/UBSan (`-O1 -fno-omit-frame-pointer -g`; automatically uses MinGW trap-mode UBSan on Windows when `libubsan` is unavailable). Supported across `build`, `run`, `test`, `fuzz`, and direct `.dels` compilation.
 
+### Cross-Compilation Flags (`--os`, `--arch`, `--target-triple`):
+- `--os=<linux|windows|macos>`: Target operating system (`darwin` accepted as alias for `macos`).
+- `--arch=<x86_64|aarch64>`: Target CPU architecture (`amd64` -> `x86_64`, `arm64` -> `aarch64`).
+- `--target-triple=<triple>`: Unified target triple (e.g., `x86_64-linux-musl`, `aarch64-linux-gnu`).
+- `--libc=<musl|gnu>`: Target Linux C library (`musl` chosen automatically when `--static` is set).
+- `--sysroot=<dir>`: Target root filesystem directory when linking with `--cross-tool=clang`.
+- `--cross-tool=<auto|zig|clang|docker>`: Select cross-compiler driver (`zig cc`, LLVM `clang + ld.lld`, or containerized `docker`/`podman`).
+- `--static`: Statically link cross-compiled executables (defaults to `musl` on Linux).
+- `--docker-image=<image>`: Override container image when `--cross-tool=docker` (`alpine:3.20` / `gcc:14`).
+
+Foreign targets automatically switch to `--target=c` (unless `--target=pascal` is passed explicitly) and format extensions for the target OS. See the [Cross-Compilation Guide](CROSS_COMPILATION.md).
+
 ### Browser HTML Runner (`--html`):
 When `--html` is passed together with `--target=wasm` or `--target=js`, the compiler automatically generates a styled `.html` file with an embedded browser runner:
 - For `.wasm`: instantiates WebAssembly with `WebAssembly.instantiateStreaming` and exposes exports on `window.delsafeWasm`.
@@ -540,6 +552,9 @@ You can also specify these flags directly on the CLI:
 - `--out-pascal <dir>`: Output directory for generated `.pas` sources.
 - `--out-c <dir>`: Output directory for generated `.c` sources.
 - `--unit`: Emit/compile as a modular compilation unit — a **Free Pascal Unit** (`.pas`: `unit/interface/implementation`) or paired bare-metal **C99 header + source** (`.h`/`.c` with `--target=c --freestanding`).
+- `--lpk`: Emit an installable Lazarus package (`.lpk`) bundling generated Pascal units and `uDelSafeRuntime.pas` (`--shared-runtime`) during `delsafec emit pascal --unit`.
+- `--pkg-name=<Name>`: Override package name when emitting `.lpk` manifests.
+- `--pascal-helpers`: Generate `{$modeswitch typehelpers}` Object Pascal `record helper` wrappers on Pascal unit emission so UFCS DelSafe methods work with dot-notation in Free Pascal/Lazarus.
 - `--freestanding`: Enable bare-metal / no-RTL compilation and unit emission (`E0950` / `E0951` guards, `@cfg(freestanding)`).
 - `--hosted` / `--no-freestanding`: Force hosted OS/RTL compilation even if `delsafe.json` configures `"profile": "freestanding"`.
 - `--ptr-style=<both|intrinsic|cast>`: Override linter rule `L007` (`ptr-from-addr-style`) on `delsafec lint` (`--fix` auto-converts between `PtrFromAddr<T>(addr)` and `addr as ^T`).
@@ -552,7 +567,7 @@ You can also specify these flags directly on the CLI:
 - `--lib` or `--shared`: Build as a **shared dynamic library** (`.dll` on Windows, `.so` on Linux/macOS) exporting `cdecl` symbols.
 - `--emit-header`: Automatically generate the matching C header (`.h`) next to the built library.
 - `--sys-lib=<lib>`: Resolve a native C library via `pkg-config` and bundle MSYS2 DLLs.
-- `--fpc-pkg=<pkg>`: Include Free Pascal package units (`fppkg` / Lazarus OPM).
+- `--fpc-pkg=<pkg>`: Include Free Pascal package units (`fppkg` / Lazarus OPM / `.lpk` XML / Boss `boss.json`).
 - `--bundle-dlls` / `--no-bundle-dlls`: Control automatic transitive MSYS2 DLL bundling next to Windows binaries (default: enabled).
 
 ### `delsafec pkg <subcommand>`
@@ -575,18 +590,34 @@ Built-in DelSafe package manager:
 ## 5. Language Tooling & Diagnostics
 
 ### `delsafec --doctor`
-Verifies installation, paths, and versions of the DelSafe host toolchain:
+Verifies installation, paths, and versions of the DelSafe host and cross-compilation toolchains:
 1. **Free Pascal (`fpc`)**: Native Object Pascal compiler.
 2. **GCC (`gcc`)**: Native C compiler (MSYS2 UCRT64 on Windows, system GCC on Linux/macOS).
-3. **Clang / LLVM (`clang`)**: Native C compiler and WebAssembly (`wasm32`) cross-compiler.
+3. **Clang / LLVM (`clang`)**: Native C compiler, WebAssembly (`wasm32`), and cross-target ELF object emitter.
 4. **`pkg-config` / MSYS2**: Native C FFI library resolution and DLL bundling.
 5. **Pas2JS (`pas2js`)**: Free Pascal to modular JavaScript compiler.
+6. **Cross-Compilation Toolchains**: `zig cc` (`ZIG_EXE`), `clang + ld.lld`, and `docker` / `podman` (`DOCKER_EXE`).
+
+### `delsafec fix [file.dels] [--dry-run]`
+Re-runs compiler type/borrow/diagnostic analysis and automatically applies `MachineApplicable` source edits (such as mutability, `borrow` vs. `take`, `unsafe` wrapping, or closer fixes):
+```bash
+# Preview compiler-suggested edits without modifying files
+delsafec fix src/main.dels --dry-run
+
+# Apply safe compiler fixes directly in place
+delsafec fix src/main.dels
+```
+
+### `delsafec --explain <CODE | list>`, `--max-errors=N`, & `--no-color`
+- `delsafec --explain <E0xxx>`: Displays detailed explanations, minimal broken examples, and recommended fixes (pass `list` to list all documented error codes).
+- `--max-errors=N`: Sets the maximum number of diagnostics reported per compilation pass during multi-error recovery (default: `20`).
+- `--no-color`: Disables ANSI terminal colors in diagnostic snippets (also honors `NO_COLOR=1`).
 
 ### `delsafec lsp` (or `--lsp`)
-Starts the built-in **Language Server Protocol (LSP)** server, providing completions, hover docs, go-to-definition, and real-time diagnostics for VS Code and compatible editors.
+Starts the built-in **Language Server Protocol (LSP)** server, providing completions, hover docs, cross-module go-to-definition (`F12`), Document Outline (`textDocument/documentSymbol`), IDE quick-fixes (`textDocument/codeAction`), and real-time `@cfg`-aware diagnostics for VS Code and compatible editors.
 
 ### `delsafec --emit-json-diag`
-Runs the compiler emitting structured JSON diagnostics designed for AI agents and IDE tooling:
+Runs the compiler emitting structured JSON diagnostics (`schema_version: "2.0"`) with multi-span annotations, notes, help text, and `MachineApplicable` edits designed for AI agents and IDE tooling (`--max-errors=N` supported):
 ```bash
 delsafec build --emit-json-diag
 ```

@@ -1,0 +1,62 @@
+module cfg_arch_and_os_test;
+
+@cfg(x86_64)
+function DetectArchTag() return String is
+begin
+  return "x86_64";
+end DetectArchTag;
+
+@cfg(aarch64)
+function DetectArchTag() return String is
+begin
+  return "aarch64";
+end DetectArchTag;
+
+@cfg(arch = "amd64")
+function ArchAliasBits() return Int32 is
+begin
+  return 64;
+end ArchAliasBits;
+
+@cfg(target_arch = "arm64")
+function ArchAliasBits() return Int32 is
+begin
+  return 64;
+end ArchAliasBits;
+
+@cfg(os = "windows")
+function DetectHostKind() return String is
+begin
+  return "host-known";
+end DetectHostKind;
+
+@cfg(os = "linux")
+function DetectHostKind() return String is
+begin
+  return "host-known";
+end DetectHostKind;
+
+@cfg(os = "macos")
+function DetectHostKind() return String is
+begin
+  return "host-known";
+end DetectHostKind;
+
+@cfg(not(target_arch = "aarch64"))
+function NotArmTag() return String is
+begin
+  return "ok";
+end NotArmTag;
+
+program Main;
+begin
+  let archTag: String = DetectArchTag();
+  let bits: Int32 = ArchAliasBits();
+  let kind: String = DetectHostKind();
+  let okTag: String = NotArmTag();
+  Assert((archTag = "x86_64") or (archTag = "aarch64"), "Expected x86_64 or aarch64");
+  Assert(bits = 64, "Expected 64-bit arch alias match");
+  Assert(kind = "host-known", "Expected OS predicate match");
+  Assert(okTag = "ok", "Expected negated target_arch match");
+  PrintLn("PHASE70_CFG=" + kind + ":" + archTag);
+end cfg_arch_and_os_test.

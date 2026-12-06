@@ -67,7 +67,9 @@ type
     procedure ParseTupleDestruct(IsMut: Boolean; DestList: TASTNodeList; ForcePublic: Boolean = True; HasExplicitVis: Boolean = False);
     procedure ParseCallArgs(CallExpr: TASTCallExpr);
     procedure ParseAttribute(var Attrs: TParsedAttributes);
-    procedure ParseImport(AModule: TASTModule);
+    procedure ParseImport(AModule: TASTModule; const ACfgCond: string = '');
+    function LookaheadIsExternClass: Boolean;
+    function ParseExternPascalClass(const Attrs: TParsedAttributes; FIsPub, FHasVis: Boolean): TASTExternClassDecl;
     procedure ParseConstSection(AModule: TASTModule; var SectionAttrs: TParsedAttributes); overload;
     procedure ParseConstSection(AModule: TASTModule); overload;
     procedure ParseTypeSection(AModule: TASTModule; var SectionAttrs: TParsedAttributes); overload;
@@ -360,11 +362,14 @@ begin
   Result := BaseType;
 end;
 
-procedure TDelSafeParser.ParseImport(AModule: TASTModule);
+procedure TDelSafeParser.ParseImport(AModule: TASTModule; const ACfgCond: string = '');
 var
   ImportName, AliasName: string;
+  ImpLine, ImpCol: Integer;
   IsPascal, IsC, IsLink: Boolean;
 begin
+  ImpLine := FCurTok.Line;
+  ImpCol := FCurTok.Col;
   Expect(tokImport);
   IsPascal := False;
   IsC := False;
@@ -384,7 +389,23 @@ begin
     IsLink := True;
   end;
 
-  if IsC or IsLink or IsPascal then
+  if IsPascal then
+  begin
+    if Check(tokStringLiteral) then
+      ImportName := Expect(tokStringLiteral).Value
+    else
+    begin
+      ImportName := Expect(tokIdentifier, 'Expected Free Pascal unit name').Value;
+      while Match(tokDot) do
+        ImportName := ImportName + '.' + Expect(tokIdentifier, 'Expected identifier after "." in Pascal unit name').Value;
+    end;
+    if Match(tokAs) then
+    begin
+      AliasName := Expect(tokIdentifier, 'Expected alias after "as"').Value;
+      AModule.PascalImportAliases.Values[AliasName] := ImportName;
+    end;
+  end
+  else if IsC or IsLink then
   begin
     if Check(tokStringLiteral) then
       ImportName := Expect(tokStringLiteral).Value
@@ -405,13 +426,168 @@ begin
   Expect(tokSemicolon);
 
   if IsPascal then
-    AModule.PascalImports.Add(ImportName)
+  begin
+    AModule.PascalImports.Add(ImportName);
+    AModule.PascalImportCfgs.Add(ACfgCond);
+    AModule.PascalImportLines.Add(Format('%d:%d', [ImpLine, ImpCol]));
+  end
   else if IsC then
     AModule.CImports.Add(ImportName)
   else if IsLink then
     AModule.LinkDirectives.Add(ImportName)
   else
     AModule.Imports.Add(ImportName);
+end;
+
+function TDelSafeParser.LookaheadIsExternClass: Boolean;
+var
+  S: TParserState;
+begin
+  Result := False;
+  if not Check(tokExtern) then Exit;
+  S := SaveParserState;
+  try
+    Advance; // extern
+    if Match(tokPascal) and Check(tokIdentifier) and SameText(FCurTok.Value, 'class') then
+      Result := True;
+  finally
+    RestoreParserState(S);
+  end;
+end;
+
+function TDelSafeParser.ParseExternPascalClass(const Attrs: TParsedAttributes; FIsPub, FHasVis: Boolean): TASTExternClassDecl;
+var
+  CLine, CCol, MLine, MCol, PLine, PCol, I: Integer;
+  ExtClassName, ExtUnitName, MName, ReturnType, ParamType, CloseKw: string;
+  MethodNode: TASTFunction;
+  IsProc, IsCtor: Boolean;
+  Ownership: TOwnershipKind;
+  ParamNames: TStringList;
+begin
+  CLine := FCurTok.Line;
+  CCol := FCurTok.Col;
+  Expect(tokExtern);
+  Expect(tokPascal, 'Expected "pascal" after "extern"');
+  if not (Check(tokIdentifier) and SameText(FCurTok.Value, 'class')) then
+    raise EDelSafeParserError.Create('Expected "class" after "extern pascal"', FCurTok.Line, FCurTok.Col);
+  Advance; // class
+
+  ExtClassName := Expect(tokIdentifier, 'Expected external Pascal class name').Value;
+  ExtUnitName := '';
+  if Check(tokIdentifier) and SameText(FCurTok.Value, 'from') then
+  begin
+    Advance;
+    if Check(tokStringLiteral) then
+      ExtUnitName := Expect(tokStringLiteral).Value
+    else
+    begin
+      ExtUnitName := Expect(tokIdentifier, 'Expected unit name after "from"').Value;
+      while Match(tokDot) do
+        ExtUnitName := ExtUnitName + '.' + Expect(tokIdentifier, 'Expected identifier after "."').Value;
+    end;
+  end
+  else if Check(tokStringLiteral) then
+    ExtUnitName := Expect(tokStringLiteral).Value;
+
+  Match(tokIs);
+
+  Result := TASTExternClassDecl.Create(CLine, CCol, ExtClassName, ExtUnitName);
+  Result.CfgCondition := Attrs.CfgCondition;
+  Result.IsPublic := (not FHasVis) or FIsPub;
+  Result.HasExplicitVis := FHasVis;
+  ParamNames := TStringList.Create;
+  try
+    while (not Check(tokEnd)) and (not Check(tokEOF)) do
+    begin
+      MLine := FCurTok.Line;
+      MCol := FCurTok.Col;
+      IsProc := False;
+      IsCtor := False;
+      if Check(tokIdentifier) and SameText(FCurTok.Value, 'constructor') then
+      begin
+        Advance;
+        IsCtor := True;
+      end
+      else if Match(tokProcedure) then
+        IsProc := True
+      else
+        Expect(tokFunction, 'Expected "constructor", "procedure", or "function" inside extern pascal class');
+
+      MName := Expect(tokIdentifier, 'Expected method name inside extern pascal class').Value;
+      MethodNode := TASTFunction.Create(MLine, MCol, MName, '');
+      MethodNode.IsExtern := True;
+      MethodNode.ExternAbi := 'pascal';
+      MethodNode.ExternLib := ExtUnitName;
+      MethodNode.IsProcedure := IsProc;
+      MethodNode.IsConstructor := IsCtor;
+      MethodNode.IsPublic := Result.IsPublic;
+      MethodNode.CfgCondition := Attrs.CfgCondition;
+
+      if Match(tokLParen) then
+      begin
+        if not Check(tokRParen) then
+        begin
+          repeat
+            Ownership := owNone;
+            if Match(tokTake) then Ownership := owTake
+            else if Match(tokBorrow) then Ownership := owBorrow
+            else if Match(tokMut) then
+            begin
+              Expect(tokBorrow, 'Expected "borrow" after "mut"');
+              Ownership := owMutBorrow;
+            end
+            else if Check(tokIdentifier) and SameText(FCurTok.Value, 'out') and (FPeekTok.Kind = tokIdentifier) then
+            begin
+              Advance;
+              Ownership := owOut;
+            end;
+
+            ParamNames.Clear;
+            PLine := FCurTok.Line;
+            PCol := FCurTok.Col;
+            ParamNames.Add(Expect(tokIdentifier, 'Expected parameter name').Value);
+            while Match(tokComma) do
+              ParamNames.Add(Expect(tokIdentifier, 'Expected parameter name after ","').Value);
+            Expect(tokColon, 'Expected ":" after parameter name');
+            ParamType := ParseTypeRef;
+            for I := 0 to ParamNames.Count - 1 do
+              MethodNode.Params.Add(TASTParam.Create(PLine, PCol, ParamNames[I], ParamType, Ownership));
+          until (not Match(tokSemicolon)) and (not Match(tokComma));
+        end;
+        Expect(tokRParen, 'Expected ")" to close method parameters');
+      end;
+
+      if IsCtor then
+      begin
+        if Match(tokReturn) then
+          ReturnType := ParseTypeRef
+        else
+          ReturnType := ExtClassName;
+        MethodNode.ReturnType := ReturnType;
+      end
+      else if IsProc then
+        MethodNode.ReturnType := 'Void'
+      else
+      begin
+        Expect(tokReturn, 'Expected "return <Type>" in extern pascal class function');
+        MethodNode.ReturnType := ParseTypeRef;
+      end;
+
+      Expect(tokSemicolon, 'Expected ";" after extern pascal class method declaration');
+      Result.Methods.Add(MethodNode);
+    end;
+
+    Expect(tokEnd, 'Expected "end class;" to close extern pascal class');
+    CloseKw := Expect(tokIdentifier, 'Expected "class" after "end"').Value;
+    if not SameText(CloseKw, 'class') then
+      raise EDelSafeParserError.Create(Format('Expected "end class;" to close extern pascal class, found "end %s"', [CloseKw]), FCurTok.Line, FCurTok.Col);
+    Expect(tokSemicolon, 'Expected ";" after "end class"');
+  except
+    ParamNames.Free;
+    Result.Free;
+    raise;
+  end;
+  ParamNames.Free;
 end;
 
 function TDelSafeParser.ParseRecordDecl(const AName: string; ALine, ACol: Integer; IsUnion: Boolean): TASTRecordDecl;
@@ -1690,6 +1866,11 @@ begin
           begin
             Expect(tokBorrow, 'Expected "borrow" after "mut"');
             Ownership := owMutBorrow;
+          end
+          else if Check(tokIdentifier) and SameText(FCurTok.Value, 'out') and (FPeekTok.Kind = tokIdentifier) then
+          begin
+            Advance;
+            Ownership := owOut;
           end;
 
           ParamNames.Clear;
@@ -2618,6 +2799,11 @@ begin
     begin
       Expect(tokBorrow);
       ArgOwn := owMutBorrow;
+    end
+    else if Check(tokIdentifier) and SameText(FCurTok.Value, 'out') and (FPeekTok.Kind = tokIdentifier) then
+    begin
+      Advance;
+      ArgOwn := owOut;
     end;
 
     ArgFieldName := '';
@@ -3110,9 +3296,27 @@ begin
     if Assigned(PendingAttrs.LintAllows) then
       Result.LintAllows.AddStrings(PendingAttrs.LintAllows);
     ClearAttributes(PendingAttrs);
-    // Initial imports
-    while Check(tokImport) do
-      ParseImport(Result);
+    // Initial imports (supporting optional @cfg(...) / [cfg(...)])
+    while Check(tokImport) or Check(tokLBracket) or Check(tokAt) do
+    begin
+      if Check(tokImport) then
+      begin
+        ParseImport(Result, PendingAttrs.CfgCondition);
+        ClearAttributes(PendingAttrs);
+      end
+      else
+      begin
+        while Check(tokLBracket) or Check(tokAt) do
+          ParseAttribute(PendingAttrs);
+        if Check(tokImport) then
+        begin
+          ParseImport(Result, PendingAttrs.CfgCondition);
+          ClearAttributes(PendingAttrs);
+        end
+        else
+          Break;
+      end;
+    end;
 
     if Check(tokInterface) then
     begin
@@ -3121,8 +3325,26 @@ begin
       Result.HasExplicitPub := True;
       Advance; // consume 'interface'
 
-      while Check(tokImport) do
-        ParseImport(Result);
+      while Check(tokImport) or Check(tokLBracket) or Check(tokAt) do
+      begin
+        if Check(tokImport) then
+        begin
+          ParseImport(Result, PendingAttrs.CfgCondition);
+          ClearAttributes(PendingAttrs);
+        end
+        else
+        begin
+          while Check(tokLBracket) or Check(tokAt) do
+            ParseAttribute(PendingAttrs);
+          if Check(tokImport) then
+          begin
+            ParseImport(Result, PendingAttrs.CfgCondition);
+            ClearAttributes(PendingAttrs);
+          end
+          else
+            Break;
+        end;
+      end;
 
       while not Check(tokImplementation) and not Check(tokEOF) do
       begin
@@ -3163,6 +3385,11 @@ begin
           Result.Traits.Add(TraitNode);
           ClearAttributes(PendingAttrs);
         end
+        else if LookaheadIsExternClass then
+        begin
+          Result.ExternClasses.Add(ParseExternPascalClass(PendingAttrs, True, True));
+          ClearAttributes(PendingAttrs);
+        end
         else if Check(tokFunction) or Check(tokProcedure) or Check(tokExtern) or Check(tokAsync) or Check(tokExport) or Check(tokCdecl) then
         begin
           PendingAttrs.HasVis := True;
@@ -3179,8 +3406,26 @@ begin
 
       Expect(tokImplementation, Format('Expected "implementation" in unit "%s"', [ModName]));
 
-      while Check(tokImport) do
-        ParseImport(Result);
+      while Check(tokImport) or Check(tokLBracket) or Check(tokAt) do
+      begin
+        if Check(tokImport) then
+        begin
+          ParseImport(Result, PendingAttrs.CfgCondition);
+          ClearAttributes(PendingAttrs);
+        end
+        else
+        begin
+          while Check(tokLBracket) or Check(tokAt) do
+            ParseAttribute(PendingAttrs);
+          if Check(tokImport) then
+          begin
+            ParseImport(Result, PendingAttrs.CfgCondition);
+            ClearAttributes(PendingAttrs);
+          end
+          else
+            Break;
+        end;
+      end;
 
       while not Check(tokInitialization) and not Check(tokFinalization) and not Check(tokEnd) and not Check(tokEOF) do
       begin
@@ -3233,6 +3478,11 @@ begin
         else if Check(tokImpl) then
         begin
           Result.Impls.Add(ParseImplDecl);
+          ClearAttributes(PendingAttrs);
+        end
+        else if LookaheadIsExternClass then
+        begin
+          Result.ExternClasses.Add(ParseExternPascalClass(PendingAttrs, PendingAttrs.HasVis and PendingAttrs.IsPublic, True));
           ClearAttributes(PendingAttrs);
         end
         else if Check(tokFunction) or Check(tokProcedure) or Check(tokExtern) or Check(tokAsync) or Check(tokExport) or Check(tokCdecl) then
@@ -3399,6 +3649,11 @@ begin
         else if Check(tokImpl) then
         begin
           Result.Impls.Add(ParseImplDecl);
+          ClearAttributes(PendingAttrs);
+        end
+        else if LookaheadIsExternClass then
+        begin
+          Result.ExternClasses.Add(ParseExternPascalClass(PendingAttrs, not (PendingAttrs.HasVis and (not PendingAttrs.IsPublic)), PendingAttrs.HasVis));
           ClearAttributes(PendingAttrs);
         end
         else if Check(tokFunction) or Check(tokProcedure) or Check(tokExtern) or Check(tokAsync) or Check(tokExport) or Check(tokCdecl) then

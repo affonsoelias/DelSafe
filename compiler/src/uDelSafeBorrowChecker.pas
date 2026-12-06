@@ -875,7 +875,7 @@ begin
   case Arg.Ownership of
     owTake: Access := accMove;
     owBorrow: Access := accBorrowShared;
-    owMutBorrow: Access := accBorrowMut;
+    owMutBorrow, owOut: Access := accBorrowMut;
   else
     Access := accRead;
   end;

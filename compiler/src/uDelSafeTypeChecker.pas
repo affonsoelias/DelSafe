@@ -39,6 +39,7 @@ type
     FLambdaCounter: Integer;
     FSpawnCounter: Integer;
     FFreestanding: Boolean;
+    FTargetBackend: string;
     FInDirectUnionAssignTarget: Boolean;
     FDiagnostics: TDiagnosticsBag;
     FSourceFile: string;
@@ -125,6 +126,7 @@ type
     function HasForeignImports: Boolean;
     procedure CheckVisibility(AIsPublic: Boolean; const ASrcMod, ASymName: string; ALine, ACol: Integer);
     function IsModulePrefix(const APrefix: string; out AModName: string): Boolean;
+    function IsPascalUnitPrefix(const APrefix: string; out AUnitName: string): Boolean;
     function MatchesModuleName(const AImpName, ASrcMod: string): Boolean;
     procedure CheckFunction(Func: TASTFunction);
     procedure CheckProgramBlock(Prog: TASTProgramBlock);
@@ -135,6 +137,7 @@ type
     procedure CheckModule(AModule: TASTModule);
     property Symbols: TSymbolTable read FSymbols;
     property Freestanding: Boolean read FFreestanding write FFreestanding;
+    property TargetBackend: string read FTargetBackend write FTargetBackend;
     property Diagnostics: TDiagnosticsBag read FDiagnostics write FDiagnostics;
     property SourceFile: string read FSourceFile write FSourceFile;
     property SourceText: string read FSourceText write FSourceText;
@@ -164,6 +167,7 @@ begin
   FLambdaCounter := 0;
   FSpawnCounter := 0;
   FFreestanding := False;
+  FTargetBackend := 'pascal';
   FInDirectUnionAssignTarget := False;
   FDiagnostics := nil;
   FSourceFile := '';
@@ -1703,9 +1707,11 @@ begin
   // Associative maps
   if IsMapType(T, TargetKey, TargetVal) and IsMapType(S, SourceKey, SourceVal) then
     Exit(TypesAreCompatible(TargetKey, SourceKey) and TypesAreCompatible(TargetVal, SourceVal));
-  // Pointers, CStr, C-ABI function pointers, and nil
+  // Pointers, CStr, C-ABI function pointers, extern pascal classes, and nil
   if (S = 'NilLiteral') and ((Pos('^', T) = 1) or (T = 'Pointer') or (T = 'CStr') or (Pos('cfn(', T) = 1)) then Exit(True);
   if (T = 'NilLiteral') and ((Pos('^', S) = 1) or (S = 'Pointer') or (S = 'CStr') or (Pos('cfn(', S) = 1)) then Exit(True);
+  if (S = 'NilLiteral') and Assigned(FSymbols) and Assigned(FSymbols.ResolveTypeSymbol(T)) and (FSymbols.ResolveTypeSymbol(T).Node is TASTExternClassDecl) then Exit(True);
+  if (T = 'NilLiteral') and Assigned(FSymbols) and Assigned(FSymbols.ResolveTypeSymbol(S)) and (FSymbols.ResolveTypeSymbol(S).Node is TASTExternClassDecl) then Exit(True);
   if (T = 'CStr') and ((S = 'CStr') or (S = '^Char') or (S = 'String')) then Exit(True);
   if ((T = 'Pointer') and ((Pos('^', S) = 1) or (S = 'CStr'))) or ((S = 'Pointer') and ((Pos('^', T) = 1) or (T = 'CStr'))) then Exit(True);
   if (Pos('^', T) = 1) and (Pos('^', S) = 1) then
@@ -2365,11 +2371,11 @@ procedure TDelSafeTypeChecker.CollectSpawnCaptures(SpawnExpr: TASTSpawnExpr);
       for I := 0 to C.Args.Count - 1 do
       begin
         Arg := TASTCallArg(C.Args[I]);
-        ArgIsMut := (Arg.Ownership = owMutBorrow);
+        ArgIsMut := (Arg.Ownership in [owMutBorrow, owOut]);
         if (not ArgIsMut) and Assigned(FuncSym) and (FuncSym.Kind = skFunction) and
            Assigned(FuncSym.Node) and (FuncSym.Node is TASTFunction) and
            (I < TASTFunction(FuncSym.Node).Params.Count) and
-           (TASTParam(TASTFunction(FuncSym.Node).Params[I]).Ownership = owMutBorrow) then
+           (TASTParam(TASTFunction(FuncSym.Node).Params[I]).Ownership in [owMutBorrow, owOut]) then
           ArgIsMut := True;
         if ArgIsMut and (Arg.Expr is TASTIdentifierExpr) then
           TryCapture(TASTIdentifierExpr(Arg.Expr).Name, True)
@@ -2523,10 +2529,45 @@ begin
   end;
 end;
 
+function TDelSafeTypeChecker.IsPascalUnitPrefix(const APrefix: string; out AUnitName: string): Boolean;
+var
+  I: Integer;
+  Imp, LastSeg: string;
+begin
+  AUnitName := '';
+  Result := False;
+  if Assigned(FSymbols) and Assigned(FSymbols.Resolve(APrefix)) then
+    Exit(False);
+
+  if Assigned(FModule) and Assigned(FModule.PascalImportAliases) then
+  begin
+    AUnitName := FModule.PascalImportAliases.Values[APrefix];
+    if AUnitName <> '' then
+      Exit(True);
+  end;
+
+  if Assigned(FModule) and Assigned(FModule.PascalImports) then
+  begin
+    for I := 0 to FModule.PascalImports.Count - 1 do
+    begin
+      Imp := FModule.PascalImports[I];
+      LastSeg := Imp;
+      if Pos('.', LastSeg) > 0 then
+        LastSeg := Copy(LastSeg, LastDelimiter('.', LastSeg) + 1, Length(LastSeg));
+      if SameText(APrefix, Imp) or SameText(APrefix, LastSeg) then
+      begin
+        AUnitName := Imp;
+        Exit(True);
+      end;
+    end;
+  end;
+end;
+
 function TDelSafeTypeChecker.CheckCall(Call: TASTCallExpr): string;
 var
-  Sym, SymMono, TypeSym: TSymbol;
-  FuncNode, MonoFunc, SavedCurFunc: TASTFunction;
+  Sym, SymMono, TypeSym, MutSym: TSymbol;
+  FuncNode, MonoFunc, SavedCurFunc, ExtMethod: TASTFunction;
+  ExtClass: TASTExternClassDecl;
   RecDecl: TASTRecordDecl;
   EnumDecl: TASTEnumDecl;
   VariantNode: TASTEnumVariant;
@@ -2534,7 +2575,7 @@ var
   I, K, G: Integer;
   Arg: TASTCallArg;
   HasNamed, HasPositional, FoundField: Boolean;
-  ArgType, ExpectedType, Mangled, MonomorphedName, ElemType, KeyType, ValType: string;
+  ArgType, ExpectedType, Mangled, MonomorphedName, ElemType, KeyType, ValType, PasUnit: string;
   T1, T2, T3, NormArg, FieldNameTarget, FnRet, CalleeT, ChanBase, ChanElem: string;
   ConcreteArgs, Inferred, FnParams, ChanArgs: TStringList;
   RecExpr: TASTExpr;
@@ -2691,6 +2732,12 @@ begin
           Error('E0425', Format('Function or type "%s" not found in module "%s"', [Call.Callee, T1]), Call.Line, Call.Col);
         CheckVisibility(Sym.IsPublic, Sym.SourceModule, Sym.Name, Call.Line, Call.Col);
       end
+      else if IsPascalUnitPrefix(T1, PasUnit) then
+      begin
+        Call.Args.Delete(0);
+        Call.IsQualified := False;
+        Call.PascalQualifier := PasUnit;
+      end
       else
       begin
         TypeSym := FSymbols.Resolve(T1);
@@ -2714,6 +2761,54 @@ begin
             Call.Callee := EnumDecl.Name + '.' + VariantNode.Name;
             ReorderAndCheckFields('Enum variant', Call.Callee, VariantNode.Fields, Call);
             Exit(EnumDecl.Name);
+          end;
+          if TypeSym.Node is TASTExternClassDecl then
+          begin
+            ExtClass := TASTExternClassDecl(TypeSym.Node);
+            ExtMethod := nil;
+            for I := 0 to ExtClass.Methods.Count - 1 do
+              if SameText(TASTFunction(ExtClass.Methods[I]).Name, Call.Callee) then
+              begin
+                ExtMethod := TASTFunction(ExtClass.Methods[I]);
+                Break;
+              end;
+            if not Assigned(ExtMethod) then
+              Error('E0599', Format('Extern class "%s" has no constructor or class method "%s"', [ExtClass.Name, Call.Callee]), Call.Line, Call.Col);
+            Call.Args.Delete(0);
+            Call.IsQualified := False;
+            Call.IsPascalClassCall := True;
+            if ExtClass.PascalUnitName <> '' then
+              Call.PascalQualifier := ExtClass.PascalUnitName + '.' + ExtClass.Name
+            else
+              Call.PascalQualifier := ExtClass.Name;
+            Call.Callee := ExtMethod.Name;
+            if Call.Args.Count <> ExtMethod.Params.Count then
+              Error('E0061', Format('Method "%s.%s" expects %d argument(s), but got %d',
+                [ExtClass.Name, ExtMethod.Name, ExtMethod.Params.Count, Call.Args.Count]), Call.Line, Call.Col);
+            for I := 0 to Call.Args.Count - 1 do
+            begin
+              Arg := TASTCallArg(Call.Args[I]);
+              ExpectedType := NormalizeTypeName(TASTParam(ExtMethod.Params[I]).TypeName);
+              AnnotateMonadExpr(Arg.Expr, ExpectedType);
+              ArgType := CheckExpr(Arg.Expr);
+              if (TASTParam(ExtMethod.Params[I]).Ownership in [owMutBorrow, owOut]) and
+                 (Arg.Expr is TASTIdentifierExpr) then
+              begin
+                MutSym := FSymbols.Resolve(TASTIdentifierExpr(Arg.Expr).Name);
+                if Assigned(MutSym) and (MutSym.Kind = skVariable) and (not MutSym.IsMutable) then
+                  Error('E0384', Format('Cannot pass immutable variable "%s" to "mut borrow"/"out" parameter %d of "%s.%s"',
+                    [MutSym.Name, I + 1, ExtClass.Name, ExtMethod.Name]), Arg.Line, Arg.Col);
+              end;
+              if not TypesAreCompatible(ExpectedType, ArgType) then
+                Error('E0308', Format('Argument %d of "%s.%s" expects "%s", but got "%s"',
+                  [I + 1, ExtClass.Name, ExtMethod.Name, ExpectedType, ArgType]), Arg.Line, Arg.Col);
+            end;
+            if ExtMethod.IsConstructor then
+              Exit(ExtClass.Name)
+            else if ExtMethod.IsProcedure then
+              Exit('Void')
+            else
+              Exit(NormalizeTypeName(ExtMethod.ReturnType));
           end;
           Mangled := FindTraitMethod(T1, Call.Callee);
           if Mangled <> '' then
@@ -2763,10 +2858,62 @@ begin
       end
       else
         Error('E0425', Format('Associated method "%s" not found for type "%s"', [Call.Callee, T1]), Call.Line, Call.Col);
+    end
+    else if (TASTCallArg(Call.Args[0]).Expr is TASTMemberAccessExpr) and
+            (TASTMemberAccessExpr(TASTCallArg(Call.Args[0]).Expr).Target is TASTIdentifierExpr) and
+            IsPascalUnitPrefix(TASTIdentifierExpr(TASTMemberAccessExpr(TASTCallArg(Call.Args[0]).Expr).Target).Name, PasUnit) then
+    begin
+      T1 := TASTMemberAccessExpr(TASTCallArg(Call.Args[0]).Expr).Member;
+      TypeSym := FSymbols.Resolve(T1);
+      if (not Assigned(TypeSym)) or (TypeSym.Kind <> skType) or (not (TypeSym.Node is TASTExternClassDecl)) then
+        Error('E0425', Format('Extern Pascal class "%s" not found in unit "%s"', [T1, PasUnit]), Call.Line, Call.Col);
+      CheckVisibility(TypeSym.IsPublic, TypeSym.SourceModule, TypeSym.Name, Call.Line, Call.Col);
+      ExtClass := TASTExternClassDecl(TypeSym.Node);
+      ExtMethod := nil;
+      for I := 0 to ExtClass.Methods.Count - 1 do
+        if SameText(TASTFunction(ExtClass.Methods[I]).Name, Call.Callee) then
+        begin
+          ExtMethod := TASTFunction(ExtClass.Methods[I]);
+          Break;
+        end;
+      if not Assigned(ExtMethod) then
+        Error('E0599', Format('Extern class "%s" has no constructor or class method "%s"', [ExtClass.Name, Call.Callee]), Call.Line, Call.Col);
+      Call.Args.Delete(0);
+      Call.IsQualified := False;
+      Call.IsPascalClassCall := True;
+      Call.PascalQualifier := PasUnit + '.' + ExtClass.Name;
+      Call.Callee := ExtMethod.Name;
+      if Call.Args.Count <> ExtMethod.Params.Count then
+        Error('E0061', Format('Method "%s.%s" expects %d argument(s), but got %d',
+          [ExtClass.Name, ExtMethod.Name, ExtMethod.Params.Count, Call.Args.Count]), Call.Line, Call.Col);
+      for I := 0 to Call.Args.Count - 1 do
+      begin
+        Arg := TASTCallArg(Call.Args[I]);
+        ExpectedType := NormalizeTypeName(TASTParam(ExtMethod.Params[I]).TypeName);
+        AnnotateMonadExpr(Arg.Expr, ExpectedType);
+        ArgType := CheckExpr(Arg.Expr);
+        if (TASTParam(ExtMethod.Params[I]).Ownership in [owMutBorrow, owOut]) and
+           (Arg.Expr is TASTIdentifierExpr) then
+        begin
+          MutSym := FSymbols.Resolve(TASTIdentifierExpr(Arg.Expr).Name);
+          if Assigned(MutSym) and (MutSym.Kind = skVariable) and (not MutSym.IsMutable) then
+            Error('E0384', Format('Cannot pass immutable variable "%s" to "mut borrow"/"out" parameter %d of "%s.%s"',
+              [MutSym.Name, I + 1, ExtClass.Name, ExtMethod.Name]), Arg.Line, Arg.Col);
+        end;
+        if not TypesAreCompatible(ExpectedType, ArgType) then
+          Error('E0308', Format('Argument %d of "%s.%s" expects "%s", but got "%s"',
+            [I + 1, ExtClass.Name, ExtMethod.Name, ExpectedType, ArgType]), Arg.Line, Arg.Col);
+      end;
+      if ExtMethod.IsConstructor then
+        Exit(ExtClass.Name)
+      else if ExtMethod.IsProcedure then
+        Exit('Void')
+      else
+        Exit(NormalizeTypeName(ExtMethod.ReturnType));
     end;
   end;
 
-  // Record field callback via UFCS syntax: obj.cb(arg)
+  // Record field callback via UFCS syntax or Extern Pascal Class instance call: obj.method(arg)
   if Call.IsQualified and (Call.Args.Count >= 1) then
   begin
     RecExpr := TASTCallArg(Call.Args[0]).Expr;
@@ -2776,6 +2923,56 @@ begin
     begin
       ArgType := NormalizeTypeName(ResolveAliasType(CheckExpr(RecExpr)));
       TypeSym := FSymbols.ResolveTypeSymbol(ArgType);
+      if Assigned(TypeSym) and (TypeSym.Node is TASTExternClassDecl) then
+      begin
+        ExtClass := TASTExternClassDecl(TypeSym.Node);
+        ExtMethod := nil;
+        for I := 0 to ExtClass.Methods.Count - 1 do
+          if SameText(TASTFunction(ExtClass.Methods[I]).Name, Call.Callee) then
+          begin
+            ExtMethod := TASTFunction(ExtClass.Methods[I]);
+            Break;
+          end;
+        if not Assigned(ExtMethod) then
+        begin
+          if SameText(Call.Callee, 'Free') and (Call.Args.Count = 1) then
+          begin
+            Call.IsQualified := False;
+            Call.IsPascalMethodCall := True;
+            Call.Callee := 'Free';
+            Exit('Void');
+          end;
+          Error('E0599', Format('Extern class "%s" has no method named "%s"', [ExtClass.Name, Call.Callee]), Call.Line, Call.Col);
+        end;
+        if (Call.Args.Count - 1) <> ExtMethod.Params.Count then
+          Error('E0061', Format('Method "%s.%s" expects %d argument(s), but got %d',
+            [ExtClass.Name, ExtMethod.Name, ExtMethod.Params.Count, Call.Args.Count - 1]), Call.Line, Call.Col);
+        for I := 1 to Call.Args.Count - 1 do
+        begin
+          Arg := TASTCallArg(Call.Args[I]);
+          ExpectedType := NormalizeTypeName(TASTParam(ExtMethod.Params[I - 1]).TypeName);
+          AnnotateMonadExpr(Arg.Expr, ExpectedType);
+          ArgType := CheckExpr(Arg.Expr);
+          if (TASTParam(ExtMethod.Params[I - 1]).Ownership in [owMutBorrow, owOut]) and
+             (Arg.Expr is TASTIdentifierExpr) then
+          begin
+            MutSym := FSymbols.Resolve(TASTIdentifierExpr(Arg.Expr).Name);
+            if Assigned(MutSym) and (MutSym.Kind = skVariable) and (not MutSym.IsMutable) then
+              Error('E0384', Format('Cannot pass immutable variable "%s" to "mut borrow"/"out" parameter %d of "%s.%s"',
+                [MutSym.Name, I, ExtClass.Name, ExtMethod.Name]), Arg.Line, Arg.Col);
+          end;
+          if not TypesAreCompatible(ExpectedType, ArgType) then
+            Error('E0308', Format('Argument %d of "%s.%s" expects "%s", but got "%s"',
+              [I, ExtClass.Name, ExtMethod.Name, ExpectedType, ArgType]), Arg.Line, Arg.Col);
+        end;
+        Call.IsQualified := False;
+        Call.IsPascalMethodCall := True;
+        Call.Callee := ExtMethod.Name;
+        if ExtMethod.IsProcedure then
+          Exit('Void')
+        else
+          Exit(NormalizeTypeName(ExtMethod.ReturnType));
+      end;
       if Assigned(TypeSym) and (TypeSym.Node is TASTRecordDecl) then
       begin
         RecDecl := TASTRecordDecl(TypeSym.Node);
@@ -4430,6 +4627,14 @@ begin
           AnnotateMonadExpr(Arg.Expr, ExpectedType);
           ArgType := CheckExpr(Arg.Expr);
           AnnotateMonadExpr(Arg.Expr, ExpectedType);
+          if (TASTParam(FuncNode.Params[I]).Ownership in [owMutBorrow, owOut]) and
+             (Arg.Expr is TASTIdentifierExpr) then
+          begin
+            MutSym := FSymbols.Resolve(TASTIdentifierExpr(Arg.Expr).Name);
+            if Assigned(MutSym) and (MutSym.Kind = skVariable) and (not MutSym.IsMutable) then
+              Error('E0384', Format('Cannot pass immutable variable "%s" to "mut borrow"/"out" parameter %d of "%s"',
+                [MutSym.Name, I + 1, FuncNode.Name]), Arg.Line, Arg.Col);
+          end;
           if not TypesAreCompatible(ExpectedType, ArgType) then
             Error('E0308', Format('Argument %d of function "%s" expects "%s", but got "%s"',
               [I + 1, FuncNode.Name, ExpectedType, ArgType]), Arg.Line, Arg.Col);
@@ -4745,7 +4950,7 @@ begin
       Param.TypeName := NormalizeTypeName(Param.TypeName);
       if not FSymbols.ResolveType(Param.TypeName) then
         Error('E0412', Format('Type "%s" of lambda parameter "%s" not found', [Param.TypeName, Param.Name]), Param.Line, Param.Col);
-      FSymbols.Define(TSymbol.Create(Param.Name, skVariable, Param.TypeName, Param.Line, Param.Col, Param.Ownership = owMutBorrow, Param.Ownership));
+      FSymbols.Define(TSymbol.Create(Param.Name, skVariable, Param.TypeName, Param.Line, Param.Col, Param.Ownership in [owMutBorrow, owOut], Param.Ownership));
     end;
 
     DeclRetT := '';
@@ -5763,6 +5968,7 @@ var
   SetD: TASTSetDecl;
   SubR: TASTSubrangeDecl;
   MapD: TASTMapDecl;
+  ExtC: TASTExternClassDecl;
   VariantNode: TASTEnumVariant;
   Sym: TSymbol;
 begin
@@ -5859,6 +6065,15 @@ begin
       Sym.SourceModule := Node.SourceModule;
       FSymbols.Define(Sym);
     end;
+  end;
+
+  for I := 0 to AModule.ExternClasses.Count - 1 do
+  begin
+    ExtC := TASTExternClassDecl(AModule.ExternClasses[I]);
+    Sym := TSymbol.Create(ExtC.Name, skType, ExtC.Name, ExtC.Line, ExtC.Col, True, owNone, ExtC);
+    Sym.IsPublic := ExtC.IsPublic;
+    Sym.SourceModule := ExtC.SourceModule;
+    FSymbols.Define(Sym);
   end;
 end;
 
@@ -6074,7 +6289,7 @@ begin
           Error('E0412', Format('Type "%s" of parameter "%s" not found', [Param.TypeName, Param.Name]), Param.Line, Param.Col);
         if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
           CheckFreestandingType(Param.TypeName, Param.Line, Param.Col);
-        FSymbols.Define(TSymbol.Create(Param.Name, skVariable, Param.TypeName, Param.Line, Param.Col, Param.Ownership = owMutBorrow, Param.Ownership));
+        FSymbols.Define(TSymbol.Create(Param.Name, skVariable, Param.TypeName, Param.Line, Param.Col, Param.Ownership in [owMutBorrow, owOut], Param.Ownership));
       except
         on E: EDelSafeTypeError do
         begin
@@ -6746,13 +6961,27 @@ begin
         TASTParam(Func.Params[K]).TypeName := NormalizeTypeName(TASTParam(Func.Params[K]).TypeName);
     end;
   end;
+
+  for I := 0 to AModule.ExternClasses.Count - 1 do
+  begin
+    for J := 0 to TASTExternClassDecl(AModule.ExternClasses[I]).Methods.Count - 1 do
+    begin
+      Func := TASTFunction(TASTExternClassDecl(AModule.ExternClasses[I]).Methods[J]);
+      if (not Func.IsProcedure) and (not Func.IsConstructor) then
+        Func.ReturnType := NormalizeTypeName(Func.ReturnType);
+      for K := 0 to Func.Params.Count - 1 do
+        TASTParam(Func.Params[K]).TypeName := NormalizeTypeName(TASTParam(Func.Params[K]).TypeName);
+    end;
+  end;
 end;
 
 procedure TDelSafeTypeChecker.CheckModule(AModule: TASTModule);
 var
-  I: Integer;
+  I, ErrL, ErrC, ColonP: Integer;
   Func: TASTFunction;
   VD: TASTVarDecl;
+  ExtC: TASTExternClassDecl;
+  LocStr: string;
 begin
   FModule := AModule;
   FCurrentSourceModule := '';
@@ -6766,6 +6995,40 @@ begin
     RegisterTraits(AModule);
     RegisterImpls(AModule);
     RegisterFunctions(AModule);
+
+    if SameText(FTargetBackend, 'c') or SameText(FTargetBackend, 'wasm') then
+    begin
+      if AModule.PascalImports.Count > 0 then
+      begin
+        ErrL := AModule.Line;
+        ErrC := AModule.Col;
+        if (0 < AModule.PascalImportLines.Count) then
+        begin
+          LocStr := AModule.PascalImportLines[0];
+          ColonP := Pos(':', LocStr);
+          if ColonP > 0 then
+          begin
+            ErrL := StrToIntDef(Copy(LocStr, 1, ColonP - 1), ErrL);
+            ErrC := StrToIntDef(Copy(LocStr, ColonP + 1, Length(LocStr)), ErrC);
+          end;
+        end;
+        Error('E0701', Format('"import pascal %s" is only supported when targeting Pascal; wrap with @cfg(target = "pascal") or compile with --target=pascal',
+          [AModule.PascalImports[0]]), ErrL, ErrC);
+      end;
+      if AModule.ExternClasses.Count > 0 then
+      begin
+        ExtC := TASTExternClassDecl(AModule.ExternClasses[0]);
+        Error('E0701', Format('"extern pascal class %s" is only supported when targeting Pascal; wrap with @cfg(target = "pascal") or compile with --target=pascal',
+          [ExtC.Name]), ExtC.Line, ExtC.Col);
+      end;
+      for I := 0 to AModule.Functions.Count - 1 do
+      begin
+        Func := TASTFunction(AModule.Functions[I]);
+        if Func.IsExtern and SameText(Func.ExternAbi, 'pascal') then
+          Error('E0701', Format('"extern pascal" declaration "%s" is only supported when targeting Pascal; wrap with @cfg(target = "pascal") or compile with --target=pascal',
+            [Func.Name]), Func.Line, Func.Col);
+      end;
+    end;
   except
     on E: EDelSafeTypeError do
     begin

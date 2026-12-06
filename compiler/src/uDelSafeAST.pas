@@ -8,7 +8,7 @@ uses
   SysUtils, Classes;
 
 type
-  TOwnershipKind = (owNone, owTake, owBorrow, owMutBorrow);
+  TOwnershipKind = (owNone, owTake, owBorrow, owMutBorrow, owOut);
 
   // Base class for all AST nodes
   TASTNode = class
@@ -142,6 +142,9 @@ type
     IsIndirectCall: Boolean;
     IndirectFnType: string;
     IsQualified: Boolean;
+    PascalQualifier: string;
+    IsPascalClassCall: Boolean;
+    IsPascalMethodCall: Boolean;
     GenericArgs: TStringList;
     ResolvedMonadType: string;
     Args: TASTNodeList; // list of TASTCallArg
@@ -559,6 +562,7 @@ type
     IsAsync: Boolean;
     IsExport: Boolean;
     IsCdecl: Boolean;
+    IsConstructor: Boolean;
     IsVariadic: Boolean;
     IsNoReturn: Boolean;
     IsNaked: Boolean;
@@ -598,6 +602,18 @@ type
     function Dump(Indent: Integer = 0): string; override;
   end;
 
+  TASTExternClassDecl = class(TASTNode)
+  public
+    Name: string;
+    PascalUnitName: string;
+    CfgCondition: string;
+    DocComment: string;
+    Methods: TASTNodeList; // list of TASTFunction
+    constructor Create(ALine, ACol: Integer; const AName, AUnitName: string);
+    destructor Destroy; override;
+    function Dump(Indent: Integer = 0): string; override;
+  end;
+
   TASTProgramBlock = class(TASTNode)
   public
     Name: string;
@@ -617,6 +633,9 @@ type
     Imports: TStringList;
     ImportAliases: TStringList;
     PascalImports: TStringList;
+    PascalImportAliases: TStringList;
+    PascalImportCfgs: TStringList;
+    PascalImportLines: TStringList;
     CImports: TStringList;
     LinkDirectives: TStringList;
     LintAllows: TStringList;
@@ -625,6 +644,7 @@ type
     Constants: TASTNodeList;   // TASTConstDecl
     ModuleVars: TASTNodeList;  // Module/unit-level TASTVarDecl
     Types: TASTNodeList;       // TASTRecordDecl, TASTEnumDecl
+    ExternClasses: TASTNodeList; // TASTExternClassDecl
     Traits: TASTNodeList;      // TASTTraitDecl
     Impls: TASTNodeList;       // TASTImplDecl
     Functions: TASTNodeList;   // TASTFunction
@@ -650,6 +670,7 @@ begin
     owTake: Result := 'take ';
     owBorrow: Result := 'borrow ';
     owMutBorrow: Result := 'mut borrow ';
+    owOut: Result := 'out ';
   else
     Result := '';
   end;
@@ -955,6 +976,10 @@ begin
   CalleeExpr := nil;
   IsIndirectCall := False;
   IndirectFnType := '';
+  IsQualified := False;
+  PascalQualifier := '';
+  IsPascalClassCall := False;
+  IsPascalMethodCall := False;
   GenericArgs := TStringList.Create;
   ResolvedMonadType := '';
   Args := TASTNodeList.Create;
@@ -1992,6 +2017,7 @@ begin
   IsAsync := False;
   IsExport := False;
   IsCdecl := False;
+  IsConstructor := False;
   IsVariadic := False;
   IsNoReturn := False;
   IsNaked := False;
@@ -2155,6 +2181,33 @@ begin
   end;
 end;
 
+{ TASTExternClassDecl }
+
+constructor TASTExternClassDecl.Create(ALine, ACol: Integer; const AName, AUnitName: string);
+begin
+  inherited Create(ALine, ACol);
+  Name := AName;
+  PascalUnitName := AUnitName;
+  CfgCondition := '';
+  DocComment := '';
+  Methods := TASTNodeList.Create;
+end;
+
+destructor TASTExternClassDecl.Destroy;
+begin
+  Methods.Free;
+  inherited Destroy;
+end;
+
+function TASTExternClassDecl.Dump(Indent: Integer): string;
+var
+  I: Integer;
+begin
+  Result := MakeIndent(Indent) + Format('ExternPascalClass: %s (from "%s")', [Name, PascalUnitName]);
+  for I := 0 to Methods.Count - 1 do
+    Result := Result + LineEnding + Methods[I].Dump(Indent + 1);
+end;
+
 { TASTModule }
 
 constructor TASTModule.Create(ALine, ACol: Integer; const AName: string);
@@ -2166,6 +2219,9 @@ begin
   Imports := TStringList.Create;
   ImportAliases := TStringList.Create;
   PascalImports := TStringList.Create;
+  PascalImportAliases := TStringList.Create;
+  PascalImportCfgs := TStringList.Create;
+  PascalImportLines := TStringList.Create;
   CImports := TStringList.Create;
   LinkDirectives := TStringList.Create;
   LintAllows := TStringList.Create;
@@ -2174,6 +2230,7 @@ begin
   Constants := TASTNodeList.Create;
   ModuleVars := TASTNodeList.Create;
   Types := TASTNodeList.Create;
+  ExternClasses := TASTNodeList.Create;
   Traits := TASTNodeList.Create;
   Impls := TASTNodeList.Create;
   Functions := TASTNodeList.Create;
@@ -2189,6 +2246,9 @@ begin
   Imports.Free;
   ImportAliases.Free;
   PascalImports.Free;
+  PascalImportAliases.Free;
+  PascalImportCfgs.Free;
+  PascalImportLines.Free;
   CImports.Free;
   LinkDirectives.Free;
   LintAllows.Free;
@@ -2196,6 +2256,7 @@ begin
   Constants.Free;
   ModuleVars.Free;
   Types.Free;
+  ExternClasses.Free;
   Traits.Free;
   Impls.Free;
   Functions.Free;
@@ -2337,6 +2398,9 @@ begin
     TASTCallExpr(Result).IsIndirectCall := TASTCallExpr(Node).IsIndirectCall;
     TASTCallExpr(Result).IndirectFnType := TASTCallExpr(Node).IndirectFnType;
     TASTCallExpr(Result).IsQualified := TASTCallExpr(Node).IsQualified;
+    TASTCallExpr(Result).PascalQualifier := TASTCallExpr(Node).PascalQualifier;
+    TASTCallExpr(Result).IsPascalClassCall := TASTCallExpr(Node).IsPascalClassCall;
+    TASTCallExpr(Result).IsPascalMethodCall := TASTCallExpr(Node).IsPascalMethodCall;
     TASTCallExpr(Result).ResolvedMonadType := TASTCallExpr(Node).ResolvedMonadType;
     TASTCallExpr(Result).GenericArgs.AddStrings(TASTCallExpr(Node).GenericArgs);
     for I := 0 to TASTCallExpr(Node).Args.Count - 1 do

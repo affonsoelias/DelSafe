@@ -149,6 +149,14 @@ Begin
   WriteLn('  -FU <dir>         Set output directory for compiled FPC units (.ppu/.o)');
   WriteLn('  --out-pascal <dir> Set directory where generated .pas sources are written');
   WriteLn('  --out-c <dir>     Set directory where generated .c sources are written');
+  WriteLn('  --os=<name>       Target OS for cross-compilation (linux, windows, macos)');
+  WriteLn('  --arch=<arch>     Target CPU architecture (x86_64, aarch64)');
+  WriteLn('  --target-triple=<t> Explicit LLVM/Zig target triple (e.g. aarch64-linux-gnu, x86_64-linux-musl)');
+  WriteLn('  --libc=<name>     Target C library for Linux cross-builds (musl, gnu)');
+  WriteLn('  --sysroot=<dir>   Target root filesystem for Clang cross-compilation');
+  WriteLn('  --cross-tool=<t>  Select cross-compiler driver: auto, zig, clang, docker');
+  WriteLn('  --static          Statically link executables when cross-compiling');
+  WriteLn('  --docker-image=<i> Container image for --cross-tool=docker');
   WriteLn('  --unit            Emit/compile code as a Pascal Unit (unit... interface... implementation... end.)');
   WriteLn('  -I <dir>          Add search directory for DelSafe modules and C headers');
   WriteLn('  -Fu <dir>         Add search directory for Free Pascal units (.pas/.ppu)');
@@ -254,7 +262,17 @@ Var
   GlobalAsUnit: Boolean = False;
   GlobalCCompiler: string = 'gcc';
   GlobalTargetKind: string = 'pascal';
+  GlobalTargetExplicit: Boolean = False;
   GlobalBackendOverride: string = '';
+  GlobalTargetOS: string = '';
+  GlobalTargetArch: string = '';
+  GlobalTargetTriple: string = '';
+  GlobalTargetLibc: string = '';
+  GlobalSysroot: string = '';
+  GlobalCrossTool: string = '';
+  GlobalDockerImage: string = '';
+  GlobalStaticLink: Boolean = False;
+  GlobalStaticExplicit: Boolean = False;
   GlobalEmitHtmlWrapper: Boolean = False;
   GlobalOptionSharedLib: Boolean = False;
   GlobalEmitHeader: Boolean = False;
@@ -521,18 +539,76 @@ Begin
   Else If Arg = '--target=wasm' Then
   Begin
     GlobalTargetKind := 'wasm';
+    GlobalTargetExplicit := True;
   End
   Else If Arg = '--target=js' Then
   Begin
     GlobalTargetKind := 'js';
+    GlobalTargetExplicit := True;
   End
   Else If Arg = '--target=c' Then
   Begin
     GlobalTargetKind := 'c';
+    GlobalTargetExplicit := True;
   End
   Else If Arg = '--target=pascal' Then
   Begin
     GlobalTargetKind := 'pascal';
+    GlobalTargetExplicit := True;
+  End
+  Else If (Arg = '--os') And (I + 1 <= ParamCount) Then
+  Begin
+    Inc(I);
+    GlobalTargetOS := ParamStr(I);
+  End
+  Else If Pos('--os=', Arg) = 1 Then
+    GlobalTargetOS := Copy(Arg, 6, Length(Arg))
+  Else If (Arg = '--arch') And (I + 1 <= ParamCount) Then
+  Begin
+    Inc(I);
+    GlobalTargetArch := ParamStr(I);
+  End
+  Else If Pos('--arch=', Arg) = 1 Then
+    GlobalTargetArch := Copy(Arg, 8, Length(Arg))
+  Else If (Arg = '--target-triple') And (I + 1 <= ParamCount) Then
+  Begin
+    Inc(I);
+    GlobalTargetTriple := ParamStr(I);
+  End
+  Else If Pos('--target-triple=', Arg) = 1 Then
+    GlobalTargetTriple := Copy(Arg, 17, Length(Arg))
+  Else If (Arg = '--libc') And (I + 1 <= ParamCount) Then
+  Begin
+    Inc(I);
+    GlobalTargetLibc := ParamStr(I);
+  End
+  Else If Pos('--libc=', Arg) = 1 Then
+    GlobalTargetLibc := Copy(Arg, 8, Length(Arg))
+  Else If (Arg = '--sysroot') And (I + 1 <= ParamCount) Then
+  Begin
+    Inc(I);
+    GlobalSysroot := ParamStr(I);
+  End
+  Else If Pos('--sysroot=', Arg) = 1 Then
+    GlobalSysroot := Copy(Arg, 11, Length(Arg))
+  Else If (Arg = '--cross-tool') And (I + 1 <= ParamCount) Then
+  Begin
+    Inc(I);
+    GlobalCrossTool := ParamStr(I);
+  End
+  Else If Pos('--cross-tool=', Arg) = 1 Then
+    GlobalCrossTool := Copy(Arg, 14, Length(Arg))
+  Else If (Arg = '--docker-image') And (I + 1 <= ParamCount) Then
+  Begin
+    Inc(I);
+    GlobalDockerImage := ParamStr(I);
+  End
+  Else If Pos('--docker-image=', Arg) = 1 Then
+    GlobalDockerImage := Copy(Arg, 16, Length(Arg))
+  Else If Arg = '--static' Then
+  Begin
+    GlobalStaticLink := True;
+    GlobalStaticExplicit := True;
   End
   Else If (Arg = '--sys-lib') Then
   Begin
@@ -764,7 +840,10 @@ Procedure CollectModuleImports(TargetMod: TASTModule; Const BaseDir: String;
                                InitProcs: TStringList = nil;
                                FiniProcs: TStringList = nil;
                                InterfaceOnly: Boolean = False;
-                               ModuleFiles: TStringList = nil);
+                               ModuleFiles: TStringList = nil;
+                               Const TargetOS: String = '';
+                               Const TargetBackend: String = 'pascal';
+                               Const TargetArch: String = '');
 
 Var 
   I, J, K: Integer;
@@ -804,11 +883,12 @@ Begin
         SubMod := SubParser.ParseModule;
         If Assigned(ModuleFiles) And (SubMod.Name <> '') Then
           ModuleFiles.Values[SubMod.Name] := ExpandFileName(ModPath);
-        ApplyCfgToModule(SubMod, GetCurrentOSName, 'pascal', False, GlobalFreestanding);
+        ApplyCfgToModule(SubMod, TargetOS, TargetBackend, False, GlobalFreestanding, TargetArch);
         Try
           CollectModuleImports(SubMod, ExtractFilePath(ModPath), Visited,
           AllTypes, AllTraits, AllImpls, AllFuncs, PascalImports, DependencyFiles,
-          AllConsts, AllModVars, InitProcs, FiniProcs, InterfaceOnly, ModuleFiles);
+          AllConsts, AllModVars, InitProcs, FiniProcs, InterfaceOnly, ModuleFiles,
+          TargetOS, TargetBackend, TargetArch);
 
           // Strict 1:1 Validation of Imported Modules (Phase 13)
           ExpectedName := ModName;
@@ -822,14 +902,39 @@ Begin
             ExpectedName]);
 
           For J := 0 To SubMod.PascalImports.Count - 1 Do
+          Begin
             If PascalImports.IndexOf(SubMod.PascalImports[J]) < 0 Then
+            Begin
               PascalImports.Add(SubMod.PascalImports[J]);
+              If J < SubMod.PascalImportCfgs.Count Then
+                TargetMod.PascalImportCfgs.Add(SubMod.PascalImportCfgs[J])
+              Else
+                TargetMod.PascalImportCfgs.Add('');
+              If J < SubMod.PascalImportLines.Count Then
+                TargetMod.PascalImportLines.Add(SubMod.PascalImportLines[J])
+              Else
+                TargetMod.PascalImportLines.Add('');
+            End;
+          End;
+          For J := 0 To SubMod.PascalImportAliases.Count - 1 Do
+            If TargetMod.PascalImportAliases.IndexOf(SubMod.PascalImportAliases[J]) < 0 Then
+              TargetMod.PascalImportAliases.Add(SubMod.PascalImportAliases[J]);
           For J := 0 To SubMod.CImports.Count - 1 Do
             If TargetMod.CImports.IndexOf(SubMod.CImports[J]) < 0 Then
               TargetMod.CImports.Add(SubMod.CImports[J]);
           For J := 0 To SubMod.LinkDirectives.Count - 1 Do
             If TargetMod.LinkDirectives.IndexOf(SubMod.LinkDirectives[J]) < 0 Then
               TargetMod.LinkDirectives.Add(SubMod.LinkDirectives[J]);
+          For J := 0 To SubMod.ExternClasses.Count - 1 Do
+            If SubMod.ExternClasses[J].SourceModule = '' Then
+              SubMod.ExternClasses[J].SourceModule := SubMod.Name;
+          While SubMod.ExternClasses.Count > 0 Do
+          Begin
+            If (Not InterfaceOnly) Or SubMod.ExternClasses[0].IsPublic Then
+              TargetMod.ExternClasses.Add(SubMod.ExternClasses.Extract(SubMod.ExternClasses[0]))
+            Else
+              SubMod.ExternClasses.Delete(0);
+          End;
 
           // Visibility (Phase 54.1 / 57.2): if the module uses pub/priv explicitly (or is a Unit),
           // declarations without a modifier are private to the module.
@@ -975,7 +1080,10 @@ End;
 
 Procedure ResolveModuleImports(TargetMod: TASTModule; Const BaseDir: String;
                                Visited: TStringList; DependencyFiles: TStrings = nil;
-                               InterfaceOnly: Boolean = False);
+                               InterfaceOnly: Boolean = False;
+                               Const TargetOS: String = '';
+                               Const TargetBackend: String = 'pascal';
+                               Const TargetArch: String = '');
 
 Var 
   AllConsts, AllModVars, AllTypes, AllTraits, AllImpls, AllFuncs: TFPList;
@@ -993,7 +1101,8 @@ Begin
   Try
     CollectModuleImports(TargetMod, BaseDir, Visited, AllTypes, AllTraits,
                          AllImpls, AllFuncs, TargetMod.PascalImports, DependencyFiles,
-                         AllConsts, AllModVars, InitList, FiniList, InterfaceOnly, TargetMod.ModuleFiles);
+                         AllConsts, AllModVars, InitList, FiniList, InterfaceOnly, TargetMod.ModuleFiles,
+                         TargetOS, TargetBackend, TargetArch);
     For I := AllConsts.Count - 1 Downto 0 Do
       TargetMod.Constants.Insert(0, TASTNode(AllConsts[I]));
     For I := AllModVars.Count - 1 Downto 0 Do
@@ -1236,6 +1345,32 @@ Begin
     AddUniqueLprStr(AutoSysLibs, NormLib);
 End;
 
+Function FormatCrossOutputPath(Const BaseExePath, EffectiveTarget: String;
+                               Const Spec: TCrossTargetSpec; AsLibrary, Freestanding: Boolean): string;
+Var
+  BaseNoExt: string;
+Begin
+  Result := BaseExePath;
+  BaseNoExt := ChangeFileExt(BaseExePath, '');
+  If EffectiveTarget = 'wasm' Then
+    Result := BaseNoExt + '.wasm'
+  Else If EffectiveTarget = 'js' Then
+    Result := BaseNoExt + '.js'
+  Else If Freestanding And Spec.UseCross And (EffectiveTarget = 'c') Then
+    Result := BaseNoExt + '.o'
+  Else If AsLibrary Then
+  Begin
+    If Spec.OS = 'windows' Then Result := BaseNoExt + '.dll'
+    Else If Spec.OS = 'macos' Then Result := BaseNoExt + '.dylib'
+    Else Result := BaseNoExt + '.so';
+  End
+  Else If Spec.OS = 'windows' Then
+    Result := BaseNoExt + '.exe'
+  Else If (LowerCase(ExtractFileExt(BaseExePath)) = '.exe') Or
+          (LowerCase(ExtractFileExt(BaseExePath)) = '.dels') Then
+    Result := BaseNoExt;
+End;
+
 Procedure CompileFile(Const SourceFile: String; Const TargetMode: String; CheckOnly
                       , DumpASTOnly: Boolean; Const OutputExeName: String;
                       SilentBanner: Boolean; Incremental: Boolean = False;
@@ -1268,10 +1403,11 @@ Var
   CacheUpToDate: Boolean;
   CacheItem: PFileCacheItem;
   EffectiveTarget, EffectiveCComp, EffectiveBackend: string;
-  EffIncludes, EffExtraCFlags, EffLibDirs, EffLibs, EffPasUnits, EffDllNames, AutoSysLibs: TStringList;
+  EffIncludes, EffExtraCFlags, EffLibDirs, EffLibs, EffPasUnits, EffPasIncludes, EffDllNames, AutoSysLibs: TStringList;
   TCInfo: TToolchainInfo;
   HasTCInfo: Boolean;
   SysLibName, NormLib, ResolveErr, ResolveHint, MsysLibDir: string;
+  CrossSpec: TCrossTargetSpec;
 Begin
   ModuleNode := nil;
   DependencyFiles := nil;
@@ -1280,14 +1416,27 @@ Begin
   EffLibDirs := nil;
   EffLibs := nil;
   EffPasUnits := nil;
+  EffPasIncludes := nil;
   EffDllNames := nil;
   AutoSysLibs := nil;
   HasTCInfo := False;
+
+  If Not ResolveCrossTargetSpec(GlobalTargetOS, GlobalTargetArch, GlobalTargetTriple,
+                                GlobalTargetLibc, GlobalSysroot, GlobalCrossTool,
+                                GlobalStaticLink, GlobalDockerImage, CrossSpec, ResolveErr) Then
+    raise Exception.Create(ResolveErr);
 
   If TargetMode <> '' Then
     EffectiveTarget := LowerCase(TargetMode)
   Else
     EffectiveTarget := 'pascal';
+
+  If CrossSpec.IsForeign And (EffectiveTarget = 'pascal') And (Not GlobalTargetExplicit) Then
+  Begin
+    EffectiveTarget := 'c';
+    If (Not SilentBanner) And (Not CheckOnly) And (Not DumpASTOnly) Then
+      WriteLn(Format('      [cross] Auto-selecting C99 backend for foreign target "%s"', [CrossSpec.Triple]));
+  End;
 
   If (LowerCase(BackendChoice) = 'gcc') Or (LowerCase(BackendChoice) = 'clang') Then
     EffectiveCComp := LowerCase(BackendChoice)
@@ -1310,6 +1459,12 @@ Begin
     TargetBackendStr := EffectiveTarget + '-release'
   Else
     TargetBackendStr := EffectiveTarget;
+  If CrossSpec.UseCross Then
+  Begin
+    TargetBackendStr := TargetBackendStr + '-' + CrossSpec.Triple;
+    If CrossSpec.StaticLink Then
+      TargetBackendStr := TargetBackendStr + '-static';
+  End;
   If GlobalDebugMode Then
   Begin
     TargetBackendStr := TargetBackendStr + '-debug';
@@ -1320,33 +1475,29 @@ Begin
   If OutputExeName <> '' Then
     FinalExe := OutputExeName
   Else If GlobalOutBinDir <> '' Then
-  Begin
-    If EffectiveTarget = 'wasm' Then
-      FinalExe := IncludeTrailingPathDelimiter(GlobalOutBinDir) + ChangeFileExt(ExtractFileName(SourceFile), '.wasm')
-    Else If EffectiveTarget = 'js' Then
-      FinalExe := IncludeTrailingPathDelimiter(GlobalOutBinDir) + ChangeFileExt(ExtractFileName(SourceFile), '.js')
-    Else
-      FinalExe := IncludeTrailingPathDelimiter(GlobalOutBinDir) + ChangeFileExt(ExtractFileName(SourceFile), '.exe');
-  End
+    FinalExe := FormatCrossOutputPath(IncludeTrailingPathDelimiter(GlobalOutBinDir) + ExtractFileName(SourceFile),
+                                      EffectiveTarget, CrossSpec, AsLibrary Or GlobalOptionSharedLib, GlobalFreestanding)
   Else
-  Begin
-    If EffectiveTarget = 'wasm' Then
-      FinalExe := BaseProjDir + PathDelim + 'bin' + PathDelim + ChangeFileExt(ExtractFileName(SourceFile), '.wasm')
-    Else If EffectiveTarget = 'js' Then
-      FinalExe := BaseProjDir + PathDelim + 'bin' + PathDelim + ChangeFileExt(ExtractFileName(SourceFile), '.js')
-    Else
-      FinalExe := BaseProjDir + PathDelim + 'bin' + PathDelim + ChangeFileExt(ExtractFileName(SourceFile), '.exe');
-  End;
+    FinalExe := FormatCrossOutputPath(BaseProjDir + PathDelim + 'bin' + PathDelim + ExtractFileName(SourceFile),
+                                      EffectiveTarget, CrossSpec, AsLibrary Or GlobalOptionSharedLib, GlobalFreestanding);
 
   If AsLibrary Or GlobalOptionSharedLib Then
   Begin
-    {$IFDEF MSWINDOWS}
-    If LowerCase(ExtractFileExt(FinalExe)) <> '.dll' Then
-      FinalExe := ChangeFileExt(FinalExe, '.dll');
-    {$ELSE}
-    If (LowerCase(ExtractFileExt(FinalExe)) <> '.so') and (LowerCase(ExtractFileExt(FinalExe)) <> '.dylib') Then
-      FinalExe := ExtractFileDir(FinalExe) + PathDelim + 'lib' + ChangeFileExt(ExtractFileName(FinalExe), '.so');
-    {$ENDIF}
+    If CrossSpec.OS = 'windows' Then
+    Begin
+      If LowerCase(ExtractFileExt(FinalExe)) <> '.dll' Then
+        FinalExe := ChangeFileExt(FinalExe, '.dll');
+    End
+    Else If CrossSpec.OS = 'macos' Then
+    Begin
+      If LowerCase(ExtractFileExt(FinalExe)) <> '.dylib' Then
+        FinalExe := ChangeFileExt(FinalExe, '.dylib');
+    End
+    Else
+    Begin
+      If (LowerCase(ExtractFileExt(FinalExe)) <> '.so') And (LowerCase(ExtractFileExt(FinalExe)) <> '.dylib') Then
+        FinalExe := ExtractFileDir(FinalExe) + PathDelim + 'lib' + ChangeFileExt(ExtractFileName(FinalExe), '.so');
+    End;
   End;
 
   // Early incremental cache check (0 ms rebuild)
@@ -1402,8 +1553,8 @@ Begin
       ModuleNode.SourceFile := ExpandFileName(GlobalSourceFileDisplay)
     Else
       ModuleNode.SourceFile := ExpandFileName(SourceFile);
-    // Cross-Platform Conditional Compilation (@cfg) - Phase 40
-    ApplyCfgToModule(ModuleNode, GetCurrentOSName, EffectiveTarget, ReleaseMode, GlobalFreestanding);
+    // Cross-Platform Conditional Compilation (@cfg) - Phase 40 / 70
+    ApplyCfgToModule(ModuleNode, CrossSpec.OS, EffectiveTarget, ReleaseMode, GlobalFreestanding, CrossSpec.Arch);
 
     // Strict 1:1 Module Validation in root file (Phase 13)
     FileBase := ChangeFileExt(ExtractFileName(SourceFile), '');
@@ -1430,7 +1581,8 @@ Begin
     Visited := TStringList.Create;
     Try
       ResolveModuleImports(ModuleNode, ExtractFilePath(ExpandFileName(
-                           SourceFile)), Visited, DependencyFiles, GlobalAsUnit And GlobalFreestanding);
+                           SourceFile)), Visited, DependencyFiles, GlobalAsUnit And GlobalFreestanding,
+                           CrossSpec.OS, EffectiveTarget, CrossSpec.Arch);
     Finally
       Visited.Free;
     End;
@@ -1450,6 +1602,7 @@ If Not SilentBanner Then
 TypeChecker := TDelSafeTypeChecker.Create;
 Try
   TypeChecker.Freestanding := GlobalFreestanding;
+  TypeChecker.TargetBackend := EffectiveTarget;
   TypeChecker.Diagnostics := GlobalLastDiagnostics;
   TypeChecker.SourceFile := GlobalLastSourceFile;
   TypeChecker.SourceText := Source;
@@ -1508,6 +1661,7 @@ EffExtraCFlags := TStringList.Create;
 EffLibDirs := TStringList.Create;
 EffLibs := TStringList.Create;
 EffPasUnits := TStringList.Create;
+EffPasIncludes := TStringList.Create;
 EffDllNames := TStringList.Create;
 AutoSysLibs := TStringList.Create;
 
@@ -1565,16 +1719,21 @@ Begin
   End;
 End;
 
-// Explicit system_libs / --sys-lib (strict pkg-config resolution)
+// Explicit system_libs / --sys-lib (strict pkg-config resolution on native target)
 If Assigned(GlobalSystemLibs) Then
 Begin
   For I := 0 To GlobalSystemLibs.Count - 1 Do
   Begin
     SysLibName := Trim(GlobalSystemLibs[I]);
     If SysLibName = '' Then Continue;
-    If Not ResolvePkgConfigLib(SysLibName, TCInfo, EffIncludes, EffExtraCFlags, EffLibDirs, EffLibs, ResolveErr, ResolveHint) Then
-      raise Exception.Create(ResolveErr + LineEnding + ResolveHint);
-    AddUniqueLprStr(EffDllNames, ResolveSystemLibDllName(SysLibName, TCInfo));
+    If CrossSpec.IsForeign And (CrossSpec.OS <> GetHostOSName) Then
+      AddUniqueLprStr(EffLibs, SysLibName)
+    Else
+    Begin
+      If Not ResolvePkgConfigLib(SysLibName, TCInfo, EffIncludes, EffExtraCFlags, EffLibDirs, EffLibs, ResolveErr, ResolveHint) Then
+        raise Exception.Create(ResolveErr + LineEnding + ResolveHint);
+      AddUniqueLprStr(EffDllNames, ResolveSystemLibDllName(SysLibName, TCInfo));
+    End;
   End;
 End;
 
@@ -1582,29 +1741,38 @@ End;
 For I := 0 To AutoSysLibs.Count - 1 Do
 Begin
   SysLibName := AutoSysLibs[I];
-  AddUniqueLprStr(EffDllNames, ResolveSystemLibDllName(SysLibName, TCInfo));
-  If Not ResolvePkgConfigLib(SysLibName, TCInfo, EffIncludes, EffExtraCFlags, EffLibDirs, EffLibs, ResolveErr, ResolveHint) Then
+  If CrossSpec.IsForeign And (CrossSpec.OS <> GetHostOSName) Then
+    AddUniqueLprStr(EffLibs, SysLibName)
+  Else
   Begin
-    AddUniqueLprStr(EffLibs, SysLibName);
-    {$IFDEF MSWINDOWS}
-    If TCInfo.MSYS2BinDir <> '' Then
+    AddUniqueLprStr(EffDllNames, ResolveSystemLibDllName(SysLibName, TCInfo));
+    If Not ResolvePkgConfigLib(SysLibName, TCInfo, EffIncludes, EffExtraCFlags, EffLibDirs, EffLibs, ResolveErr, ResolveHint) Then
     Begin
-      MsysLibDir := ExtractFileDir(ExcludeTrailingPathDelimiter(TCInfo.MSYS2BinDir)) + PathDelim + 'lib';
-      If DirectoryExists(MsysLibDir) Then
-        AddUniqueLprStr(EffLibDirs, MsysLibDir);
+      AddUniqueLprStr(EffLibs, SysLibName);
+      {$IFDEF MSWINDOWS}
+      If TCInfo.MSYS2BinDir <> '' Then
+      Begin
+        MsysLibDir := ExtractFileDir(ExcludeTrailingPathDelimiter(TCInfo.MSYS2BinDir)) + PathDelim + 'lib';
+        If DirectoryExists(MsysLibDir) Then
+          AddUniqueLprStr(EffLibDirs, MsysLibDir);
+      End;
+      {$ENDIF}
     End;
-    {$ENDIF}
   End;
 End;
 
-// Free Pascal packages (fppkg / Lazarus OPM / FPC units)
+// Free Pascal / Lazarus .lpk / Boss / OPM packages
 If (EffectiveTarget = 'pascal') And Assigned(GlobalPascalPackages) And (GlobalPascalPackages.Count > 0) Then
 Begin
+  If Not FindProjectRoot(Dummy, ResolveHint) Then
+    Dummy := ExtractFileDir(ExpandFileName(SourceFile));
+  If Dummy = '' Then Dummy := GetCurrentDir;
+  Dummy := ExcludeTrailingPathDelimiter(Dummy);
   For I := 0 To GlobalPascalPackages.Count - 1 Do
   Begin
     SysLibName := Trim(GlobalPascalPackages[I]);
     If SysLibName = '' Then Continue;
-    If Not ResolvePascalPackagePaths(SysLibName, TCInfo, EffPasUnits, ResolveErr) Then
+    If Not ResolvePascalPackagePaths(SysLibName, TCInfo, EffPasUnits, ResolveErr, EffPasIncludes, Dummy) Then
       raise Exception.Create(ResolveErr);
   End;
 End;
@@ -1764,7 +1932,9 @@ Begin
   If Not SilentBanner Then
   Begin
     WriteLn(Format('[4/4] Transpiling to C99 -> "%s"', [ExtractFileName(IntermediateFile)]));
-    If EffectiveCComp = 'clang' Then
+    If CrossSpec.UseCross Then
+      WriteLn(Format('      Cross-compiling for target "%s" (driver=%s)...', [CrossSpec.Triple, CrossSpec.CrossTool]))
+    Else If EffectiveCComp = 'clang' Then
     Begin
       If GlobalDebugMode And ReleaseMode Then
         WriteLn('      Invoking Clang [DEBUG+OPT Mode: -O2 -g]...')
@@ -1789,7 +1959,9 @@ Begin
   End;
 
   CompileLog := '';
-  If EffectiveCComp = 'clang' Then
+  If CrossSpec.UseCross Then
+    Success := CompileWithCrossC(CrossSpec, IntermediateFile, FinalExe, CompileLog, ReleaseMode, EffIncludes, GlobalCSources, EffLibDirs, EffLibs, EffExtraCFlags, GlobalDebugMode, GlobalFreestanding)
+  Else If EffectiveCComp = 'clang' Then
     Success := CompileWithClang(IntermediateFile, FinalExe, CompileLog, ReleaseMode, EffIncludes, GlobalCSources, EffLibDirs, EffLibs, EffExtraCFlags, GlobalDebugMode)
   Else
     Success := CompileWithGCC(IntermediateFile, FinalExe, CompileLog, ReleaseMode, EffIncludes, GlobalCSources, EffLibDirs, EffLibs, EffExtraCFlags, GlobalDebugMode);
@@ -1797,7 +1969,7 @@ Begin
   If Success Then
   Begin
     CopySharedLibraries(BaseProjDir, FinalExe, GlobalSharedLibs);
-    If GlobalBundleDlls And HasTCInfo And (Not AsLibrary) And (Not GlobalOptionSharedLib) Then
+    If GlobalBundleDlls And HasTCInfo And (CrossSpec.OS = 'windows') And (Not AsLibrary) And (Not GlobalOptionSharedLib) Then
       BundleMSYS2Dlls(FinalExe, TCInfo, SilentBanner, EffDllNames);
     If Incremental Then
       SaveBuildCache(BaseProjDir, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
@@ -1869,7 +2041,7 @@ Begin
   End;
 
   CompileLog := '';
-  Success := CompileWithFPC(IntermediateFile, FinalExe, CompileLog, ReleaseMode, EffPasUnits, EffLibDirs, GlobalOutPascalUnitDir, GlobalAsUnit, GlobalDebugMode);
+  Success := CompileWithFPC(IntermediateFile, FinalExe, CompileLog, ReleaseMode, EffPasUnits, EffLibDirs, GlobalOutPascalUnitDir, GlobalAsUnit, GlobalDebugMode, EffPasIncludes, CrossSpec.OS, CrossSpec.Arch);
   If Success Then
   Begin
     If GlobalAsUnit Then
@@ -1887,7 +2059,7 @@ Begin
     Else
     Begin
       CopySharedLibraries(BaseProjDir, FinalExe, GlobalSharedLibs);
-      If GlobalBundleDlls And HasTCInfo And (Not AsLibrary) And (Not GlobalOptionSharedLib) Then
+      If GlobalBundleDlls And HasTCInfo And (CrossSpec.OS = 'windows') And (Not AsLibrary) And (Not GlobalOptionSharedLib) Then
         BundleMSYS2Dlls(FinalExe, TCInfo, SilentBanner, EffDllNames);
       If Incremental Then
         SaveBuildCache(BaseProjDir, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
@@ -1912,6 +2084,8 @@ Begin
   Begin
     WriteLn(ErrOutput, 'Compilation failed with FPC:');
     WriteLn(ErrOutput, CompileLog);
+    If CrossSpec.IsForeign Then
+      WriteLn(ErrOutput, Format('Hint: FPC cannot cross-compile to "%s" without a matching FPC cross-compiler & RTL. Use "--target=c" (auto-enabled when "--target=pascal" is omitted) with zig cc, Clang --sysroot=..., or --cross-tool=docker.', [CrossSpec.Triple]));
     Halt(1);
   End;
 End;
@@ -1919,6 +2093,7 @@ End;
 Finally
   If Assigned(AutoSysLibs) Then AutoSysLibs.Free;
   If Assigned(EffDllNames) Then EffDllNames.Free;
+  If Assigned(EffPasIncludes) Then EffPasIncludes.Free;
   If Assigned(EffPasUnits) Then EffPasUnits.Free;
   If Assigned(EffLibs) Then EffLibs.Free;
   If Assigned(EffLibDirs) Then EffLibDirs.Free;
@@ -1946,7 +2121,8 @@ End;
 
 Procedure EmitFile(Const SourceFile: String; TargetPascal: Boolean; Const CustomOutput: String;
                    Const CustomOutDir: String; AsUnit: Boolean; ToStdout: Boolean; Silent: Boolean;
-                   SharedRuntime: Boolean = False; Freestanding: Boolean = False);
+                   SharedRuntime: Boolean = False; Freestanding: Boolean = False;
+                   PascalHelpers: Boolean = False; EmitLpk: Boolean = False; Const PkgName: String = '');
 Var 
   Source: string;
   Lexer: TDelSafeLexer;
@@ -1954,15 +2130,25 @@ Var
   TypeChecker: TDelSafeTypeChecker;
   BorrowChecker: TDelSafeBorrowChecker;
   ModuleNode: TASTModule;
-  BaseProjDir, Dummy, TargetDir, FinalTargetFile, FinalHeaderFile: string;
+  BaseProjDir, Dummy, TargetDir, FinalTargetFile, FinalHeaderFile, LpkPath, LpkPkgName: string;
   GeneratedCode, HeaderCode: string;
   EmitterPas: TDelSafeEmitterPascal;
   EmitterC: TDelSafeEmitterC;
-  CodeFile: TStringList;
+  CodeFile, LpkUnits: TStringList;
   Visited: TStringList;
-  FileBase, CleanBase, CleanMod, TargetExt, FinalBaseName: string;
-  P: Integer;
+  FileBase, CleanBase, CleanMod, TargetExt, FinalBaseName, CrossErr: string;
+  P, J: Integer;
+  CrossSpec: TCrossTargetSpec;
 Begin
+  If EmitLpk And TargetPascal Then
+  Begin
+    AsUnit := True;
+    SharedRuntime := True;
+  End;
+  If Not ResolveCrossTargetSpec(GlobalTargetOS, GlobalTargetArch, GlobalTargetTriple,
+                                GlobalTargetLibc, GlobalSysroot, GlobalCrossTool,
+                                GlobalStaticLink, GlobalDockerImage, CrossSpec, CrossErr) Then
+    raise Exception.Create(CrossErr);
   ModuleNode := nil;
   Source := LoadFileContent(SourceFile);
   If GlobalSourceFileDisplay <> '' Then
@@ -1979,7 +2165,7 @@ Begin
       ModuleNode.SourceFile := ExpandFileName(SourceFile);
     TargetExt := 'pascal';
     if not TargetPascal then TargetExt := 'c';
-    ApplyCfgToModule(ModuleNode, GetCurrentOSName, TargetExt, False, Freestanding);
+    ApplyCfgToModule(ModuleNode, CrossSpec.OS, TargetExt, False, Freestanding, CrossSpec.Arch);
 
     FileBase := ChangeFileExt(ExtractFileName(SourceFile), '');
     CleanBase := FileBase;
@@ -2000,14 +2186,32 @@ Begin
 
     Visited := TStringList.Create;
     Try
-      ResolveModuleImports(ModuleNode, ExtractFilePath(ExpandFileName(SourceFile)), Visited, nil, AsUnit And Freestanding);
+      ResolveModuleImports(ModuleNode, ExtractFilePath(ExpandFileName(SourceFile)), Visited, nil, AsUnit And Freestanding,
+                           CrossSpec.OS, TargetExt, CrossSpec.Arch);
     Finally
       Visited.Free;
+    End;
+
+    If AsUnit And ModuleNode.HasExplicitPub Then
+    Begin
+      For J := 0 To ModuleNode.Constants.Count - 1 Do
+        If Not ModuleNode.Constants[J].HasExplicitVis Then ModuleNode.Constants[J].IsPublic := False;
+      For J := 0 To ModuleNode.ModuleVars.Count - 1 Do
+        If Not ModuleNode.ModuleVars[J].HasExplicitVis Then ModuleNode.ModuleVars[J].IsPublic := False;
+      For J := 0 To ModuleNode.Types.Count - 1 Do
+        If Not ModuleNode.Types[J].HasExplicitVis Then ModuleNode.Types[J].IsPublic := False;
+      For J := 0 To ModuleNode.Traits.Count - 1 Do
+        If Not ModuleNode.Traits[J].HasExplicitVis Then ModuleNode.Traits[J].IsPublic := False;
+      For J := 0 To ModuleNode.Functions.Count - 1 Do
+        If Not ModuleNode.Functions[J].HasExplicitVis Then ModuleNode.Functions[J].IsPublic := False;
+      For J := 0 To ModuleNode.ExternClasses.Count - 1 Do
+        If Not ModuleNode.ExternClasses[J].HasExplicitVis Then ModuleNode.ExternClasses[J].IsPublic := False;
     End;
 
     TypeChecker := TDelSafeTypeChecker.Create;
     Try
       TypeChecker.Freestanding := Freestanding;
+      TypeChecker.TargetBackend := TargetExt;
       TypeChecker.Diagnostics := GlobalLastDiagnostics;
       TypeChecker.SourceFile := GlobalLastSourceFile;
       TypeChecker.SourceText := Source;
@@ -2033,7 +2237,7 @@ Begin
     Begin
       EmitterPas := TDelSafeEmitterPascal.Create;
       Try
-        GeneratedCode := EmitterPas.Generate(ModuleNode, AsUnit, False, SharedRuntime, Freestanding);
+        GeneratedCode := EmitterPas.Generate(ModuleNode, AsUnit, False, SharedRuntime, Freestanding, PascalHelpers);
       Finally
         EmitterPas.Free;
       End;
@@ -2113,6 +2317,24 @@ Begin
 
     If TargetPascal And AsUnit And SharedRuntime Then
       WriteRuntimeUnitIfNeeded(ExtractFileDir(FinalTargetFile), Silent);
+
+    If TargetPascal And EmitLpk Then
+    Begin
+      LpkPkgName := Trim(PkgName);
+      If LpkPkgName = '' Then LpkPkgName := ModuleNode.Name;
+      LpkUnits := TStringList.Create;
+      CodeFile := TStringList.Create;
+      Try
+        LpkUnits.Add('uDelSafeRuntime.pas');
+        LpkUnits.Add(ExtractFileName(FinalTargetFile));
+        CodeFile.Text := TDelSafeEmitterPascal.GenerateLazarusPackageLpk(LpkPkgName, LpkUnits);
+        LpkPath := ExtractFileDir(FinalTargetFile) + PathDelim + LpkPkgName + '.lpk';
+        CodeFile.SaveToFile(LpkPath);
+      Finally
+        CodeFile.Free;
+        LpkUnits.Free;
+      End;
+    End;
 
     If Not Silent Then
     Begin
@@ -2507,6 +2729,9 @@ Begin
     TestsDir := BaseDir;
   If DirectoryExists(TestsDir) And (GlobalIncludePaths.IndexOf(TestsDir) < 0) Then
     GlobalIncludePaths.Add(TestsDir);
+  If DirectoryExists(TestsDir + PathDelim + 'fixtures') And
+     (GlobalPascalUnitPaths.IndexOf(TestsDir + PathDelim + 'fixtures') < 0) Then
+    GlobalPascalUnitPaths.Add(TestsDir + PathDelim + 'fixtures');
 End;
 
 Function GatherTestFiles(Const Filter, TestsDir: String; OutFiles: TStringList): Boolean;
@@ -2733,47 +2958,70 @@ Begin
       End
       Else If IsCompileFail Then
       Begin
-        Inc(RunCount);
-        Write(Format('  [COMPILE-FAIL] %s ... ', [RelDisplay]));
         ExpectedErrs := TStringList.Create;
+        ExpectedEmitPas := TStringList.Create;
+        ForbiddenEmitPas := TStringList.Create;
+        ExpectedEmitC := TStringList.Create;
+        ForbiddenEmitC := TStringList.Create;
+        ExpectedHdrC := TStringList.Create;
+        ForbiddenHdrC := TStringList.Create;
         Try
-          ExtractExpectedErrors(TestFile, ExpectedErrs);
-          StartTime := Now;
-          Try
-            CompileFile(TestFile, TargetPascal, True, False, '', True);
-            Inc(FailedCount);
-            WriteLn('FAIL! (Unexpectedly compiled without error)');
-          Except
-            on E: Exception Do
-            Begin
-              ElapsedTime := Now - StartTime;
-              ElapsedMs := Round(ElapsedTime * 86400 * 1000);
-              AllMatched := True;
-              MissingSubstr := '';
-              For J := 0 To ExpectedErrs.Count - 1 Do
+          ExtractTestDirectives(TestFile, TargetFilter, ExpectedErrs,
+                                ExpectedEmitPas, ForbiddenEmitPas,
+                                ExpectedEmitC, ForbiddenEmitC,
+                                ExpectedHdrC, ForbiddenHdrC);
+          If ExpectedErrs.Count = 0 Then
+            ExtractExpectedErrors(TestFile, ExpectedErrs);
+          TargetMatches := (TargetFilter = '') Or
+                           (TargetPascal And ((TargetFilter = 'pascal') Or (TargetFilter = 'pas'))) Or
+                           ((Not TargetPascal) And ((TargetFilter = 'c') Or (TargetFilter = 'c99')));
+          If TargetMatches Then
+          Begin
+            Inc(RunCount);
+            Write(Format('  [COMPILE-FAIL] %s ... ', [RelDisplay]));
+            StartTime := Now;
+            Try
+              CompileFile(TestFile, TargetPascal, True, False, '', True);
+              Inc(FailedCount);
+              WriteLn('FAIL! (Unexpectedly compiled without error)');
+            Except
+              on E: Exception Do
               Begin
-                If Pos(LowerCase(ExpectedErrs[J]), LowerCase(E.Message)) = 0 Then
+                ElapsedTime := Now - StartTime;
+                ElapsedMs := Round(ElapsedTime * 86400 * 1000);
+                AllMatched := True;
+                MissingSubstr := '';
+                For J := 0 To ExpectedErrs.Count - 1 Do
                 Begin
-                  AllMatched := False;
-                  MissingSubstr := ExpectedErrs[J];
-                  Break;
+                  If Pos(LowerCase(ExpectedErrs[J]), LowerCase(E.Message)) = 0 Then
+                  Begin
+                    AllMatched := False;
+                    MissingSubstr := ExpectedErrs[J];
+                    Break;
+                  End;
                 End;
-              End;
 
-              If AllMatched Then
-              Begin
-                Inc(PassedCount);
-                WriteLn(Format('PASS (expected error, %d ms)', [ElapsedMs]));
-              End
-              Else
-              Begin
-                Inc(FailedCount);
-                WriteLn(Format('FAIL! (Expected error "%s", got: %s)', [MissingSubstr, E.Message]));
+                If AllMatched Then
+                Begin
+                  Inc(PassedCount);
+                  WriteLn(Format('PASS (expected error, %d ms)', [ElapsedMs]));
+                End
+                Else
+                Begin
+                  Inc(FailedCount);
+                  WriteLn(Format('FAIL! (Expected error "%s", got: %s)', [MissingSubstr, E.Message]));
+                End;
               End;
             End;
           End;
         Finally
           ExpectedErrs.Free;
+          ExpectedEmitPas.Free;
+          ForbiddenEmitPas.Free;
+          ExpectedEmitC.Free;
+          ForbiddenEmitC.Free;
+          ExpectedHdrC.Free;
+          ForbiddenHdrC.Free;
         End;
       End
       Else
@@ -2921,11 +3169,21 @@ Begin
       End
       Else If IsCompileFail Then
       Begin
-        Inc(RunCount);
-        Write(Format('  [DIFF-FAIL] %s ... ', [RelDisplay]));
         ExpectedErrs := TStringList.Create;
+        DummyList := TStringList.Create;
         Try
-          ExtractExpectedErrors(TestFile, ExpectedErrs);
+          ExtractTestDirectives(TestFile, TargetFilter, ExpectedErrs,
+                                DummyList, DummyList, DummyList, DummyList, DummyList, DummyList);
+          If TargetFilter <> '' Then
+          Begin
+            Inc(SkippedCount);
+            WriteLn(Format('  [DIFF-SKIP] %s (target=%s only)', [RelDisplay, TargetFilter]));
+            Continue;
+          End;
+          If ExpectedErrs.Count = 0 Then
+            ExtractExpectedErrors(TestFile, ExpectedErrs);
+          Inc(RunCount);
+          Write(Format('  [DIFF-FAIL] %s ... ', [RelDisplay]));
           PasFailed := False; CFailed := False; PasErr := ''; CErr := '';
           Try
             CompileFile(TestFile, True, True, False, '', True);
@@ -2959,6 +3217,7 @@ Begin
             WriteLn(Format('DIVERGED! (missing="%s", FPC="%s", C99="%s")', [MissingSubstr, PasErr, CErr]));
           End;
         Finally
+          DummyList.Free;
           ExpectedErrs.Free;
         End;
       End
@@ -3835,7 +4094,9 @@ Var
   OptionOptimize: Boolean;
   OptionSharedLib: Boolean;
   OptionEmitHeader: Boolean;
-  IsRunCommand: Boolean;
+  IsRunCommand, HasCliOutExe, SavedStatic: Boolean;
+  SavedOS, SavedArch, SavedTriple, SavedLibc, SavedSysroot, SavedCrossTool, SavedDockerImg, BuildCrossErr: string;
+  BuildCrossSpec: TCrossTargetSpec;
   ProjConfig: TDelSafeProjectConfig;
   I, J: Integer;
   Arg: string;
@@ -3845,8 +4106,8 @@ Var
   BenchIters, ProfileRuns: Integer;
   TargetEntry, TargetOut, TargetBackend, TargetCC: string;
   EmitTargetPascal, EmitToStdout, HasTargetSpecified, EmitAsUnit, EmitSilent, EmitWatch: Boolean;
-  EmitSource, EmitOut, EmitOutDir, EmitKind, DisplaySrcFile: string;
-  EmitManifest, EmitRelease: Boolean;
+  EmitSource, EmitOut, EmitOutDir, EmitKind, DisplaySrcFile, EmitPkgName: string;
+  EmitManifest, EmitRelease, EmitPascalHelpers, EmitLpkFlag: Boolean;
   UpgradeOpts: TUpgradeOptions;
   OptionTargetAll, OptionDiff, HasExplicitTarget, OkPas, OkC, TestOk: Boolean;
   PasPass, PasFail, PasTotal, CPass, CFail, CTotal: Integer;
@@ -3995,6 +4256,9 @@ Begin
       EmitWatch := False;
       EmitManifest := False;
       EmitRelease := False;
+      EmitPascalHelpers := False;
+      EmitLpkFlag := False;
+      EmitPkgName := '';
       HasTargetSpecified := False;
 
       I := 2;
@@ -4044,6 +4308,17 @@ Begin
             EmitAsUnit := True
           Else If Arg = '--shared-runtime' Then
             GlobalSharedRuntime := True
+          Else If (Arg = '--pascal-helpers') Or (Arg = '--type-helpers') Then
+            EmitPascalHelpers := True
+          Else If Arg = '--lpk' Then
+            EmitLpkFlag := True
+          Else If Pos('--pkg-name=', Arg) = 1 Then
+            EmitPkgName := Copy(Arg, 12, Length(Arg))
+          Else If (Arg = '--pkg-name') And (I + 1 <= ParamCount) Then
+            Begin
+              Inc(I);
+              EmitPkgName := ParamStr(I);
+            End
           Else If (Arg = '--manifest') Or (Arg = '--wasm-manifest') Then
             EmitManifest := True
           Else If Arg = '--release' Then
@@ -4181,7 +4456,7 @@ Begin
         End;
 
       Try
-        EmitFile(EmitSource, EmitTargetPascal, EmitOut, EmitOutDir, EmitAsUnit, EmitToStdout, EmitSilent, GlobalSharedRuntime, GlobalFreestanding);
+        EmitFile(EmitSource, EmitTargetPascal, EmitOut, EmitOutDir, EmitAsUnit, EmitToStdout, EmitSilent, GlobalSharedRuntime, GlobalFreestanding, EmitPascalHelpers, EmitLpkFlag, EmitPkgName);
         Halt(0);
       Except
         on E: Exception Do
@@ -4990,7 +5265,8 @@ If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'build') Or (LowerCase(
     If (Not GlobalFreestandingExplicit) And SameText(ProjConfig.Profile, 'freestanding') Then
       GlobalFreestanding := True;
 
-    // Allow overriding flags such as --target=c, -o, -I, -Fu, etc. on the command line
+    // Allow overriding flags such as --target=c, --os=linux, --arch=aarch64, -o, -I, -Fu, etc. on the command line
+    HasCliOutExe := False;
     I := 2;
     While I <= ParamCount Do
       Begin
@@ -5016,16 +5292,49 @@ If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'build') Or (LowerCase(
         Else If Arg = '-o' Then
                Begin
                  Inc(I);
-                 If I <= ParamCount Then OutputExe := ParamStr(I);
+                 If I <= ParamCount Then
+                 Begin
+                   OutputExe := ParamStr(I);
+                   HasCliOutExe := True;
+                 End;
                End;
         Inc(I);
       End;
+
+    If (GlobalTargetTriple = '') And (ProjConfig.TargetTriple <> '') Then
+      GlobalTargetTriple := ProjConfig.TargetTriple;
+    If (GlobalTargetOS = '') And (ProjConfig.TargetOS <> '') Then
+      GlobalTargetOS := ProjConfig.TargetOS;
+    If (GlobalTargetArch = '') And (ProjConfig.TargetArch <> '') Then
+      GlobalTargetArch := ProjConfig.TargetArch;
+    If (GlobalTargetLibc = '') And (ProjConfig.TargetLibc <> '') Then
+      GlobalTargetLibc := ProjConfig.TargetLibc;
+    If (GlobalSysroot = '') And (ProjConfig.Sysroot <> '') Then
+      GlobalSysroot := ProjConfig.Sysroot;
+    If (GlobalCrossTool = '') And (ProjConfig.CrossTool <> '') Then
+      GlobalCrossTool := ProjConfig.CrossTool;
+    If (GlobalDockerImage = '') And (ProjConfig.DockerImage <> '') Then
+      GlobalDockerImage := ProjConfig.DockerImage;
+    If (Not GlobalStaticExplicit) And ProjConfig.StaticLink Then
+      GlobalStaticLink := True;
 
     If (ProjConfig.ProjectType = 'cdylib') Or (ProjConfig.ProjectType = 'lib') Then
       OptionSharedLib := True;
 
     If (GlobalOutBinDir <> '') And (OutputExe = ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Output, '/', PathDelim, [rfReplaceAll])) Then
       OutputExe := IncludeTrailingPathDelimiter(GlobalOutBinDir) + ExtractFileName(OutputExe);
+
+    If Not ResolveCrossTargetSpec(GlobalTargetOS, GlobalTargetArch, GlobalTargetTriple,
+                                  GlobalTargetLibc, GlobalSysroot, GlobalCrossTool,
+                                  GlobalStaticLink, GlobalDockerImage, BuildCrossSpec, BuildCrossErr) Then
+    Begin
+      PrintBanner;
+      WriteLn(ErrOutput, 'Error: ', BuildCrossErr);
+      Halt(1);
+    End;
+
+    If (Not HasCliOutExe) And (Not ProjConfig.HasExplicitOutput) Then
+      OutputExe := FormatCrossOutputPath(OutputExe, GlobalTargetKind, BuildCrossSpec, OptionSharedLib, GlobalFreestanding);
 
     If Not OptionJSONDiag Then
       PrintBanner;
@@ -5050,10 +5359,30 @@ If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'build') Or (LowerCase(
 
           TargetIsLib := (ProjConfig.Targets[J].TargetType = 'cdylib') Or (ProjConfig.Targets[J].TargetType = 'lib') Or OptionSharedLib;
 
-          CompileFile(TargetEntry, ProjConfig.Targets[J].Target, OptionCheckOnly, False,
-                      TargetOut, OptionJSONDiag, OptionIncremental, OptionForce,
-                      OptionRelease, OptionOptimize, ProjConfig.Targets[J].Backend, TargetCC,
-                      TargetIsLib, OptionEmitHeader);
+          SavedOS := GlobalTargetOS; SavedArch := GlobalTargetArch; SavedTriple := GlobalTargetTriple;
+          SavedLibc := GlobalTargetLibc; SavedSysroot := GlobalSysroot;
+          SavedCrossTool := GlobalCrossTool; SavedDockerImg := GlobalDockerImage;
+          SavedStatic := GlobalStaticLink;
+          Try
+            If (SavedOS = '') And (ProjConfig.Targets[J].TargetOS <> '') Then GlobalTargetOS := ProjConfig.Targets[J].TargetOS;
+            If (SavedArch = '') And (ProjConfig.Targets[J].TargetArch <> '') Then GlobalTargetArch := ProjConfig.Targets[J].TargetArch;
+            If (SavedTriple = '') And (ProjConfig.Targets[J].TargetTriple <> '') Then GlobalTargetTriple := ProjConfig.Targets[J].TargetTriple;
+            If (SavedLibc = '') And (ProjConfig.Targets[J].TargetLibc <> '') Then GlobalTargetLibc := ProjConfig.Targets[J].TargetLibc;
+            If (SavedSysroot = '') And (ProjConfig.Targets[J].Sysroot <> '') Then GlobalSysroot := ProjConfig.Targets[J].Sysroot;
+            If (SavedCrossTool = '') And (ProjConfig.Targets[J].CrossTool <> '') Then GlobalCrossTool := ProjConfig.Targets[J].CrossTool;
+            If (SavedDockerImg = '') And (ProjConfig.Targets[J].DockerImage <> '') Then GlobalDockerImage := ProjConfig.Targets[J].DockerImage;
+            If (Not GlobalStaticExplicit) Then GlobalStaticLink := ProjConfig.Targets[J].StaticLink;
+
+            CompileFile(TargetEntry, ProjConfig.Targets[J].Target, OptionCheckOnly, False,
+                        TargetOut, OptionJSONDiag, OptionIncremental, OptionForce,
+                        OptionRelease, OptionOptimize, ProjConfig.Targets[J].Backend, TargetCC,
+                        TargetIsLib, OptionEmitHeader);
+          Finally
+            GlobalTargetOS := SavedOS; GlobalTargetArch := SavedArch; GlobalTargetTriple := SavedTriple;
+            GlobalTargetLibc := SavedLibc; GlobalSysroot := SavedSysroot;
+            GlobalCrossTool := SavedCrossTool; GlobalDockerImage := SavedDockerImg;
+            GlobalStaticLink := SavedStatic;
+          End;
         End;
       End
       Else
@@ -5066,7 +5395,14 @@ If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'build') Or (LowerCase(
 
       If IsRunCommand And Not OptionCheckOnly Then
         Begin
-          If OptionSharedLib Or (LowerCase(ExtractFileExt(OutputExe)) = '.dll') Or (LowerCase(ExtractFileExt(OutputExe)) = '.so') Or (LowerCase(ExtractFileExt(OutputExe)) = '.dylib') Or GlobalAsUnit Or (GlobalTargetKind = 'wasm') Or (GlobalTargetKind = 'js') Then
+          If BuildCrossSpec.IsForeign Then
+            Begin
+              WriteLn('');
+              WriteLn(Format('Warning: Cannot execute cross-compiled "%s" binary directly on host "%s".',
+                [BuildCrossSpec.Triple, GetHostOSName + '/' + GetHostArchName]));
+              WriteLn('Deploy the binary to a matching target environment: ', OutputExe);
+            End
+          Else If OptionSharedLib Or (LowerCase(ExtractFileExt(OutputExe)) = '.dll') Or (LowerCase(ExtractFileExt(OutputExe)) = '.so') Or (LowerCase(ExtractFileExt(OutputExe)) = '.dylib') Or GlobalAsUnit Or (GlobalTargetKind = 'wasm') Or (GlobalTargetKind = 'js') Then
             Begin
               WriteLn('');
               WriteLn('Warning: Project compiled as a shared library, unit, or Web module.');

@@ -78,6 +78,10 @@ Type
       Function AtomicTypeTag(Const AType: String): string;
       Function UsesAtomicHelpers(Const RefText: String): Boolean;
       Procedure EmitAtomicHelpers(Const RefText: String);
+      Function IsWholeIdentInText(Const Haystack, Ident: String): Boolean;
+      Function DeriveHelperMethodName(Const RecName: String; Func: TASTFunction): string;
+      Function BuildHelperMethodSig(Const RecName, AMethodName: String; Func: TASTFunction; IncludeClassPrefix: Boolean): string;
+      Procedure EmitPascalRecordHelpers(AModule: TASTModule; Const PubTypeUsed, FuncUsed: Array Of Boolean; IsInterface: Boolean);
       Procedure EmitCAbiTypeDecls(Const RefText: String);
       Procedure EmitStaticLinkLibDirectives;
 
@@ -245,8 +249,9 @@ Type
       override;
       Function Generate(AModule: TASTModule; AsUnit: Boolean = False; AsLibrary:
                         Boolean = False; SharedRuntime: Boolean = False;
-                        Freestanding: Boolean = False): string;
+                        Freestanding: Boolean = False; PascalHelpers: Boolean = False): string;
       Class Function GenerateRuntimeUnit: string;
+      Class Function GenerateLazarusPackageLpk(Const PkgName: String; UnitFiles: TStrings): string;
       End;
 
       Implementation
@@ -4248,7 +4253,12 @@ Function TDelSafeEmitterPascal.EmitTypeRef(Const AType: String): string;
 
 Var 
   Inner, Inner2, ValT, ErrT: string;
+  K: Integer;
 Begin
+  If Assigned(FModule) And Assigned(FModule.ExternClasses) Then
+    For K := 0 To FModule.ExternClasses.Count - 1 Do
+      If SameText(TASTExternClassDecl(FModule.ExternClasses[K]).Name, AType) Then
+        Exit(TASTExternClassDecl(FModule.ExternClasses[K]).Name);
   If AType = 'Bool' Then Result := 'Boolean'
   Else If AType = 'Float32' Then Result := 'Single'
   Else If AType = 'Float64' Then Result := 'Double'
@@ -4928,6 +4938,32 @@ Begin
           Else
             Result := Format('DelSafeCallFn_%s(%s)', [FnTypeTag(Call.
                       IndirectFnType), TargetStr]);
+          Exit;
+        End;
+
+      If Call.IsPascalMethodCall And (Call.Args.Count >= 1) Then
+        Begin
+          ArgsStr := '';
+          For I := 1 To Call.Args.Count - 1 Do
+            Begin
+              ArgsStr := ArgsStr + EmitExpr(TASTCallArg(Call.Args[I]).Expr);
+              If I < Call.Args.Count - 1 Then
+                ArgsStr := ArgsStr + ', ';
+            End;
+          Result := EmitExpr(TASTCallArg(Call.Args[0]).Expr) + '.' + Call.Callee + '(' + ArgsStr + ')';
+          Exit;
+        End;
+
+      If Call.IsPascalClassCall Or (Call.PascalQualifier <> '') Then
+        Begin
+          ArgsStr := '';
+          For I := 0 To Call.Args.Count - 1 Do
+            Begin
+              ArgsStr := ArgsStr + EmitExpr(TASTCallArg(Call.Args[I]).Expr);
+              If I < Call.Args.Count - 1 Then
+                ArgsStr := ArgsStr + ', ';
+            End;
+          Result := Call.PascalQualifier + '.' + Call.Callee + '(' + ArgsStr + ')';
           Exit;
         End;
 
@@ -6554,6 +6590,8 @@ Function TDelSafeEmitterPascal.IsNonBorrowArgCapture(Call: TASTCallExpr; ArgIdx:
 Var 
   Fn: TASTFunction;
 Begin
+  If Call.IsPascalMethodCall Or Call.IsPascalClassCall Then
+    Exit(False);
   If SameText(Call.Callee, 'PrintLn') Or SameText(Call.Callee, 'Print') Or
      SameText(Call.Callee, 'WriteLn') Or SameText(Call.Callee, 'Assert') Or
      SameText(Call.Callee, 'Length') Or SameText(Call.Callee, 'Count') Or
@@ -7923,6 +7961,7 @@ Begin
           Param := TASTParam(Func.Params[I]);
           Case Param.Ownership Of 
             owMutBorrow: ModStr := 'var ';
+            owOut:       ModStr := 'out ';
             owBorrow:    ModStr := 'const ';
             Else
               ModStr := '';
@@ -7962,6 +8001,7 @@ Begin
       Param := TASTParam(Func.Params[I]);
       Case Param.Ownership Of 
         owMutBorrow: ModStr := 'var ';
+        owOut:       ModStr := 'out ';
         owBorrow:    ModStr := 'const ';
         owTake:      ModStr := '';
         Else
@@ -8383,6 +8423,7 @@ Begin
           Param := TASTParam(Func.Params[J]);
           Case Param.Ownership Of 
             owMutBorrow: ModStr := 'var ';
+            owOut:       ModStr := 'out ';
             owBorrow:    ModStr := 'const ';
             Else
               ModStr := '';
@@ -8416,6 +8457,7 @@ Begin
       Param := TASTParam(Func.Params[J]);
       Case Param.Ownership Of 
         owMutBorrow: ModStr := 'var ';
+        owOut:       ModStr := 'out ';
         owBorrow:    ModStr := 'const ';
         owTake:      ModStr := '';
         Else
@@ -11736,13 +11778,172 @@ If Not ForwardOnly Then
 End;
 End;
 
+Function TDelSafeEmitterPascal.IsWholeIdentInText(Const Haystack, Ident: String): Boolean;
+Var
+  PosIdx, EndIdx, L: Integer;
+  LoHay, LoId: string;
+  LeftOk, RightOk: Boolean;
+Begin
+  Result := False;
+  If (Ident = '') Or (Haystack = '') Then Exit;
+  LoHay := LowerCase(Haystack);
+  LoId := LowerCase(Ident);
+  L := Length(LoId);
+  PosIdx := 1;
+  While PosIdx <= Length(LoHay) - L + 1 Do
+    Begin
+      If Copy(LoHay, PosIdx, L) = LoId Then
+        Begin
+          LeftOk := (PosIdx = 1) Or (Not (LoHay[PosIdx - 1] In ['a'..'z', '0'..'9', '_']));
+          EndIdx := PosIdx + L;
+          RightOk := (EndIdx > Length(LoHay)) Or (Not (LoHay[EndIdx] In ['a'..'z', '0'..'9', '_']));
+          If LeftOk And RightOk Then Exit(True);
+        End;
+      Inc(PosIdx);
+    End;
+End;
+
+Function TDelSafeEmitterPascal.DeriveHelperMethodName(Const RecName: String; Func: TASTFunction): string;
+Var
+  Pref2, Pref1: string;
+Begin
+  If Func.OriginalName <> '' Then
+    Exit(Func.OriginalName);
+  Result := Func.Name;
+  Pref2 := RecName + '__';
+  Pref1 := RecName + '_';
+  If (Length(Result) > Length(Pref2)) And SameText(Copy(Result, 1, Length(Pref2)), Pref2) Then
+    Result := Copy(Result, Length(Pref2) + 1, Length(Result))
+  Else If (Length(Result) > Length(Pref1)) And SameText(Copy(Result, 1, Length(Pref1)), Pref1) Then
+    Result := Copy(Result, Length(Pref1) + 1, Length(Result));
+End;
+
+Function TDelSafeEmitterPascal.BuildHelperMethodSig(Const RecName, AMethodName: String; Func: TASTFunction; IncludeClassPrefix: Boolean): string;
+Var
+  J: Integer;
+  Param: TASTParam;
+  ParamListStr, ModStr, PrefixName: string;
+Begin
+  ParamListStr := '';
+  For J := 1 To Func.Params.Count - 1 Do
+    Begin
+      Param := TASTParam(Func.Params[J]);
+      Case Param.Ownership Of
+        owMutBorrow: ModStr := 'var ';
+        owOut:       ModStr := 'out ';
+        owBorrow:    ModStr := 'const ';
+        owTake:      ModStr := '';
+        Else
+          ModStr := 'const ';
+      End;
+      ParamListStr := ParamListStr + Format('%s%s: %s', [ModStr, Param.Name, EmitTypeRef(Param.TypeName)]);
+      If J < Func.Params.Count - 1 Then
+        ParamListStr := ParamListStr + '; ';
+    End;
+  If IncludeClassPrefix Then
+    PrefixName := Format('T%sHelper.%s', [RecName, AMethodName])
+  Else
+    PrefixName := AMethodName;
+  If Func.IsProcedure Or (Func.ReturnType = '') Or SameText(Func.ReturnType, 'Void') Then
+    Result := Format('procedure %s(%s);', [PrefixName, ParamListStr])
+  Else
+    Result := Format('function %s(%s): %s;', [PrefixName, ParamListStr, EmitTypeRef(Func.ReturnType)]);
+End;
+
+Procedure TDelSafeEmitterPascal.EmitPascalRecordHelpers(AModule: TASTModule; Const PubTypeUsed, FuncUsed: Array Of Boolean; IsInterface: Boolean);
+Var
+  I, J, K: Integer;
+  Rec: TASTRecordDecl;
+  Func: TASTFunction;
+  UsedMeths: TStringList;
+  MethName, ForwardArgs, FwdCall: string;
+  HasTypeBlock, FieldClash: Boolean;
+Begin
+  HasTypeBlock := False;
+  UsedMeths := TStringList.Create;
+  Try
+    For I := 0 To AModule.Types.Count - 1 Do
+      Begin
+        If Not ((I < Length(PubTypeUsed)) And PubTypeUsed[I] And
+                (AModule.Types[I] is TASTRecordDecl) And
+                (TASTRecordDecl(AModule.Types[I]).GenericParams.Count = 0) And
+                (Not TASTRecordDecl(AModule.Types[I]).IsUnion)) Then
+          Continue;
+        Rec := TASTRecordDecl(AModule.Types[I]);
+        UsedMeths.Clear;
+        For J := 0 To AModule.Functions.Count - 1 Do
+          Begin
+            If Not ((J < Length(FuncUsed)) And FuncUsed[J]) Then Continue;
+            Func := TASTFunction(AModule.Functions[J]);
+            If (Not Func.IsPublic) Or Func.IsExtern Or
+               (Func.GenericParams.Count > 0) Or (Func.GenericParam <> '') Or
+               (Func.Params.Count = 0) Then
+              Continue;
+            If Not SameText(TASTParam(Func.Params[0]).TypeName, Rec.Name) Then
+              Continue;
+            MethName := DeriveHelperMethodName(Rec.Name, Func);
+            If (MethName = '') Or (UsedMeths.IndexOf(LowerCase(MethName)) >= 0) Then
+              Continue;
+            FieldClash := False;
+            For K := 0 To Rec.Fields.Count - 1 Do
+              If SameText(TASTRecordField(Rec.Fields[K]).Name, MethName) Then
+                Begin FieldClash := True; Break; End;
+            If FieldClash Then Continue;
+
+            If IsInterface And (UsedMeths.Count = 0) Then
+              Begin
+                If Not HasTypeBlock Then
+                  Begin
+                    Emit('type');
+                    IncIndent;
+                    HasTypeBlock := True;
+                  End;
+                Emit(Format('T%sHelper = type helper for T%s', [Rec.Name, Rec.Name]));
+                IncIndent;
+              End;
+            UsedMeths.Add(LowerCase(MethName));
+            If IsInterface Then
+              Emit(BuildHelperMethodSig(Rec.Name, MethName, Func, False))
+            Else
+              Begin
+                Emit(BuildHelperMethodSig(Rec.Name, MethName, Func, True));
+                Emit('begin');
+                ForwardArgs := 'Self';
+                For K := 1 To Func.Params.Count - 1 Do
+                  ForwardArgs := ForwardArgs + ', ' + TASTParam(Func.Params[K]).Name;
+                FwdCall := Format('%s.%s(%s)', [AModule.Name, Func.Name, ForwardArgs]);
+                If Func.IsProcedure Or (Func.ReturnType = '') Or SameText(Func.ReturnType, 'Void') Then
+                  Emit('  ' + FwdCall + ';')
+                Else
+                  Emit('  Result := ' + FwdCall + ';');
+                Emit('end;');
+                Emit('');
+              End;
+          End;
+        If IsInterface And (UsedMeths.Count > 0) Then
+          Begin
+            DecIndent;
+            Emit('end;');
+          End;
+      End;
+    If IsInterface And HasTypeBlock Then
+      Begin
+        DecIndent;
+        Emit('');
+      End;
+  Finally
+    UsedMeths.Free;
+  End;
+End;
+
 Function TDelSafeEmitterPascal.Generate(AModule: TASTModule; AsUnit: Boolean;
                                        AsLibrary: Boolean; SharedRuntime:
-                                       Boolean; Freestanding: Boolean): string;
+                                       Boolean; Freestanding: Boolean;
+                                       PascalHelpers: Boolean): string;
 
 Var 
-  I, ExportCount, CurExp, UsedConstCount, UsedTypeCount, UsedOptCount,
-  UsedResCount: Integer;
+  I, J, ExportCount, CurExp, UsedConstCount, UsedTypeCount, UsedOptCount,
+  UsedResCount, UsedPubTypeCount: Integer;
   UsesClause, Sig, ReachText, ProgText, MapText, FnHelperText, ImpName: string;
   Func: TASTFunction;
   Rec: TASTRecordDecl;
@@ -12444,12 +12645,77 @@ Begin
       End
     Else If AsUnit Then
       Begin
-        Emit('// Code automatically generated by the DelSafe Compiler (delsafec)')
-        ;
+        SetLength(PubTypeUsed, AModule.Types.Count);
+        SetLength(PrivTypeUsed, AModule.Types.Count);
+        For I := 0 To AModule.Types.Count - 1 Do
+          Begin
+            PubTypeUsed[I] := TypeUsed[I] And TASTNode(AModule.Types[I]).IsPublic And (TypeNames[I] <> '');
+            PrivTypeUsed[I] := TypeUsed[I] And (Not TASTNode(AModule.Types[I]).IsPublic) And (TypeNames[I] <> '');
+          End;
+
+        // Promote any private type referenced in public interface signatures, constants, vars, or public types
+        Repeat
+          Changed := False;
+          For I := 0 To AModule.Types.Count - 1 Do
+            Begin
+              If Not PrivTypeUsed[I] Then Continue;
+              For J := 0 To AModule.Constants.Count - 1 Do
+                If ConstUsed[J] And TASTConstDecl(AModule.Constants[J]).IsPublic And
+                   IsWholeIdentInText(ConstBodies[J], TypeNames[I]) Then
+                  Begin
+                    PubTypeUsed[I] := True;
+                    PrivTypeUsed[I] := False;
+                    Changed := True;
+                    Break;
+                  End;
+              If Not PrivTypeUsed[I] Then Continue;
+              For J := 0 To AModule.Types.Count - 1 Do
+                If PubTypeUsed[J] And IsWholeIdentInText(TypeBodies[J], TypeNames[I]) Then
+                  Begin
+                    PubTypeUsed[I] := True;
+                    PrivTypeUsed[I] := False;
+                    Changed := True;
+                    Break;
+                  End;
+              If Not PrivTypeUsed[I] Then Continue;
+              For J := 0 To AModule.ModuleVars.Count - 1 Do
+                If TASTVarDecl(AModule.ModuleVars[J]).IsPublic And
+                   IsWholeIdentInText(EmitTypeRef(TASTVarDecl(AModule.ModuleVars[J]).TypeName), TypeNames[I]) Then
+                  Begin
+                    PubTypeUsed[I] := True;
+                    PrivTypeUsed[I] := False;
+                    Changed := True;
+                    Break;
+                  End;
+              If Not PrivTypeUsed[I] Then Continue;
+              For J := 0 To AModule.Functions.Count - 1 Do
+                If FuncUsed[J] And TASTFunction(AModule.Functions[J]).IsPublic And
+                   (Not TASTFunction(AModule.Functions[J]).IsExtern) And
+                   IsWholeIdentInText(FuncSigs[J], TypeNames[I]) Then
+                  Begin
+                    PubTypeUsed[I] := True;
+                    PrivTypeUsed[I] := False;
+                    Changed := True;
+                    Break;
+                  End;
+            End;
+        Until Not Changed;
+
+        UsedPubTypeCount := 0;
+        HasPrivType := False;
+        For I := 0 To AModule.Types.Count - 1 Do
+          Begin
+            If PubTypeUsed[I] Then Inc(UsedPubTypeCount);
+            If PrivTypeUsed[I] Then HasPrivType := True;
+          End;
+
+        Emit('// Code automatically generated by the DelSafe Compiler (delsafec)');
         Emit('// Target: Object Pascal Unit (Free Pascal / BlaiseVue)');
         Emit('unit ' + AModule.Name + ';');
         Emit('');
         Emit('{$mode objfpc}{$H+}{$assertions on}');
+        If PascalHelpers Then
+          Emit('{$modeswitch typehelpers}');
         Emit('');
         Emit('interface');
         Emit('');
@@ -12464,20 +12730,22 @@ Begin
 
         HasPubConst := False;
         For I := 0 To AModule.Constants.Count - 1 Do
-          If ConstUsed[I] And (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
+          If ConstUsed[I] And TASTConstDecl(AModule.Constants[I]).IsPublic And
+             (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
             Begin HasPubConst := True; Break; End;
         If HasPubConst Then
           Begin
             Emit('const');
             IncIndent;
             For I := 0 To AModule.Constants.Count - 1 Do
-              If ConstUsed[I] And (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
+              If ConstUsed[I] And TASTConstDecl(AModule.Constants[I]).IsPublic And
+                 (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
                 Emit(ConstBodies[I]);
             DecIndent;
             Emit('');
           End;
 
-        If (UsedTypeCount > 0) Or (UsedOptCount > 0) Or (UsedResCount > 0) Or (
+        If (UsedPubTypeCount > 0) Or (UsedOptCount > 0) Or (UsedResCount > 0) Or (
            FDynTags.Count > 0) Or HasCustomMap Or (FFnTags.Count > 0) Or (
            FCFnTags.Count > 0) Or (FSpanTags.Count > 0) Or (FAlignProbeTags.Count > 0) Or
            (FTaskTags.Count > 0) Or (FChanTags.Count > 0) Then
@@ -12486,7 +12754,7 @@ Begin
             IncIndent;
             For I := 0 To AModule.Types.Count - 1 Do
               Begin
-                If TypeUsed[I] And (AModule.Types[I] is TASTRecordDecl) And (
+                If PubTypeUsed[I] And (AModule.Types[I] is TASTRecordDecl) And (
                    TASTRecordDecl(AModule.Types[I]).GenericParams.Count = 0)
                   Then
                   Begin
@@ -12497,7 +12765,7 @@ Begin
                     ).Name, TASTRecordDecl(AModule.Types[I]).Name]));
                     Emit('{$ENDIF}');
                   End
-                Else If TypeUsed[I] And (AModule.Types[I] is TASTEnumDecl) And
+                Else If PubTypeUsed[I] And (AModule.Types[I] is TASTEnumDecl) And
                         TASTEnumDecl(AModule.Types[I]).HasPayload Then
                        Begin
                          Emit('{$IFNDEF PAS2JS}');
@@ -12509,26 +12777,30 @@ Begin
                        End;
               End;
 
-            EmitTopologicalTypesAndMonads(TypeUsed, OptTags, OptInners, OptUsed,
+            FInUnitInterfaceEmit := True;
+            EmitTopologicalTypesAndMonads(PubTypeUsed, OptTags, OptInners, OptUsed,
                                           ResTags, ResVals, ResErrs, ResUsed);
             EmitAlignProbeTypes;
             EmitMapRuntimeDecls(MapTags, MapKeys, MapVals, False);
             For I := 0 To AModule.Types.Count - 1 Do
-              If TypeUsed[I] And (AModule.Types[I] is TASTMapDecl) Then
+              If PubTypeUsed[I] And (AModule.Types[I] is TASTMapDecl) Then
                 EmitMapDecl(TASTMapDecl(AModule.Types[I]));
+            FInUnitInterfaceEmit := False;
             DecIndent;
             Emit('');
 
             HasPubConst := False;
             For I := 0 To AModule.Constants.Count - 1 Do
-              If ConstUsed[I] And ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
+              If ConstUsed[I] And TASTConstDecl(AModule.Constants[I]).IsPublic And
+                 ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
                 Begin HasPubConst := True; Break; End;
             If HasPubConst Then
               Begin
                 Emit('const');
                 IncIndent;
                 For I := 0 To AModule.Constants.Count - 1 Do
-                  If ConstUsed[I] And ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
+                  If ConstUsed[I] And TASTConstDecl(AModule.Constants[I]).IsPublic And
+                     ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
                     Emit(ConstBodies[I]);
                 DecIndent;
                 Emit('');
@@ -12536,7 +12808,7 @@ Begin
 
             For I := 0 To AModule.Types.Count - 1 Do
               Begin
-                If TypeUsed[I] And (AModule.Types[I] is TASTRecordDecl) And (
+                If PubTypeUsed[I] And (AModule.Types[I] is TASTRecordDecl) And (
                    TASTRecordDecl(AModule.Types[I]).GenericParams.Count = 0)
                   Then
                   Begin
@@ -12550,7 +12822,7 @@ Begin
                         Emit('{$ENDIF}');
                       End;
                   End
-                Else If TypeUsed[I] And (AModule.Types[I] is TASTEnumDecl) Then
+                Else If PubTypeUsed[I] And (AModule.Types[I] is TASTEnumDecl) Then
                        EmitPayloadEnumConstructors(TASTEnumDecl(AModule.Types[I]
                        ), True);
               End;
@@ -12593,7 +12865,7 @@ Begin
           Begin
             If Not FuncUsed[I] Then Continue;
             Func := TASTFunction(AModule.Functions[I]);
-            If (Not Func.IsExtern) And (Func.GenericParams.Count = 0) And (Func.
+            If Func.IsPublic And (Not Func.IsExtern) And (Func.GenericParams.Count = 0) And (Func.
                GenericParam = '') Then
               Begin
                 Sig := FuncSigs[I];
@@ -12603,8 +12875,76 @@ Begin
           End;
         Emit('');
 
+        If PascalHelpers Then
+          EmitPascalRecordHelpers(AModule, PubTypeUsed, FuncUsed, True);
+
         Emit('implementation');
         Emit('');
+
+        HasPrivConst := False;
+        For I := 0 To AModule.Constants.Count - 1 Do
+          If ConstUsed[I] And (Not TASTConstDecl(AModule.Constants[I]).IsPublic) And
+             (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
+            Begin HasPrivConst := True; Break; End;
+        If HasPrivConst Then
+          Begin
+            Emit('const');
+            IncIndent;
+            For I := 0 To AModule.Constants.Count - 1 Do
+              If ConstUsed[I] And (Not TASTConstDecl(AModule.Constants[I]).IsPublic) And
+                 (Not ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr)) Then
+                Emit(ConstBodies[I]);
+            DecIndent;
+            Emit('');
+          End;
+
+        If HasPrivType Then
+          Begin
+            Emit('type');
+            IncIndent;
+            For I := 0 To AModule.Types.Count - 1 Do
+              Begin
+                If PrivTypeUsed[I] And (AModule.Types[I] is TASTRecordDecl) And
+                   (TASTRecordDecl(AModule.Types[I]).GenericParams.Count = 0) Then
+                  Begin
+                    Emit('{$IFNDEF PAS2JS}');
+                    Emit(Format('P%s = ^T%s;', [TASTRecordDecl(AModule.Types[I]).Name, TASTRecordDecl(AModule.Types[I]).Name]));
+                    Emit(Format('PT%s = ^T%s;', [TASTRecordDecl(AModule.Types[I]).Name, TASTRecordDecl(AModule.Types[I]).Name]));
+                    Emit('{$ENDIF}');
+                  End
+                Else If PrivTypeUsed[I] And (AModule.Types[I] is TASTEnumDecl) And
+                        TASTEnumDecl(AModule.Types[I]).HasPayload Then
+                  Begin
+                    Emit('{$IFNDEF PAS2JS}');
+                    Emit(Format('P%s = ^T%s;', [TASTEnumDecl(AModule.Types[I]).Name, TASTEnumDecl(AModule.Types[I]).Name]));
+                    Emit(Format('PT%s = ^T%s;', [TASTEnumDecl(AModule.Types[I]).Name, TASTEnumDecl(AModule.Types[I]).Name]));
+                    Emit('{$ENDIF}');
+                  End;
+              End;
+            EmitTopologicalTypesAndMonads(PrivTypeUsed, OptTags, OptInners, OptUsed, ResTags, ResVals, ResErrs, ResUsed);
+            For I := 0 To AModule.Types.Count - 1 Do
+              If PrivTypeUsed[I] And (AModule.Types[I] is TASTMapDecl) Then
+                EmitMapDecl(TASTMapDecl(AModule.Types[I]));
+            DecIndent;
+            Emit('');
+          End;
+
+        HasPrivConst := False;
+        For I := 0 To AModule.Constants.Count - 1 Do
+          If ConstUsed[I] And (Not TASTConstDecl(AModule.Constants[I]).IsPublic) And
+             ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
+            Begin HasPrivConst := True; Break; End;
+        If HasPrivConst Then
+          Begin
+            Emit('const');
+            IncIndent;
+            For I := 0 To AModule.Constants.Count - 1 Do
+              If ConstUsed[I] And (Not TASTConstDecl(AModule.Constants[I]).IsPublic) And
+                 ExprUsesTypeLayout(TASTConstDecl(AModule.Constants[I]).ValueExpr) Then
+                Emit(ConstBodies[I]);
+            DecIndent;
+            Emit('');
+          End;
 
         If HasEnvTypes Then
           Begin
@@ -12735,8 +13075,25 @@ Begin
             EmitFunction(TASTFunction(AModule.Functions[I]));
 
         For I := 0 To AModule.Functions.Count - 1 Do
+          Begin
+            If Not FuncUsed[I] Then Continue;
+            Func := TASTFunction(AModule.Functions[I]);
+            If (Not Func.IsPublic) And (Not Func.IsExtern) And
+               (Func.GenericParams.Count = 0) And (Func.GenericParam = '') Then
+              Begin
+                Sig := FuncSigs[I];
+                If Sig <> '' Then
+                  Emit(Sig + ' forward;');
+              End;
+          End;
+        Emit('');
+
+        For I := 0 To AModule.Functions.Count - 1 Do
           If FuncUsed[I] And (Not TASTFunction(AModule.Functions[I]).IsExtern) Then
             EmitFunction(TASTFunction(AModule.Functions[I]));
+
+        If PascalHelpers Then
+          EmitPascalRecordHelpers(AModule, PubTypeUsed, FuncUsed, False);
 
         EmitLambdaAndThunkDecls(False);
         EmitSpawnDecls(False);
@@ -13187,6 +13544,68 @@ Class Function TDelSafeEmitterPascal.GenerateRuntimeUnit: string;
       EmptyKeys.Free;
       EmptyTags.Free;
       Em.Free;
+  End;
+End;
+
+Class Function TDelSafeEmitterPascal.GenerateLazarusPackageLpk(Const PkgName: String; UnitFiles: TStrings): string;
+Var
+  SL: TStringList;
+  I: Integer;
+  FileNameOnly, UnitNameOnly, CleanPkg: string;
+Begin
+  CleanPkg := Trim(PkgName);
+  If CleanPkg = '' Then CleanPkg := 'DelSafePackage';
+  SL := TStringList.Create;
+  Try
+    SL.Add('<?xml version="1.0" encoding="UTF-8"?>');
+    SL.Add('<CONFIG>');
+    SL.Add('  <Package Version="5">');
+    SL.Add('    <Name Value="' + CleanPkg + '"/>');
+    SL.Add('    <Type Value="RunAndDesignTime"/>');
+    SL.Add('    <CompilerOptions>');
+    SL.Add('      <Version Value="11"/>');
+    SL.Add('      <PathDelim Value="\"/>');
+    SL.Add('      <SearchPaths>');
+    SL.Add('        <IncludeFiles Value="$(PkgOutDir)"/>');
+    SL.Add('        <UnitOutputDirectory Value="lib\$(TargetCPU)-$(TargetOS)"/>');
+    SL.Add('      </SearchPaths>');
+    SL.Add('      <Parsing>');
+    SL.Add('        <SyntaxOptions>');
+    SL.Add('          <SyntaxMode Value="ObjFPC"/>');
+    SL.Add('          <CStyleOperator Value="False"/>');
+    SL.Add('          <UseAnsiStrings Value="True"/>');
+    SL.Add('        </SyntaxOptions>');
+    SL.Add('      </Parsing>');
+    SL.Add('      <Other>');
+    SL.Add('        <CustomOptions Value="-MObjFPC -Sh"/>');
+    SL.Add('      </Other>');
+    SL.Add('    </CompilerOptions>');
+    SL.Add('    <Files>');
+    If Assigned(UnitFiles) Then
+      For I := 0 To UnitFiles.Count - 1 Do
+        Begin
+          FileNameOnly := ExtractFileName(Trim(UnitFiles[I]));
+          If FileNameOnly = '' Then Continue;
+          UnitNameOnly := ChangeFileExt(FileNameOnly, '');
+          SL.Add('      <Item>');
+          SL.Add('        <Filename Value="' + FileNameOnly + '"/>');
+          SL.Add('        <UnitName Value="' + UnitNameOnly + '"/>');
+          SL.Add('      </Item>');
+        End;
+    SL.Add('    </Files>');
+    SL.Add('    <RequiredPkgs>');
+    SL.Add('      <Item>');
+    SL.Add('        <PackageName Value="FCL"/>');
+    SL.Add('      </Item>');
+    SL.Add('    </RequiredPkgs>');
+    SL.Add('    <UsageOptions>');
+    SL.Add('      <UnitPath Value="$(PkgOutDir)"/>');
+    SL.Add('    </UsageOptions>');
+    SL.Add('  </Package>');
+    SL.Add('</CONFIG>');
+    Result := SL.Text;
+  Finally
+    SL.Free;
   End;
 End;
 
