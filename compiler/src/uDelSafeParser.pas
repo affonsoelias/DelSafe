@@ -462,6 +462,7 @@ begin
     end;
     if IsUnion then
     begin
+      Result.EndLine := FCurTok.Line;
       Expect(tokEnd, 'Expected "end union;" to close union');
       if not (Check(tokIdentifier) and SameText(FCurTok.Value, 'union')) then
         Expect(tokIdentifier, 'Expected "union" after "end" to close union');
@@ -469,6 +470,7 @@ begin
     end
     else
     begin
+      Result.EndLine := FCurTok.Line;
       Expect(tokEnd, 'Expected "end record;" to close record');
       Expect(tokRecord, 'Expected "record" after "end" to close record');
     end;
@@ -515,6 +517,7 @@ begin
       if not Match(tokComma) then
         Break;
     end;
+    Result.EndLine := FCurTok.Line;
     Expect(tokEnd, 'Expected "end enum;" to close enum');
     Expect(tokEnum, 'Expected "enum" after "end" to close enum');
   except
@@ -1151,6 +1154,7 @@ begin
             EnumDecl.Variants.Add(TASTEnumVariant.Create(FCurTok.Line, FCurTok.Col, Expect(tokIdentifier, 'Expected enum variant name').Value));
             if not Match(tokComma) then Break;
           end;
+          EnumDecl.EndLine := FCurTok.Line;
           Expect(tokRParen, 'Expected ")" to close enum variants');
           EnumDecl.DocComment := TypeDoc;
           EnumDecl.Derives.AddStrings(CurrentAttrs.Derives);
@@ -1224,6 +1228,7 @@ begin
       else
         raise EDelSafeParserError.Create('Expected "function" or "procedure" in trait declaration', FCurTok.Line, FCurTok.Col);
     end;
+    Result.EndLine := FCurTok.Line;
     Expect(tokEnd, 'Expected "end trait;" to close trait');
     Expect(tokTrait, 'Expected "trait" after "end" to close trait');
     if AName = '' then
@@ -1295,6 +1300,7 @@ begin
       else
         raise EDelSafeParserError.Create('Expected "function" or "procedure" in impl block', FCurTok.Line, FCurTok.Col);
     end;
+    Result.EndLine := FCurTok.Line;
     Expect(tokEnd, 'Expected "end impl;" to close impl block');
     Expect(tokImpl, 'Expected "impl" after "end" to close impl block');
     Expect(tokSemicolon, 'Expected ";" after "end impl"');
@@ -1759,6 +1765,7 @@ begin
         ParseOptionalContracts;
       if Check(tokSemicolon) then
         Match(tokSemicolon);
+      Result.EndLine := FCurTok.Line;
       Exit;
     end;
 
@@ -1779,6 +1786,7 @@ begin
       end
       else
         Expect(tokSemicolon, 'Expected ";" after trait method signature');
+      Result.EndLine := FCurTok.Line;
       Exit;
     end;
 
@@ -1798,6 +1806,7 @@ begin
       Result.Body.Add(ParseStatement);
       Expect(tokSemicolon, 'Expected ";" after statement');
     end;
+    Result.EndLine := FCurTok.Line;
     Expect(tokEnd, Format('Expected "end %s;" to close routine', [FuncName]));
     CloseName := Expect(tokIdentifier, Format('Expected name "%s" after "end"', [FuncName])).Value;
     if not SameText(CloseName, FuncName) then
@@ -1847,6 +1856,7 @@ begin
       Result.Body.Add(ParseStatement);
       Expect(tokSemicolon, 'Expected ";" after statement');
     end;
+    Result.EndLine := FCurTok.Line;
     Expect(tokEnd, Format('Expected "end %s." to end program', [AModuleName]));
     CloseMod := Expect(tokIdentifier, Format('Expected module name "%s" after "end"', [AModuleName])).Value;
     if not SameText(CloseMod, AModuleName) then

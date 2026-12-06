@@ -9,7 +9,7 @@ uses
   SysUtils, Classes, Math, fpjson, jsonparser,
   uDelSafeTokens, uDelSafeLexer, uDelSafeAST, uDelSafeParser,
   uDelSafeTypeChecker, uDelSafeBorrowChecker, uDelSafeFormatter,
-  uDelSafeCfg, uDelSafeProject;
+  uDelSafeCfg, uDelSafeProject, uDelSafeDiagnostics;
 
 procedure RunDelSafeLSP;
 
@@ -21,6 +21,7 @@ type
     Text: string;
     Version: Integer;
     AST: TASTModule;
+    Diagnostics: TDiagnosticsBag;
   end;
 
 var
@@ -47,6 +48,7 @@ begin
     Idx := High(FDocuments);
     FDocuments[Idx].URI := AURI;
     FDocuments[Idx].AST := nil;
+    FDocuments[Idx].Diagnostics := nil;
   end;
   FDocuments[Idx].Text := AText;
   FDocuments[Idx].Version := AVersion;
@@ -61,6 +63,8 @@ begin
   begin
     if Assigned(FDocuments[Idx].AST) then
       FreeAndNil(FDocuments[Idx].AST);
+    if Assigned(FDocuments[Idx].Diagnostics) then
+      FreeAndNil(FDocuments[Idx].Diagnostics);
 
     for I := Idx to High(FDocuments) - 1 do
       FDocuments[I] := FDocuments[I + 1];
@@ -576,72 +580,119 @@ var
   Parser: TDelSafeParser;
   TypeChecker: TDelSafeTypeChecker;
   BorrowChecker: TDelSafeBorrowChecker;
-  ModuleNode: TASTModule;
+  ModuleNode, ActiveAST: TASTModule;
+  Bag: TDiagnosticsBag;
+  Diag: TDelSafeDiagnostic;
   DiagsArr: TJSONArray;
   ParamsObj, DiagObj, RangeObj, StartPos, EndPos: TJSONObject;
-  Idx: Integer;
-  ErrLine, ErrCol: Integer;
+  Idx, I, J: Integer;
+  ErrLine, ErrCol, ErrEndCol: Integer;
   ErrMsg, ErrCode, DocPath, BaseDir: string;
 begin
   DiagsArr := TJSONArray.Create;
   ModuleNode := nil;
+  Bag := TDiagnosticsBag.Create(20);
   DocPath := URIToFilePath(URI);
   if DocPath <> '' then
     BaseDir := ExtractFilePath(DocPath)
   else
     BaseDir := IncludeTrailingPathDelimiter(GetCurrentDir);
+  Idx := FindDocIndex(URI);
 
   try
-    Lexer := TDelSafeLexer.Create(SourceText);
-    Parser := TDelSafeParser.Create(Lexer);
     try
-      ModuleNode := Parser.ParseModule;
-      if DocPath <> '' then
-        ModuleNode.SourceFile := ExpandFileName(DocPath);
-      ApplyCfgToModule(ModuleNode, GetCurrentOSName, 'pascal', False, False);
-      ResolveLSPImports(ModuleNode, BaseDir);
-    finally
-      Parser.Free;
-      Lexer.Free;
-    end;
-
-    // Cache AST in memory immediately for completion, hover, and go-to-definition
-    Idx := FindDocIndex(URI);
-    if Idx >= 0 then
-    begin
-      if Assigned(FDocuments[Idx].AST) then FDocuments[Idx].AST.Free;
-      FDocuments[Idx].AST := ModuleNode;
-      ModuleNode := nil; // Ownership transferred to FDocuments
-    end;
-
-    TypeChecker := TDelSafeTypeChecker.Create;
-    try
-      if (Idx >= 0) and Assigned(FDocuments[Idx].AST) then
-      begin
-        TypeChecker.CheckModule(FDocuments[Idx].AST);
-        BorrowChecker := TDelSafeBorrowChecker.Create(TypeChecker.Symbols);
-        try
-          BorrowChecker.CheckModule(FDocuments[Idx].AST);
-        finally
-          BorrowChecker.Free;
-        end;
+      Lexer := TDelSafeLexer.Create(SourceText);
+      Parser := TDelSafeParser.Create(Lexer);
+      try
+        ModuleNode := Parser.ParseModule;
+        if DocPath <> '' then
+          ModuleNode.SourceFile := ExpandFileName(DocPath);
+        ApplyCfgToModule(ModuleNode, GetCurrentOSName, 'pascal', False, False);
+        ResolveLSPImports(ModuleNode, BaseDir);
+      finally
+        Parser.Free;
+        Lexer.Free;
       end;
-    finally
-      TypeChecker.Free;
+
+      // Cache AST in memory immediately for completion, hover, and go-to-definition
+      if Idx >= 0 then
+      begin
+        if Assigned(FDocuments[Idx].AST) then FDocuments[Idx].AST.Free;
+        FDocuments[Idx].AST := ModuleNode;
+        ModuleNode := nil; // Ownership transferred to FDocuments
+        ActiveAST := FDocuments[Idx].AST;
+      end
+      else
+        ActiveAST := ModuleNode;
+
+      TypeChecker := TDelSafeTypeChecker.Create;
+      try
+        TypeChecker.Diagnostics := Bag;
+        TypeChecker.SourceFile := DocPath;
+        TypeChecker.SourceText := SourceText;
+        if Assigned(ActiveAST) then
+        begin
+          TypeChecker.CheckModule(ActiveAST);
+          BorrowChecker := TDelSafeBorrowChecker.Create(TypeChecker.Symbols);
+          try
+            BorrowChecker.Diagnostics := Bag;
+            BorrowChecker.SourceFile := DocPath;
+            BorrowChecker.SourceText := SourceText;
+            if not Bag.IsFull then
+              BorrowChecker.CheckModule(ActiveAST);
+          finally
+            BorrowChecker.Free;
+          end;
+        end;
+      finally
+        TypeChecker.Free;
+      end;
+
+    except
+      on E: EDelSafeBorrowError do
+      begin
+        Bag.Add(BuildEnrichedDiagnostic(E.Code, E.Message, DocPath, SourceText,
+          Math.Max(1, E.Line), Math.Max(1, E.Col), E.MovedLine, E.MovedCol));
+      end;
+      on E: EDelSafeTypeError do
+      begin
+        Bag.Add(BuildEnrichedDiagnostic(E.Code, E.Message, DocPath, SourceText,
+          Math.Max(1, E.Line), Math.Max(1, E.Col)));
+      end;
+      on E: EDelSafeParserError do
+      begin
+        Bag.Add(BuildEnrichedDiagnostic('E0001', E.Message, DocPath, SourceText,
+          Math.Max(1, E.Line), Math.Max(1, E.Col)));
+      end;
+      on E: EDelSafeLexerError do
+      begin
+        Bag.Add(BuildEnrichedDiagnostic('E0000', E.Message, DocPath, SourceText,
+          Math.Max(1, E.Line), Math.Max(1, E.Col)));
+      end;
+      on E: Exception do
+      begin
+        // Generic error
+      end;
     end;
 
-  except
-    on E: EDelSafeBorrowError do
+    for I := 0 to Bag.Count - 1 do
     begin
-      ErrLine := Math.Max(1, E.Line);
-      ErrCol := Math.Max(1, E.Col);
-      ErrCode := E.Code;
-      ErrMsg := E.Message;
+      Diag := Bag[I];
+      ErrLine := Math.Max(1, Diag.Line);
+      ErrCol := Math.Max(1, Diag.Col);
+      ErrEndCol := Math.Max(ErrCol + 1, Diag.EndCol);
+      ErrCode := Diag.Code;
+      ErrMsg := Diag.Message;
+      if (Diag.HelpLines <> nil) and (Diag.HelpLines.Count > 0) then
+      begin
+        for J := 0 to Math.Min(Diag.HelpLines.Count - 1, 1) do
+          ErrMsg := ErrMsg + #10 + 'help: ' + Diag.HelpLines[J];
+      end;
 
       DiagObj := TJSONObject.Create;
       RangeObj := TJSONObject.Create;
       StartPos := TJSONObject.Create(['line', ErrLine - 1, 'character', ErrCol - 1]);
-      EndPos := TJSONObject.Create(['line', ErrLine - 1, 'character', ErrCol + 4]);
+      EndPos := TJSONObject.Create(['line', ErrLine - 1, 'character', ErrEndCol - 1]);
       RangeObj.Add('start', StartPos);
       RangeObj.Add('end', EndPos);
       DiagObj.Add('range', RangeObj);
@@ -651,70 +702,20 @@ begin
       DiagObj.Add('message', ErrMsg);
       DiagsArr.Add(DiagObj);
     end;
-    on E: EDelSafeTypeError do
-    begin
-      ErrLine := Math.Max(1, E.Line);
-      ErrCol := Math.Max(1, E.Col);
-      ErrCode := E.Code;
-      ErrMsg := E.Message;
 
-      DiagObj := TJSONObject.Create;
-      RangeObj := TJSONObject.Create;
-      StartPos := TJSONObject.Create(['line', ErrLine - 1, 'character', ErrCol - 1]);
-      EndPos := TJSONObject.Create(['line', ErrLine - 1, 'character', ErrCol + 4]);
-      RangeObj.Add('start', StartPos);
-      RangeObj.Add('end', EndPos);
-      DiagObj.Add('range', RangeObj);
-      DiagObj.Add('severity', 1);
-      DiagObj.Add('code', ErrCode);
-      DiagObj.Add('source', 'delsafe-lsp');
-      DiagObj.Add('message', ErrMsg);
-      DiagsArr.Add(DiagObj);
-    end;
-    on E: EDelSafeParserError do
+    if Idx >= 0 then
     begin
-      ErrLine := Math.Max(1, E.Line);
-      ErrCol := Math.Max(1, E.Col);
-
-      DiagObj := TJSONObject.Create;
-      RangeObj := TJSONObject.Create;
-      StartPos := TJSONObject.Create(['line', ErrLine - 1, 'character', ErrCol - 1]);
-      EndPos := TJSONObject.Create(['line', ErrLine - 1, 'character', ErrCol + 4]);
-      RangeObj.Add('start', StartPos);
-      RangeObj.Add('end', EndPos);
-      DiagObj.Add('range', RangeObj);
-      DiagObj.Add('severity', 1);
-      DiagObj.Add('code', 'E0001');
-      DiagObj.Add('source', 'delsafe-lsp');
-      DiagObj.Add('message', E.Message);
-      DiagsArr.Add(DiagObj);
+      if Assigned(FDocuments[Idx].Diagnostics) then
+        FDocuments[Idx].Diagnostics.Free;
+      FDocuments[Idx].Diagnostics := Bag;
+      Bag := nil; // Ownership transferred to FDocuments
     end;
-    on E: EDelSafeLexerError do
-    begin
-      ErrLine := Math.Max(1, E.Line);
-      ErrCol := Math.Max(1, E.Col);
-
-      DiagObj := TJSONObject.Create;
-      RangeObj := TJSONObject.Create;
-      StartPos := TJSONObject.Create(['line', ErrLine - 1, 'character', ErrCol - 1]);
-      EndPos := TJSONObject.Create(['line', ErrLine - 1, 'character', ErrCol + 4]);
-      RangeObj.Add('start', StartPos);
-      RangeObj.Add('end', EndPos);
-      DiagObj.Add('range', RangeObj);
-      DiagObj.Add('severity', 1);
-      DiagObj.Add('code', 'E0000');
-      DiagObj.Add('source', 'delsafe-lsp');
-      DiagObj.Add('message', E.Message);
-      DiagsArr.Add(DiagObj);
-    end;
-    on E: Exception do
-    begin
-      // Generic error
-    end;
+  finally
+    if Assigned(Bag) then
+      Bag.Free;
+    if Assigned(ModuleNode) then
+      ModuleNode.Free;
   end;
-
-  if Assigned(ModuleNode) then
-    ModuleNode.Free;
 
   ParamsObj := TJSONObject.Create;
   ParamsObj.Add('uri', URI);
@@ -1361,10 +1362,16 @@ end;
 
 function HandleCodeAction(Params: TJSONObject): TJSONArray;
 var
-  URI, DiagMsg, DiagCode: string;
-  ContextObj, DiagObj, ActionObj, EditObj, ChangesObj, TextEditObj, RangeObj: TJSONObject;
+  URI, DiagMsg, DiagCode, TargetFile, TargetURI, SeenKey, LocalDocPath: string;
+  ContextObj, DiagObj, ActionObj, EditObj, ChangesObj, TextEditObj, RangeObj, ParamRangeObj, PosObj: TJSONObject;
   DiagsArr, EditsArr: TJSONArray;
-  I: Integer;
+  DocIdx, I, J, K, LineStart0, LineEnd0, DiagLine0, CtxDiagLine0: Integer;
+  Bag: TDiagnosticsBag;
+  Diag: TDelSafeDiagnostic;
+  Sug: TDiagSuggestion;
+  EditItem: TDiagEdit;
+  Matched, HasBorrowFallback: Boolean;
+  SeenTitles: TStringList;
 begin
   Result := TJSONArray.Create;
   if not Assigned(Params) or not Assigned(Params.Find('textDocument')) then Exit;
@@ -1373,120 +1380,619 @@ begin
   if not Assigned(ContextObj) then Exit;
 
   DiagsArr := ContextObj.Find('diagnostics') as TJSONArray;
-  if not Assigned(DiagsArr) or (DiagsArr.Count = 0) then Exit;
-
-  for I := 0 to DiagsArr.Count - 1 do
+  ParamRangeObj := Params.Find('range') as TJSONObject;
+  LineStart0 := 0;
+  LineEnd0 := 0;
+  if Assigned(ParamRangeObj) then
   begin
-    if not (DiagsArr[I] is TJSONObject) then Continue;
-    DiagObj := TJSONObject(DiagsArr[I]);
-    DiagMsg := DiagObj.Get('message', '');
-    DiagCode := DiagObj.Get('code', '');
+    PosObj := ParamRangeObj.Find('start') as TJSONObject;
+    if Assigned(PosObj) then LineStart0 := PosObj.Get('line', 0);
+    PosObj := ParamRangeObj.Find('end') as TJSONObject;
+    if Assigned(PosObj) then LineEnd0 := PosObj.Get('line', LineStart0);
+  end;
 
-    // 1. QuickFix for Borrow Checker (E0401, E0402, or 'ownership' / 'borrow')
-    if (Pos('E04', DiagCode) = 1) or (Pos('ownership', LowerCase(DiagMsg)) > 0) or (Pos('borrow', LowerCase(DiagMsg)) > 0) then
+  LocalDocPath := URIToFilePath(URI);
+  DocIdx := FindDocIndex(URI);
+  if (DocIdx >= 0) and Assigned(FDocuments[DocIdx].Diagnostics) then
+  begin
+    Bag := FDocuments[DocIdx].Diagnostics;
+    SeenTitles := TStringList.Create;
+    try
+      for I := 0 to Bag.Count - 1 do
+      begin
+        Diag := Bag[I];
+        if Length(Diag.Suggestions) = 0 then Continue;
+
+        DiagLine0 := Math.Max(0, Diag.Line - 1);
+        Matched := False;
+
+        if Assigned(DiagsArr) and (DiagsArr.Count > 0) then
+        begin
+          for J := 0 to DiagsArr.Count - 1 do
+          begin
+            if not (DiagsArr[J] is TJSONObject) then Continue;
+            DiagObj := TJSONObject(DiagsArr[J]);
+            DiagCode := DiagObj.Get('code', '');
+            CtxDiagLine0 := DiagLine0;
+            RangeObj := DiagObj.Find('range') as TJSONObject;
+            if Assigned(RangeObj) then
+            begin
+              PosObj := RangeObj.Find('start') as TJSONObject;
+              if Assigned(PosObj) then
+                CtxDiagLine0 := PosObj.Get('line', DiagLine0);
+            end;
+            if (CtxDiagLine0 = DiagLine0) and ((DiagCode = '') or (DiagCode = Diag.Code)) then
+            begin
+              Matched := True;
+              Break;
+            end;
+          end;
+        end
+        else if Assigned(ParamRangeObj) then
+        begin
+          if (DiagLine0 >= LineStart0) and (DiagLine0 <= LineEnd0) then
+            Matched := True;
+        end;
+
+        if not Matched then Continue;
+
+        for J := 0 to High(Diag.Suggestions) do
+        begin
+          Sug := Diag.Suggestions[J];
+          if Length(Sug.Edits) = 0 then Continue;
+          SeenKey := IntToStr(Diag.Line) + '|' + Sug.Title;
+          if SeenTitles.IndexOf(SeenKey) >= 0 then Continue;
+          SeenTitles.Add(SeenKey);
+
+          ActionObj := TJSONObject.Create;
+          ActionObj.Add('title', Sug.Title);
+          ActionObj.Add('kind', 'quickfix');
+          ActionObj.Add('isPreferred', Sug.Applicability = daMachineApplicable);
+
+          EditObj := TJSONObject.Create;
+          ChangesObj := TJSONObject.Create;
+
+          for K := 0 to High(Sug.Edits) do
+          begin
+            EditItem := Sug.Edits[K];
+            TargetFile := EditItem.FilePath;
+            if (TargetFile = '') or (LocalDocPath = '') or
+               SameText(ExpandFileName(TargetFile), ExpandFileName(LocalDocPath)) then
+              TargetURI := URI
+            else
+              TargetURI := FilePathToURI(TargetFile);
+
+            if Assigned(ChangesObj.Find(TargetURI)) and (ChangesObj.Find(TargetURI) is TJSONArray) then
+              EditsArr := TJSONArray(ChangesObj.Find(TargetURI))
+            else
+            begin
+              EditsArr := TJSONArray.Create;
+              ChangesObj.Add(TargetURI, EditsArr);
+            end;
+
+            TextEditObj := TJSONObject.Create;
+            RangeObj := TJSONObject.Create;
+            RangeObj.Add('start', TJSONObject.Create([
+              'line', Math.Max(0, EditItem.StartLine - 1),
+              'character', Math.Max(0, EditItem.StartCol - 1)]));
+            RangeObj.Add('end', TJSONObject.Create([
+              'line', Math.Max(0, EditItem.EndLine - 1),
+              'character', Math.Max(0, EditItem.EndCol - 1)]));
+            TextEditObj.Add('range', RangeObj);
+            TextEditObj.Add('newText', EditItem.NewText);
+            EditsArr.Add(TextEditObj);
+          end;
+
+          EditObj.Add('changes', ChangesObj);
+          ActionObj.Add('edit', EditObj);
+          Result.Add(ActionObj);
+        end;
+      end;
+    finally
+      SeenTitles.Free;
+    end;
+  end;
+
+  if (Result.Count = 0) and Assigned(DiagsArr) then
+  begin
+    HasBorrowFallback := False;
+    for I := 0 to DiagsArr.Count - 1 do
     begin
-      ActionObj := TJSONObject.Create;
-      ActionObj.Add('title', 'Replace argument with "borrow" (Immutable Borrow)');
-      ActionObj.Add('kind', 'quickfix');
-      ActionObj.Add('isPreferred', True);
-      Result.Add(ActionObj);
+      if not (DiagsArr[I] is TJSONObject) then Continue;
+      DiagObj := TJSONObject(DiagsArr[I]);
+      DiagMsg := DiagObj.Get('message', '');
+      DiagCode := DiagObj.Get('code', '');
+      if (not HasBorrowFallback) and
+         ((DiagCode = 'E0382') or (DiagCode = 'E0499') or (DiagCode = 'E0502') or (DiagCode = 'E0505') or
+          (Pos('ownership', LowerCase(DiagMsg)) > 0) or (Pos('borrow', LowerCase(DiagMsg)) > 0)) then
+      begin
+        HasBorrowFallback := True;
+        ActionObj := TJSONObject.Create;
+        ActionObj.Add('title', 'Replace argument with "borrow" (Immutable Borrow)');
+        ActionObj.Add('kind', 'quickfix');
+        ActionObj.Add('isPreferred', True);
+        Result.Add(ActionObj);
+      end;
+    end;
+  end;
+end;
 
-      ActionObj := TJSONObject.Create;
-      ActionObj.Add('title', 'Replace argument with "mut borrow" (Exclusive Mutable Borrow)');
-      ActionObj.Add('kind', 'quickfix');
-      ActionObj.Add('isPreferred', False);
-      Result.Add(ActionObj);
+function FormatOutlineRoutineDetail(Func: TASTFunction): string;
+var
+  I: Integer;
+  ParamsStr, Prefix: string;
+  P: TASTParam;
+begin
+  ParamsStr := '';
+  for I := 0 to Func.Params.Count - 1 do
+  begin
+    P := TASTParam(Func.Params[I]);
+    if I > 0 then ParamsStr := ParamsStr + '; ';
+    ParamsStr := ParamsStr + OwnershipToString(P.Ownership) + P.Name + ': ' + P.TypeName;
+  end;
+  Prefix := '';
+  if Func.IsExtern then Prefix := Prefix + 'extern ';
+  if Func.IsAsync then Prefix := Prefix + 'async ';
+  if Func.IsProcedure then
+    Result := Format('%sprocedure(%s)', [Prefix, ParamsStr])
+  else
+    Result := Format('%sfunction(%s) -> %s', [Prefix, ParamsStr, Func.ReturnType]);
+end;
+
+function MakeLSPDocumentSymbol(const SymName, Detail: string; Kind: Integer;
+                               StartLine1, StartCol1, EndLine1: Integer;
+                               Children: TJSONArray; Lines: TStringList): TJSONObject;
+var
+  SelLine, StartC, SelEndC, StartL, EndL, EndChar, I: Integer;
+  ChildObj, ChildRange, ChildStart, ChildEnd: TJSONObject;
+  ChildStartL, ChildEndL, ChildEndC: Integer;
+  RangeObj, SelRangeObj: TJSONObject;
+begin
+  SelLine := Math.Max(0, StartLine1 - 1);
+  StartC := Math.Max(0, StartCol1 - 1);
+  SelEndC := StartC + Math.Max(1, Length(SymName));
+  StartL := SelLine;
+  EndL := Math.Max(SelLine, EndLine1 - 1);
+
+  if (EndL >= 0) and (EndL < Lines.Count) then
+    EndChar := Length(Lines[EndL])
+  else
+    EndChar := SelEndC;
+
+  if Assigned(Children) then
+  begin
+    for I := 0 to Children.Count - 1 do
+    begin
+      if not (Children[I] is TJSONObject) then Continue;
+      ChildObj := TJSONObject(Children[I]);
+      ChildRange := ChildObj.Find('range') as TJSONObject;
+      if not Assigned(ChildRange) then Continue;
+      ChildStart := ChildRange.Find('start') as TJSONObject;
+      ChildEnd := ChildRange.Find('end') as TJSONObject;
+      if Assigned(ChildStart) then
+      begin
+        ChildStartL := ChildStart.Get('line', StartL);
+        if ChildStartL < StartL then
+          StartL := ChildStartL;
+      end;
+      if Assigned(ChildEnd) then
+      begin
+        ChildEndL := ChildEnd.Get('line', EndL);
+        ChildEndC := ChildEnd.Get('character', 0);
+        if ChildEndL > EndL then
+        begin
+          EndL := ChildEndL;
+          if (EndL >= 0) and (EndL < Lines.Count) then
+            EndChar := Math.Max(Length(Lines[EndL]), ChildEndC)
+          else
+            EndChar := ChildEndC;
+        end
+        else if ChildEndL = EndL then
+          EndChar := Math.Max(EndChar, ChildEndC);
+      end;
+    end;
+  end;
+
+  if EndL = SelLine then
+    EndChar := Math.Max(EndChar, SelEndC);
+
+  RangeObj := TJSONObject.Create;
+  RangeObj.Add('start', TJSONObject.Create(['line', StartL, 'character', 0]));
+  RangeObj.Add('end', TJSONObject.Create(['line', EndL, 'character', EndChar]));
+
+  SelRangeObj := TJSONObject.Create;
+  SelRangeObj.Add('start', TJSONObject.Create(['line', SelLine, 'character', StartC]));
+  SelRangeObj.Add('end', TJSONObject.Create(['line', SelLine, 'character', SelEndC]));
+
+  Result := TJSONObject.Create;
+  Result.Add('name', SymName);
+  if Detail <> '' then
+    Result.Add('detail', Detail);
+  Result.Add('kind', Kind);
+  Result.Add('range', RangeObj);
+  Result.Add('selectionRange', SelRangeObj);
+  if Assigned(Children) then
+  begin
+    if Children.Count > 0 then
+      Result.Add('children', Children)
+    else
+      Children.Free;
+  end;
+end;
+
+procedure AddVarDeclSymbol(VD: TASTVarDecl; Dest: TJSONArray; Lines: TStringList);
+var
+  DetailStr: string;
+begin
+  if (not Assigned(VD)) or (Pos('__', VD.Name) = 1) then Exit;
+  if not VD.IsMutable then
+  begin
+    if VD.TypeName <> '' then
+      DetailStr := 'let: ' + VD.TypeName
+    else
+      DetailStr := 'let';
+  end
+  else
+    DetailStr := VD.TypeName;
+
+  Dest.Add(MakeLSPDocumentSymbol(VD.Name, DetailStr, 13, VD.Line, VD.Col, VD.EndLine, nil, Lines));
+end;
+
+procedure CollectStmtVarSymbols(Stmts: TASTNodeList; Dest: TJSONArray; Lines: TStringList);
+var
+  I, J: Integer;
+  Node: TASTNode;
+  VDS: TASTVarDeclStmt;
+  IfS: TASTIfStmt;
+  MS: TASTMatchStmt;
+  MC: TASTMatchCase;
+  TS: TASTTryStmt;
+begin
+  if not Assigned(Stmts) then Exit;
+  for I := 0 to Stmts.Count - 1 do
+  begin
+    Node := Stmts[I];
+    if Node is TASTVarDeclStmt then
+    begin
+      VDS := TASTVarDeclStmt(Node);
+      for J := 0 to VDS.Decls.Count - 1 do
+        AddVarDeclSymbol(TASTVarDecl(VDS.Decls[J]), Dest, Lines);
+    end
+    else if Node is TASTIfStmt then
+    begin
+      IfS := TASTIfStmt(Node);
+      CollectStmtVarSymbols(IfS.ThenBranch, Dest, Lines);
+      CollectStmtVarSymbols(IfS.ElseBranch, Dest, Lines);
+    end
+    else if Node is TASTWhileStmt then
+      CollectStmtVarSymbols(TASTWhileStmt(Node).Body, Dest, Lines)
+    else if Node is TASTForStmt then
+      CollectStmtVarSymbols(TASTForStmt(Node).Body, Dest, Lines)
+    else if Node is TASTRepeatStmt then
+      CollectStmtVarSymbols(TASTRepeatStmt(Node).Body, Dest, Lines)
+    else if Node is TASTMatchStmt then
+    begin
+      MS := TASTMatchStmt(Node);
+      for J := 0 to MS.Cases.Count - 1 do
+      begin
+        MC := TASTMatchCase(MS.Cases[J]);
+        CollectStmtVarSymbols(MC.Body, Dest, Lines);
+      end;
+    end
+    else if Node is TASTTryStmt then
+    begin
+      TS := TASTTryStmt(Node);
+      CollectStmtVarSymbols(TS.TryBody, Dest, Lines);
+      CollectStmtVarSymbols(TS.ExceptBody, Dest, Lines);
+    end
+    else if Node is TASTUnsafeStmt then
+      CollectStmtVarSymbols(TASTUnsafeStmt(Node).Body, Dest, Lines);
+  end;
+end;
+
+function HandleDocumentSymbol(Params: TJSONObject): TJSONArray;
+var
+  URI, DocPath, DocText, DetailStr, ImplName, MethodName: string;
+  Idx, I, J, K: Integer;
+  ModNode, TempMod: TASTModule;
+  Lexer: TDelSafeLexer;
+  Parser: TDelSafeParser;
+  SL, Lines: TStringList;
+  TopSyms: TFPList;
+  TopLines: array of Integer;
+  TmpObj: TJSONObject;
+  TmpLine: Integer;
+  ChildArr, GrandChildren: TJSONArray;
+  ConstDecl: TASTConstDecl;
+  VarDecl: TASTVarDecl;
+  RecDecl: TASTRecordDecl;
+  RecField: TASTRecordField;
+  EnumDecl: TASTEnumDecl;
+  EnumVar: TASTEnumVariant;
+  ArrDecl: TASTArrayDecl;
+  SetDecl: TASTSetDecl;
+  SubDecl: TASTSubrangeDecl;
+  MapDecl: TASTMapDecl;
+  AliasDecl: TASTTypeAliasDecl;
+  TraitDecl: TASTTraitDecl;
+  ImplDecl: TASTImplDecl;
+  Func, MethodNode: TASTFunction;
+  ProgBlock: TASTProgramBlock;
+
+  procedure PushTopSym(Sym: TJSONObject);
+  var
+    R, S: TJSONObject;
+    N: Integer;
+  begin
+    N := TopSyms.Count;
+    TopSyms.Add(Sym);
+    SetLength(TopLines, N + 1);
+    R := Sym.Find('range') as TJSONObject;
+    if Assigned(R) then
+    begin
+      S := R.Find('start') as TJSONObject;
+      if Assigned(S) then
+        TopLines[N] := S.Get('line', 0)
+      else
+        TopLines[N] := 0;
+    end
+    else
+      TopLines[N] := 0;
+  end;
+
+  procedure AppendRoutineChildren(F: TASTFunction; Dest: TJSONArray);
+  var
+    VI: Integer;
+  begin
+    for VI := 0 to F.LocalVars.Count - 1 do
+      AddVarDeclSymbol(TASTVarDecl(F.LocalVars[VI]), Dest, Lines);
+    CollectStmtVarSymbols(F.Body, Dest, Lines);
+  end;
+begin
+  Result := TJSONArray.Create;
+  if not Assigned(Params) or not Assigned(Params.Find('textDocument')) then Exit;
+  URI := (Params.Find('textDocument') as TJSONObject).Get('uri', '');
+  if URI = '' then Exit;
+
+  TempMod := nil;
+  ModNode := nil;
+  DocText := '';
+  Idx := FindDocIndex(URI);
+  if Idx >= 0 then
+    DocText := FDocuments[Idx].Text
+  else
+  begin
+    DocPath := URIToFilePath(URI);
+    if (DocPath <> '') and FileExists(DocPath) then
+    begin
+      SL := TStringList.Create;
+      try
+        SL.LoadFromFile(DocPath);
+        DocText := SL.Text;
+      finally
+        SL.Free;
+      end;
+    end;
+  end;
+
+  if DocText <> '' then
+  begin
+    Lexer := TDelSafeLexer.Create(DocText);
+    Parser := TDelSafeParser.Create(Lexer);
+    try
+      try
+        TempMod := Parser.ParseModule;
+        ApplyCfgToModule(TempMod, GetCurrentOSName, 'pascal', False, False);
+        ModNode := TempMod;
+      except
+        FreeAndNil(TempMod);
+        ModNode := nil;
+      end;
+    finally
+      Parser.Free;
+      Lexer.Free;
+    end;
+  end;
+
+  if (not Assigned(ModNode)) and (Idx >= 0) then
+    ModNode := FDocuments[Idx].AST;
+
+  if not Assigned(ModNode) then Exit;
+
+  Lines := TStringList.Create;
+  TopSyms := TFPList.Create;
+  try
+    Lines.Text := DocText;
+
+    // 1. Constants
+    for I := 0 to ModNode.Constants.Count - 1 do
+    begin
+      ConstDecl := TASTConstDecl(ModNode.Constants[I]);
+      if ConstDecl.SourceModule <> '' then Continue;
+      DetailStr := ConstDecl.DeclaredType;
+      if DetailStr = '' then DetailStr := ConstDecl.TypeName;
+      PushTopSym(MakeLSPDocumentSymbol(ConstDecl.Name, DetailStr, 14, ConstDecl.Line, ConstDecl.Col, ConstDecl.EndLine, nil, Lines));
     end;
 
-    // 2. QuickFix for canonical stdlib imports
-    if (Pos('FileInfo', DiagMsg) > 0) or (Pos('CreateDir', DiagMsg) > 0) or (Pos('HasDir', DiagMsg) > 0) or (Pos('GetFileInfo', DiagMsg) > 0) then
+    // 2. Module variables
+    for I := 0 to ModNode.ModuleVars.Count - 1 do
     begin
-      ActionObj := TJSONObject.Create;
-      ActionObj.Add('title', 'Add import "std.fs;"');
-      ActionObj.Add('kind', 'quickfix');
-      ActionObj.Add('isPreferred', True);
-
-      EditObj := TJSONObject.Create;
-      ChangesObj := TJSONObject.Create;
-      EditsArr := TJSONArray.Create;
-      TextEditObj := TJSONObject.Create;
-      RangeObj := TJSONObject.Create;
-      RangeObj.Add('start', TJSONObject.Create(['line', 1, 'character', 0]));
-      RangeObj.Add('end', TJSONObject.Create(['line', 1, 'character', 0]));
-      TextEditObj.Add('range', RangeObj);
-      TextEditObj.Add('newText', 'import std.fs;'#10);
-      EditsArr.Add(TextEditObj);
-      ChangesObj.Add(URI, EditsArr);
-      EditObj.Add('changes', ChangesObj);
-      ActionObj.Add('edit', EditObj);
-      Result.Add(ActionObj);
-    end
-    else if (Pos('Timer', DiagMsg) > 0) or (Pos('NewTimer', DiagMsg) > 0) or (Pos('GetNanoseconds', DiagMsg) > 0) then
-    begin
-      ActionObj := TJSONObject.Create;
-      ActionObj.Add('title', 'Add import "std.time;"');
-      ActionObj.Add('kind', 'quickfix');
-      ActionObj.Add('isPreferred', True);
-
-      EditObj := TJSONObject.Create;
-      ChangesObj := TJSONObject.Create;
-      EditsArr := TJSONArray.Create;
-      TextEditObj := TJSONObject.Create;
-      RangeObj := TJSONObject.Create;
-      RangeObj.Add('start', TJSONObject.Create(['line', 1, 'character', 0]));
-      RangeObj.Add('end', TJSONObject.Create(['line', 1, 'character', 0]));
-      TextEditObj.Add('range', RangeObj);
-      TextEditObj.Add('newText', 'import std.time;'#10);
-      EditsArr.Add(TextEditObj);
-      ChangesObj.Add(URI, EditsArr);
-      EditObj.Add('changes', ChangesObj);
-      ActionObj.Add('edit', EditObj);
-      Result.Add(ActionObj);
-    end
-    else if (Pos('Client', DiagMsg) > 0) or (Pos('Server', DiagMsg) > 0) or (Pos('NewClient', DiagMsg) > 0) then
-    begin
-      ActionObj := TJSONObject.Create;
-      ActionObj.Add('title', 'Add import "std.http;"');
-      ActionObj.Add('kind', 'quickfix');
-      ActionObj.Add('isPreferred', True);
-
-      EditObj := TJSONObject.Create;
-      ChangesObj := TJSONObject.Create;
-      EditsArr := TJSONArray.Create;
-      TextEditObj := TJSONObject.Create;
-      RangeObj := TJSONObject.Create;
-      RangeObj.Add('start', TJSONObject.Create(['line', 1, 'character', 0]));
-      RangeObj.Add('end', TJSONObject.Create(['line', 1, 'character', 0]));
-      TextEditObj.Add('range', RangeObj);
-      TextEditObj.Add('newText', 'import std.http;'#10);
-      EditsArr.Add(TextEditObj);
-      ChangesObj.Add(URI, EditsArr);
-      EditObj.Add('changes', ChangesObj);
-      ActionObj.Add('edit', EditObj);
-      Result.Add(ActionObj);
-    end
-    else if (Pos('JsonBuilder', DiagMsg) > 0) or (Pos('ParseJson', DiagMsg) > 0) then
-    begin
-      ActionObj := TJSONObject.Create;
-      ActionObj.Add('title', 'Add import "std.json;"');
-      ActionObj.Add('kind', 'quickfix');
-      ActionObj.Add('isPreferred', True);
-
-      EditObj := TJSONObject.Create;
-      ChangesObj := TJSONObject.Create;
-      EditsArr := TJSONArray.Create;
-      TextEditObj := TJSONObject.Create;
-      RangeObj := TJSONObject.Create;
-      RangeObj.Add('start', TJSONObject.Create(['line', 1, 'character', 0]));
-      RangeObj.Add('end', TJSONObject.Create(['line', 1, 'character', 0]));
-      TextEditObj.Add('range', RangeObj);
-      TextEditObj.Add('newText', 'import std.json;'#10);
-      EditsArr.Add(TextEditObj);
-      ChangesObj.Add(URI, EditsArr);
-      EditObj.Add('changes', ChangesObj);
-      ActionObj.Add('edit', EditObj);
-      Result.Add(ActionObj);
+      VarDecl := TASTVarDecl(ModNode.ModuleVars[I]);
+      if (VarDecl.SourceModule <> '') or (Pos('__', VarDecl.Name) = 1) then Continue;
+      if not VarDecl.IsMutable then
+      begin
+        if VarDecl.TypeName <> '' then DetailStr := 'let: ' + VarDecl.TypeName
+        else DetailStr := 'let';
+      end
+      else
+        DetailStr := VarDecl.TypeName;
+      PushTopSym(MakeLSPDocumentSymbol(VarDecl.Name, DetailStr, 13, VarDecl.Line, VarDecl.Col, VarDecl.EndLine, nil, Lines));
     end;
+
+    // 3. Type declarations
+    for I := 0 to ModNode.Types.Count - 1 do
+    begin
+      if ModNode.Types[I].SourceModule <> '' then Continue;
+
+      if ModNode.Types[I] is TASTRecordDecl then
+      begin
+        RecDecl := TASTRecordDecl(ModNode.Types[I]);
+        ChildArr := TJSONArray.Create;
+        for J := 0 to RecDecl.Fields.Count - 1 do
+        begin
+          RecField := TASTRecordField(RecDecl.Fields[J]);
+          ChildArr.Add(MakeLSPDocumentSymbol(RecField.Name, RecField.TypeName, 8, RecField.Line, RecField.Col, RecField.EndLine, nil, Lines));
+        end;
+        if RecDecl.IsUnion then DetailStr := 'union' else DetailStr := 'record';
+        PushTopSym(MakeLSPDocumentSymbol(RecDecl.Name, DetailStr, 23, RecDecl.Line, RecDecl.Col, RecDecl.EndLine, ChildArr, Lines));
+      end
+      else if ModNode.Types[I] is TASTEnumDecl then
+      begin
+        EnumDecl := TASTEnumDecl(ModNode.Types[I]);
+        ChildArr := TJSONArray.Create;
+        for J := 0 to EnumDecl.Variants.Count - 1 do
+        begin
+          EnumVar := TASTEnumVariant(EnumDecl.Variants[J]);
+          DetailStr := '';
+          if EnumVar.Fields.Count > 0 then
+          begin
+            DetailStr := '(';
+            for K := 0 to EnumVar.Fields.Count - 1 do
+            begin
+              RecField := TASTRecordField(EnumVar.Fields[K]);
+              if K > 0 then DetailStr := DetailStr + ', ';
+              DetailStr := DetailStr + RecField.Name + ': ' + RecField.TypeName;
+            end;
+            DetailStr := DetailStr + ')';
+          end;
+          ChildArr.Add(MakeLSPDocumentSymbol(EnumVar.Name, DetailStr, 22, EnumVar.Line, EnumVar.Col, EnumVar.EndLine, nil, Lines));
+        end;
+        PushTopSym(MakeLSPDocumentSymbol(EnumDecl.Name, 'enum', 10, EnumDecl.Line, EnumDecl.Col, EnumDecl.EndLine, ChildArr, Lines));
+      end
+      else if ModNode.Types[I] is TASTArrayDecl then
+      begin
+        ArrDecl := TASTArrayDecl(ModNode.Types[I]);
+        PushTopSym(MakeLSPDocumentSymbol(ArrDecl.Name, 'array of ' + ArrDecl.ElemType, 18, ArrDecl.Line, ArrDecl.Col, ArrDecl.EndLine, nil, Lines));
+      end
+      else if ModNode.Types[I] is TASTSetDecl then
+      begin
+        SetDecl := TASTSetDecl(ModNode.Types[I]);
+        PushTopSym(MakeLSPDocumentSymbol(SetDecl.Name, 'set', 10, SetDecl.Line, SetDecl.Col, SetDecl.EndLine, nil, Lines));
+      end
+      else if ModNode.Types[I] is TASTSubrangeDecl then
+      begin
+        SubDecl := TASTSubrangeDecl(ModNode.Types[I]);
+        PushTopSym(MakeLSPDocumentSymbol(SubDecl.Name, SubDecl.LowBound + '..' + SubDecl.HighBound, 5, SubDecl.Line, SubDecl.Col, SubDecl.EndLine, nil, Lines));
+      end
+      else if ModNode.Types[I] is TASTMapDecl then
+      begin
+        MapDecl := TASTMapDecl(ModNode.Types[I]);
+        PushTopSym(MakeLSPDocumentSymbol(MapDecl.Name, 'map<' + MapDecl.KeyType + ', ' + MapDecl.ValType + '>', 19, MapDecl.Line, MapDecl.Col, MapDecl.EndLine, nil, Lines));
+      end
+      else if ModNode.Types[I] is TASTTypeAliasDecl then
+      begin
+        AliasDecl := TASTTypeAliasDecl(ModNode.Types[I]);
+        PushTopSym(MakeLSPDocumentSymbol(AliasDecl.Name, '= ' + AliasDecl.TargetType, 5, AliasDecl.Line, AliasDecl.Col, AliasDecl.EndLine, nil, Lines));
+      end;
+    end;
+
+    // 4. Traits
+    for I := 0 to ModNode.Traits.Count - 1 do
+    begin
+      TraitDecl := TASTTraitDecl(ModNode.Traits[I]);
+      if TraitDecl.SourceModule <> '' then Continue;
+      ChildArr := TJSONArray.Create;
+      for J := 0 to TraitDecl.Methods.Count - 1 do
+      begin
+        MethodNode := TASTFunction(TraitDecl.Methods[J]);
+        ChildArr.Add(MakeLSPDocumentSymbol(MethodNode.Name, FormatOutlineRoutineDetail(MethodNode), 6, MethodNode.Line, MethodNode.Col, MethodNode.EndLine, nil, Lines));
+      end;
+      PushTopSym(MakeLSPDocumentSymbol(TraitDecl.Name, 'trait', 11, TraitDecl.Line, TraitDecl.Col, TraitDecl.EndLine, ChildArr, Lines));
+    end;
+
+    // 5. Impls
+    for I := 0 to ModNode.Impls.Count - 1 do
+    begin
+      ImplDecl := TASTImplDecl(ModNode.Impls[I]);
+      if ImplDecl.SourceModule <> '' then Continue;
+      if ImplDecl.TraitName <> '' then
+        ImplName := 'impl ' + ImplDecl.TraitName + ' for ' + ImplDecl.TargetTypeName
+      else
+        ImplName := 'impl ' + ImplDecl.TargetTypeName;
+      ChildArr := TJSONArray.Create;
+      if ImplDecl.Methods.Count > 0 then
+      begin
+        for J := 0 to ImplDecl.Methods.Count - 1 do
+        begin
+          MethodNode := TASTFunction(ImplDecl.Methods[J]);
+          MethodName := MethodNode.OriginalName;
+          if MethodName = '' then MethodName := MethodNode.Name;
+          GrandChildren := TJSONArray.Create;
+          AppendRoutineChildren(MethodNode, GrandChildren);
+          ChildArr.Add(MakeLSPDocumentSymbol(MethodName, FormatOutlineRoutineDetail(MethodNode), 6, MethodNode.Line, MethodNode.Col, MethodNode.EndLine, GrandChildren, Lines));
+        end;
+      end
+      else
+      begin
+        // Fallback if using a TypeChecker-mutated AST where Impl methods were moved into Functions
+        for J := 0 to ModNode.Functions.Count - 1 do
+        begin
+          MethodNode := TASTFunction(ModNode.Functions[J]);
+          if (MethodNode.SourceModule = '') and (MethodNode.OriginalName <> '') and
+             (MethodNode.Line >= ImplDecl.Line) and (MethodNode.Line <= ImplDecl.EndLine) then
+          begin
+            GrandChildren := TJSONArray.Create;
+            AppendRoutineChildren(MethodNode, GrandChildren);
+            ChildArr.Add(MakeLSPDocumentSymbol(MethodNode.OriginalName, FormatOutlineRoutineDetail(MethodNode), 6, MethodNode.Line, MethodNode.Col, MethodNode.EndLine, GrandChildren, Lines));
+          end;
+        end;
+      end;
+      PushTopSym(MakeLSPDocumentSymbol(ImplName, '', 5, ImplDecl.Line, ImplDecl.Col, ImplDecl.EndLine, ChildArr, Lines));
+    end;
+
+    // 6. Functions & Procedures
+    for I := 0 to ModNode.Functions.Count - 1 do
+    begin
+      Func := TASTFunction(ModNode.Functions[I]);
+      if (Func.SourceModule <> '') or (Func.OriginalName <> '') then Continue;
+      ChildArr := TJSONArray.Create;
+      AppendRoutineChildren(Func, ChildArr);
+      PushTopSym(MakeLSPDocumentSymbol(Func.Name, FormatOutlineRoutineDetail(Func), 12, Func.Line, Func.Col, Func.EndLine, ChildArr, Lines));
+    end;
+
+    // 7. Program Main block
+    if Assigned(ModNode.ProgramBlock) and (ModNode.ProgramBlock.SourceModule = '') then
+    begin
+      ProgBlock := ModNode.ProgramBlock;
+      ChildArr := TJSONArray.Create;
+      for I := 0 to ProgBlock.LocalVars.Count - 1 do
+        AddVarDeclSymbol(TASTVarDecl(ProgBlock.LocalVars[I]), ChildArr, Lines);
+      CollectStmtVarSymbols(ProgBlock.Body, ChildArr, Lines);
+      PushTopSym(MakeLSPDocumentSymbol('program ' + ProgBlock.Name, 'program', 2, ProgBlock.Line, ProgBlock.Col, ProgBlock.EndLine, ChildArr, Lines));
+    end;
+
+    // Sort top-level symbols in ascending source line order
+    for I := 0 to TopSyms.Count - 2 do
+      for J := I + 1 to TopSyms.Count - 1 do
+        if TopLines[J] < TopLines[I] then
+        begin
+          TmpLine := TopLines[I];
+          TopLines[I] := TopLines[J];
+          TopLines[J] := TmpLine;
+          TmpObj := TJSONObject(TopSyms[I]);
+          TopSyms[I] := TopSyms[J];
+          TopSyms[J] := TmpObj;
+        end;
+
+    for I := 0 to TopSyms.Count - 1 do
+      Result.Add(TJSONObject(TopSyms[I]));
+    TopSyms.Clear;
+  finally
+    for I := 0 to TopSyms.Count - 1 do
+      TJSONObject(TopSyms[I]).Free;
+    TopSyms.Free;
+    Lines.Free;
+    if Assigned(TempMod) then TempMod.Free;
   end;
 end;
 
@@ -1534,6 +2040,7 @@ begin
 
           Caps.Add('hoverProvider', True);
           Caps.Add('definitionProvider', True);
+          Caps.Add('documentSymbolProvider', True);
           Caps.Add('documentFormattingProvider', True);
           Caps.Add('renameProvider', True);
           Caps.Add('codeActionProvider', True);
@@ -1596,6 +2103,11 @@ begin
         else if Method = 'textDocument/definition' then
         begin
           ResultData := HandleDefinition(Params);
+          SendLSPResponse(Id, ResultData);
+        end
+        else if Method = 'textDocument/documentSymbol' then
+        begin
+          ResultData := HandleDocumentSymbol(Params);
           SendLSPResponse(Id, ResultData);
         end
         else if Method = 'textDocument/formatting' then

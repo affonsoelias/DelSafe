@@ -174,7 +174,8 @@ function startLSPServer(context) {
                     textDocument: {
                         completion: {},
                         hover: {},
-                        definition: {}
+                        definition: {},
+                        documentSymbol: { hierarchicalDocumentSymbolSupport: true }
                     }
                 }
             }
@@ -200,6 +201,50 @@ function startLSPServer(context) {
     } catch (e) {
         console.error('[DelSafe LSP] Failed to start server process:', e);
     }
+}
+
+/**
+ * Converts a 1-based LSP DocumentSymbol recursively into a VS Code DocumentSymbol.
+ */
+function toVSCodeDocumentSymbol(sym) {
+    const startLine = Math.max(0, (sym.range && sym.range.start && sym.range.start.line) || 0);
+    const startChar = Math.max(0, (sym.range && sym.range.start && sym.range.start.character) || 0);
+    const endLine = Math.max(startLine, (sym.range && sym.range.end && sym.range.end.line) || startLine);
+    const endChar = Math.max(
+        endLine === startLine ? startChar + 1 : 0,
+        (sym.range && sym.range.end && sym.range.end.character) || 0
+    );
+    const fullRange = new vscode.Range(startLine, startChar, endLine, endChar);
+
+    const selRaw = sym.selectionRange || sym.range;
+    let selStartLine = Math.max(startLine, (selRaw && selRaw.start && selRaw.start.line) || startLine);
+    let selStartChar = Math.max(0, (selRaw && selRaw.start && selRaw.start.character) || startChar);
+    if (selStartLine > endLine) selStartLine = endLine;
+    if (selStartLine === startLine && selStartChar < startChar) selStartChar = startChar;
+
+    let selEndLine = Math.max(selStartLine, (selRaw && selRaw.end && selRaw.end.line) || selStartLine);
+    if (selEndLine > endLine) selEndLine = endLine;
+    let selEndChar = Math.max(
+        selEndLine === selStartLine ? selStartChar + 1 : 0,
+        (selRaw && selRaw.end && selRaw.end.character) || selStartChar + 1
+    );
+    if (selEndLine === endLine && selEndChar > endChar) selEndChar = endChar;
+    if (selEndLine === selStartLine && selEndChar < selStartChar) selStartChar = selEndChar;
+
+    const selRange = new vscode.Range(selStartLine, selStartChar, selEndLine, selEndChar);
+    // LSP SymbolKind is 1-based; vscode.SymbolKind is 0-based.
+    const kind = Math.max(0, Math.min(25, ((sym.kind || 13) - 1)));
+    const ds = new vscode.DocumentSymbol(
+        sym.name || '<anonymous>',
+        sym.detail || '',
+        kind,
+        fullRange,
+        selRange
+    );
+    if (Array.isArray(sym.children) && sym.children.length > 0) {
+        ds.children = sym.children.map(toVSCodeDocumentSymbol);
+    }
+    return ds;
 }
 
 /**
@@ -324,6 +369,18 @@ function activate(context) {
                         res.range.end.character
                     )
                 );
+            }
+        }),
+
+        // Outline / Breadcrumbs / Go-to-Symbol provider (DocumentSymbolProvider)
+        vscode.languages.registerDocumentSymbolProvider('delsafe', {
+            async provideDocumentSymbols(document) {
+                const res = await requestLSP('textDocument/documentSymbol', {
+                    textDocument: { uri: document.uri.toString() }
+                });
+
+                if (!Array.isArray(res)) return [];
+                return res.map(toVSCodeDocumentSymbol);
             }
         }),
 

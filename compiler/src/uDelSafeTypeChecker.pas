@@ -7,7 +7,8 @@ interface
 uses
   SysUtils, Classes,
   uDelSafeAST,
-  uDelSafeSymbols;
+  uDelSafeSymbols,
+  uDelSafeDiagnostics;
 
 type
   PTraitImplInfo = ^TTraitImplInfo;
@@ -39,8 +40,12 @@ type
     FSpawnCounter: Integer;
     FFreestanding: Boolean;
     FInDirectUnionAssignTarget: Boolean;
+    FDiagnostics: TDiagnosticsBag;
+    FSourceFile: string;
+    FSourceText: string;
 
     procedure Error(const ACode, AMsg: string; ALine, ACol: Integer);
+    procedure RecordTypeError(E: EDelSafeTypeError);
     procedure CheckFreestandingType(const AType: string; ALine, ACol: Integer);
     function IsSpanType(const AType: string; out ElemType: string): Boolean;
     function ExprUsesTypeLayout(Expr: TASTExpr): Boolean;
@@ -130,6 +135,9 @@ type
     procedure CheckModule(AModule: TASTModule);
     property Symbols: TSymbolTable read FSymbols;
     property Freestanding: Boolean read FFreestanding write FFreestanding;
+    property Diagnostics: TDiagnosticsBag read FDiagnostics write FDiagnostics;
+    property SourceFile: string read FSourceFile write FSourceFile;
+    property SourceText: string read FSourceText write FSourceText;
   end;
 
 implementation
@@ -157,6 +165,9 @@ begin
   FSpawnCounter := 0;
   FFreestanding := False;
   FInDirectUnionAssignTarget := False;
+  FDiagnostics := nil;
+  FSourceFile := '';
+  FSourceText := '';
 end;
 
 destructor TDelSafeTypeChecker.Destroy;
@@ -173,6 +184,24 @@ end;
 procedure TDelSafeTypeChecker.Error(const ACode, AMsg: string; ALine, ACol: Integer);
 begin
   raise EDelSafeTypeError.Create(ACode, AMsg, ALine, ACol);
+end;
+
+procedure TDelSafeTypeChecker.RecordTypeError(E: EDelSafeTypeError);
+var
+  ErrFile, SrcText: string;
+begin
+  if (not Assigned(FDiagnostics)) or FDiagnostics.IsFull then Exit;
+  ErrFile := FSourceFile;
+  SrcText := FSourceText;
+  if (FCurrentSourceModule <> '') and Assigned(FModule) and Assigned(FModule.ModuleFiles) then
+  begin
+    if FModule.ModuleFiles.Values[FCurrentSourceModule] <> '' then
+    begin
+      ErrFile := FModule.ModuleFiles.Values[FCurrentSourceModule];
+      SrcText := '';
+    end;
+  end;
+  FDiagnostics.Add(BuildEnrichedDiagnostic(E.Code, E.Message, ErrFile, SrcText, E.Line, E.Col, 0, 0, FModule, FSymbols));
 end;
 
 procedure TDelSafeTypeChecker.CheckFreestandingType(const AType: string; ALine, ACol: Integer);
@@ -6023,21 +6052,39 @@ begin
     // Register parameters in function scope
     for I := 0 to Func.Params.Count - 1 do
     begin
-      Param := TASTParam(Func.Params[I]);
-      if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
-        Param.TypeName := NormalizeTypeName(Param.TypeName);
-      if not FSymbols.ResolveType(Param.TypeName) then
-        Error('E0412', Format('Type "%s" of parameter "%s" not found', [Param.TypeName, Param.Name]), Param.Line, Param.Col);
-      if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
-        CheckFreestandingType(Param.TypeName, Param.Line, Param.Col);
-      FSymbols.Define(TSymbol.Create(Param.Name, skVariable, Param.TypeName, Param.Line, Param.Col, Param.Ownership = owMutBorrow, Param.Ownership));
+      try
+        Param := TASTParam(Func.Params[I]);
+        if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
+          Param.TypeName := NormalizeTypeName(Param.TypeName);
+        if not FSymbols.ResolveType(Param.TypeName) then
+          Error('E0412', Format('Type "%s" of parameter "%s" not found', [Param.TypeName, Param.Name]), Param.Line, Param.Col);
+        if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
+          CheckFreestandingType(Param.TypeName, Param.Line, Param.Col);
+        FSymbols.Define(TSymbol.Create(Param.Name, skVariable, Param.TypeName, Param.Line, Param.Col, Param.Ownership = owMutBorrow, Param.Ownership));
+      except
+        on E: EDelSafeTypeError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordTypeError(E);
+          if FDiagnostics.IsFull then Exit;
+        end;
+      end;
     end;
 
     // Require contracts
     for I := 0 to Func.Requires.Count - 1 do
     begin
-      if CheckExpr(TASTExpr(Func.Requires[I])) <> 'Bool' then
-        Error('E0308', '"require" contract expression must be of type Bool', Func.Line, Func.Col);
+      try
+        if CheckExpr(TASTExpr(Func.Requires[I])) <> 'Bool' then
+          Error('E0308', '"require" contract expression must be of type Bool', Func.Line, Func.Col);
+      except
+        on E: EDelSafeTypeError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordTypeError(E);
+          if FDiagnostics.IsFull then Exit;
+        end;
+      end;
     end;
 
     // Ensure contracts (with access to special "result" variable when non-Void)
@@ -6049,8 +6096,17 @@ begin
           FSymbols.Define(TSymbol.Create('result', skVariable, Func.ReturnType, Func.Line, Func.Col, False));
         for I := 0 to Func.Ensures.Count - 1 do
         begin
-          if CheckExpr(TASTExpr(Func.Ensures[I])) <> 'Bool' then
-            Error('E0308', '"ensure" contract expression must be of type Bool', Func.Line, Func.Col);
+          try
+            if CheckExpr(TASTExpr(Func.Ensures[I])) <> 'Bool' then
+              Error('E0308', '"ensure" contract expression must be of type Bool', Func.Line, Func.Col);
+          except
+            on E: EDelSafeTypeError do
+            begin
+              if not Assigned(FDiagnostics) then raise;
+              RecordTypeError(E);
+              if FDiagnostics.IsFull then Exit;
+            end;
+          end;
         end;
       finally
         FSymbols.LeaveScope;
@@ -6063,16 +6119,48 @@ begin
 
     // Register local variables
     for I := 0 to Func.LocalVars.Count - 1 do
-      CheckVarDecl(TASTVarDecl(Func.LocalVars[I]));
+    begin
+      try
+        CheckVarDecl(TASTVarDecl(Func.LocalVars[I]));
+      except
+        on E: EDelSafeTypeError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordTypeError(E);
+          if FDiagnostics.IsFull then Exit;
+        end;
+      end;
+    end;
 
     // Type-check function body
     for I := 0 to Func.Body.Count - 1 do
-      CheckStmt(TASTStmt(Func.Body[I]));
+    begin
+      try
+        CheckStmt(TASTStmt(Func.Body[I]));
+      except
+        on E: EDelSafeTypeError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordTypeError(E);
+          if FDiagnostics.IsFull then Exit;
+        end;
+      end;
+    end;
 
     // Verify guaranteed return on all paths for functions (not procedures / templates)
     if (not Func.IsProcedure) and (Func.GenericParams.Count = 0) and (Func.GenericParam = '') and (not StmtListAlwaysReturns(Func.Body)) then
-      Error('E0308', Format('Not all code paths in function "%s" return a value of type "%s"',
-        [Func.Name, Func.ReturnType]), Func.Line, Func.Col);
+    begin
+      try
+        Error('E0308', Format('Not all code paths in function "%s" return a value of type "%s"',
+          [Func.Name, Func.ReturnType]), Func.Line, Func.Col);
+      except
+        on E: EDelSafeTypeError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordTypeError(E);
+        end;
+      end;
+    end;
   finally
     FSymbols.LeaveScope;
     FCurrentFunction := nil;
@@ -6086,10 +6174,32 @@ begin
   FSymbols.EnterScope;
   try
     for I := 0 to Prog.LocalVars.Count - 1 do
-      CheckVarDecl(TASTVarDecl(Prog.LocalVars[I]));
+    begin
+      try
+        CheckVarDecl(TASTVarDecl(Prog.LocalVars[I]));
+      except
+        on E: EDelSafeTypeError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordTypeError(E);
+          if FDiagnostics.IsFull then Exit;
+        end;
+      end;
+    end;
 
     for I := 0 to Prog.Body.Count - 1 do
-      CheckStmt(TASTStmt(Prog.Body[I]));
+    begin
+      try
+        CheckStmt(TASTStmt(Prog.Body[I]));
+      except
+        on E: EDelSafeTypeError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordTypeError(E);
+          if FDiagnostics.IsFull then Exit;
+        end;
+      end;
+    end;
   finally
     FSymbols.LeaveScope;
   end;
@@ -6632,21 +6742,41 @@ var
 begin
   FModule := AModule;
   FCurrentSourceModule := '';
-  RegisterConstants(AModule, False);
-  RegisterTypes(AModule);
-  RegisterConstants(AModule, True);
-  NormalizeModuleSignatures(AModule);
-  RegisterTraits(AModule);
-  RegisterImpls(AModule);
-  RegisterFunctions(AModule);
+  if (FSourceFile = '') and Assigned(AModule) and (AModule.SourceFile <> '') then
+    FSourceFile := AModule.SourceFile;
+  try
+    RegisterConstants(AModule, False);
+    RegisterTypes(AModule);
+    RegisterConstants(AModule, True);
+    NormalizeModuleSignatures(AModule);
+    RegisterTraits(AModule);
+    RegisterImpls(AModule);
+    RegisterFunctions(AModule);
+  except
+    on E: EDelSafeTypeError do
+    begin
+      if not Assigned(FDiagnostics) then raise;
+      RecordTypeError(E);
+      if FDiagnostics.IsFull then Exit;
+    end;
+  end;
 
   for I := 0 to AModule.ModuleVars.Count - 1 do
   begin
     VD := TASTVarDecl(AModule.ModuleVars[I]);
-    if FFreestanding and (VD.SourceModule = '') and Assigned(VD.InitialExpr) then
-      Error('E0950', Format('Module-level variable initializer on "%s" requires runtime initialization; initialize inside an explicit Init procedure in --freestanding mode', [VD.Name]), VD.Line, VD.Col);
-    FCurrentSourceModule := VD.SourceModule;
-    CheckVarDecl(VD);
+    try
+      if FFreestanding and (VD.SourceModule = '') and Assigned(VD.InitialExpr) then
+        Error('E0950', Format('Module-level variable initializer on "%s" requires runtime initialization; initialize inside an explicit Init procedure in --freestanding mode', [VD.Name]), VD.Line, VD.Col);
+      FCurrentSourceModule := VD.SourceModule;
+      CheckVarDecl(VD);
+    except
+      on E: EDelSafeTypeError do
+      begin
+        if not Assigned(FDiagnostics) then raise;
+        RecordTypeError(E);
+        if FDiagnostics.IsFull then Exit;
+      end;
+    end;
   end;
   FCurrentSourceModule := '';
 
@@ -6655,21 +6785,65 @@ begin
   begin
     Func := TASTFunction(AModule.Functions[I]);
     if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') and (not Func.IsInterfaceDecl) then
-      CheckFunction(Func);
+    begin
+      try
+        CheckFunction(Func);
+      except
+        on E: EDelSafeTypeError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordTypeError(E);
+          if FDiagnostics.IsFull then Exit;
+        end;
+      end;
+    end;
     Inc(I);
   end;
 
   if (AModule.InitBody.Count > 0) or (AModule.FiniBody.Count > 0) then
   begin
     if FFreestanding then
-      Error('E0950', '"initialization"/"finalization" sections require FPC unit initialization and are forbidden in --freestanding mode', AModule.Line, AModule.Col);
+    begin
+      try
+        Error('E0950', '"initialization"/"finalization" sections require FPC unit initialization and are forbidden in --freestanding mode', AModule.Line, AModule.Col);
+      except
+        on E: EDelSafeTypeError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordTypeError(E);
+          if FDiagnostics.IsFull then Exit;
+        end;
+      end;
+    end;
     FCurrentSourceModule := AModule.Name;
     FSymbols.EnterScope;
     try
       for I := 0 to AModule.InitBody.Count - 1 do
-        CheckStmt(TASTStmt(AModule.InitBody[I]));
+      begin
+        try
+          CheckStmt(TASTStmt(AModule.InitBody[I]));
+        except
+          on E: EDelSafeTypeError do
+          begin
+            if not Assigned(FDiagnostics) then raise;
+            RecordTypeError(E);
+            if FDiagnostics.IsFull then Exit;
+          end;
+        end;
+      end;
       for I := 0 to AModule.FiniBody.Count - 1 do
-        CheckStmt(TASTStmt(AModule.FiniBody[I]));
+      begin
+        try
+          CheckStmt(TASTStmt(AModule.FiniBody[I]));
+        except
+          on E: EDelSafeTypeError do
+          begin
+            if not Assigned(FDiagnostics) then raise;
+            RecordTypeError(E);
+            if FDiagnostics.IsFull then Exit;
+          end;
+        end;
+      end;
     finally
       FSymbols.LeaveScope;
       FCurrentSourceModule := '';
@@ -6677,7 +6851,17 @@ begin
   end;
 
   if Assigned(AModule.ProgramBlock) then
-    CheckProgramBlock(AModule.ProgramBlock);
+  begin
+    try
+      CheckProgramBlock(AModule.ProgramBlock);
+    except
+      on E: EDelSafeTypeError do
+      begin
+        if not Assigned(FDiagnostics) then raise;
+        RecordTypeError(E);
+      end;
+    end;
+  end;
 end;
 
 end.

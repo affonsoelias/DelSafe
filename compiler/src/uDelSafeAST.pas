@@ -15,6 +15,7 @@ type
   public
     Line: Integer;
     Col: Integer;
+    EndLine: Integer;
     IsPublic: Boolean;
     HasExplicitVis: Boolean;
     SourceModule: string;
@@ -666,6 +667,7 @@ begin
   inherited Create;
   Line := ALine;
   Col := ACol;
+  EndLine := ALine;
   IsPublic := True;
   HasExplicitVis := False;
   SourceModule := '';

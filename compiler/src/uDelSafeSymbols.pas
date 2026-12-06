@@ -40,6 +40,7 @@ type
     function ResolveLocal(const AName: string): TSymbol;
     function ResolveType(const AName: string): TSymbol;
     property Parent: TScope read FParent;
+    property Symbols: TFPList read FSymbols;
   end;
 
   TSymbolTable = class

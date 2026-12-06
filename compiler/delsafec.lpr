@@ -32,7 +32,8 @@ uDelSafeProfiler,
 uDelSafeCfg,
 uDelSafeUpgrade,
 uDelSafeFuzzer,
-uDelSafeBindgen;
+uDelSafeBindgen,
+uDelSafeDiagnostics;
 
 Procedure PrintBanner;
 Begin
@@ -63,6 +64,7 @@ Begin
   WriteLn('  profile <file>    Run profiling and memory audit (--runs=N, --json)');
   WriteLn('  fuzz <file.dels>  Build and run C99 fuzz harness (--replay, --corpus=<dir>, --time=N)');
   WriteLn('  lint [path]       Run static code quality analysis (--fix, --json, --ptr-style=both|intrinsic|cast)');
+  WriteLn('  fix <file|dir>    Automatically apply machine-applicable compiler fixes (--dry-run)');
   WriteLn('  fmt [path]        Format DelSafe code according to canonical rules (--check for CI/CD)');
   WriteLn('  doc [path]        Generate canonical project documentation (HTML, Markdown, and Doctests)');
   WriteLn('  emit-header <file> Generate ANSI C/C++-compatible C header (.h)');
@@ -134,10 +136,10 @@ Begin
   WriteLn('  --opt, -O         Enable AST optimizer (Constant Folding and Dead Code Elimination)');
   WriteLn('  --dump-tokens     Display the Lexer token list');
   WriteLn('  --dump-ast        Display the Abstract Syntax Tree (AST)');
-  WriteLn(
-
-'  --emit-json-diag  Generate error diagnostic report in JSON format for AI'
-  );
+  WriteLn('  --emit-json-diag  Generate structured JSON diagnostics (v2.0)');
+  WriteLn('  --explain <CODE>  Display detailed explanation and examples for an error code (or "list")');
+  WriteLn('  --no-color        Disable ANSI terminal colors in error snippets (or set NO_COLOR=1)');
+  WriteLn('  --max-errors=N    Maximum errors to report per compilation pass (default: 20)');
   WriteLn(
 
  '  --lsp             Start the language server (Language Server Protocol)'
@@ -266,6 +268,78 @@ Var
   GlobalSanitizeNotePrinted: Boolean = False;
   GlobalDebugMode: Boolean = False;
   GlobalNoLineDirectives: Boolean = False;
+  GlobalNoColor: Boolean = False;
+  GlobalMaxErrors: Integer = 20;
+  GlobalLastDiagnostics: TDiagnosticsBag = nil;
+  GlobalLastSourceFile: string = '';
+  GlobalLastSourceText: string = '';
+
+Function ShouldUseColor: Boolean;
+Begin
+  Result := (Not GlobalNoColor) And (GetEnvironmentVariable('NO_COLOR') = '');
+End;
+
+Procedure ResetLastDiagnostics(Const SrcFile, SrcText: String);
+Begin
+  If Assigned(GlobalLastDiagnostics) Then
+    FreeAndNil(GlobalLastDiagnostics);
+  GlobalLastDiagnostics := TDiagnosticsBag.Create(GlobalMaxErrors);
+  GlobalLastSourceFile := SrcFile;
+  GlobalLastSourceText := SrcText;
+End;
+
+Procedure ReportCLIException(E: Exception; Const FallbackFile: String; UseJSON: Boolean);
+Var
+  Bag: TDiagnosticsBag;
+  OwnBag: Boolean;
+  Diag: TDelSafeDiagnostic;
+  SrcFile, SrcText, ErrCode: string;
+Begin
+  SrcFile := GlobalLastSourceFile;
+  If SrcFile = '' Then SrcFile := FallbackFile;
+  SrcText := GlobalLastSourceText;
+
+  If (E Is EDelSafeDiagnosticBatch) And Assigned(GlobalLastDiagnostics) And GlobalLastDiagnostics.HasErrors Then
+  Begin
+    Bag := GlobalLastDiagnostics;
+    OwnBag := False;
+  End
+  Else
+  Begin
+    Bag := TDiagnosticsBag.Create(1);
+    OwnBag := True;
+    If E Is EDelSafeBorrowError Then
+      Diag := BuildEnrichedDiagnostic(EDelSafeBorrowError(E).Code, E.Message, SrcFile, SrcText,
+        EDelSafeBorrowError(E).Line, EDelSafeBorrowError(E).Col,
+        EDelSafeBorrowError(E).MovedLine, EDelSafeBorrowError(E).MovedCol)
+    Else If E Is EDelSafeTypeError Then
+      Diag := BuildEnrichedDiagnostic(EDelSafeTypeError(E).Code, E.Message, SrcFile, SrcText,
+        EDelSafeTypeError(E).Line, EDelSafeTypeError(E).Col)
+    Else If E Is EDelSafeParserError Then
+      Diag := BuildEnrichedDiagnostic('E0001', E.Message, SrcFile, SrcText,
+        EDelSafeParserError(E).Line, EDelSafeParserError(E).Col)
+    Else If E Is EDelSafeLexerError Then
+      Diag := BuildEnrichedDiagnostic('E0000', E.Message, SrcFile, SrcText,
+        EDelSafeLexerError(E).Line, EDelSafeLexerError(E).Col)
+    Else
+    Begin
+      ErrCode := 'E9999';
+      If Pos('E0005', E.Message) > 0 Then ErrCode := 'E0005';
+      Diag := BuildEnrichedDiagnostic(ErrCode, E.Message, SrcFile, SrcText, 1 + GlobalLineOffset, 1);
+    End;
+    Bag.Add(Diag);
+  End;
+
+  Try
+    If UseJSON Then
+      WriteLn(GenerateJSONDiagnosticsBag(Bag))
+    Else
+      Write(ErrOutput, RenderDiagnosticsBag(Bag, ShouldUseColor, SrcText));
+  Finally
+    If OwnBag Then
+      Bag.Free;
+  End;
+End;
 
 Function NormalizeSanitizeMode(Const RawMode: String): String;
 Var
@@ -303,6 +377,7 @@ Begin
   FreeAndNil(GlobalExtraCFlags);
   FreeAndNil(GlobalSystemLibs);
   FreeAndNil(GlobalPascalPackages);
+  FreeAndNil(GlobalLastDiagnostics);
 End;
 
 Function ParsePathFlag(Const Arg: String; Var I: Integer): Boolean;
@@ -527,6 +602,21 @@ Begin
   Else If (Arg = '--no-line-directives') Then
   Begin
     GlobalNoLineDirectives := True;
+  End
+  Else If (Arg = '--no-color') Or (Arg = '--color=never') Then
+  Begin
+    GlobalNoColor := True;
+  End
+  Else If Pos('--max-errors=', Arg) = 1 Then
+  Begin
+    GlobalMaxErrors := StrToIntDef(Copy(Arg, 14, Length(Arg)), 20);
+    If GlobalMaxErrors < 1 Then GlobalMaxErrors := 1;
+  End
+  Else If (Arg = '--max-errors') And (I + 1 <= ParamCount) Then
+  Begin
+    Inc(I);
+    GlobalMaxErrors := StrToIntDef(ParamStr(I), 20);
+    If GlobalMaxErrors < 1 Then GlobalMaxErrors := 1;
   End
   Else
     Result := False;
@@ -1300,6 +1390,10 @@ Begin
   End;
 
   Source := LoadFileContent(SourceFile);
+  If GlobalSourceFileDisplay <> '' Then
+    ResetLastDiagnostics(GlobalSourceFileDisplay, Source)
+  Else
+    ResetLastDiagnostics(SourceFile, Source);
   Lexer := TDelSafeLexer.Create(Source, 1 + GlobalLineOffset);
   Parser := TDelSafeParser.Create(Lexer);
   Try
@@ -1352,23 +1446,35 @@ If Not SilentBanner Then
   WriteLn(Format('[1/4] Syntax Analysis of "%s": OK', [ExtractFileName(
           SourceFile)]));
 
-// 2. Type Checking and Semantics
+// 2. Type Checking and Semantics (Multi-Error Recovery)
 TypeChecker := TDelSafeTypeChecker.Create;
 Try
   TypeChecker.Freestanding := GlobalFreestanding;
+  TypeChecker.Diagnostics := GlobalLastDiagnostics;
+  TypeChecker.SourceFile := GlobalLastSourceFile;
+  TypeChecker.SourceText := Source;
   TypeChecker.CheckModule(ModuleNode);
   If Not SilentBanner Then
-    WriteLn('[2/4] Type Checking: OK (0 errors)');
+    If Not GlobalLastDiagnostics.HasErrors Then
+      WriteLn('[2/4] Type Checking: OK (0 errors)');
 
   // 3. Ownership Verification (Borrow Checker)
   BorrowChecker := TDelSafeBorrowChecker.Create(TypeChecker.Symbols);
   Try
-    BorrowChecker.CheckModule(ModuleNode);
+    BorrowChecker.Diagnostics := GlobalLastDiagnostics;
+    BorrowChecker.SourceFile := GlobalLastSourceFile;
+    BorrowChecker.SourceText := Source;
+    If Not GlobalLastDiagnostics.IsFull Then
+      BorrowChecker.CheckModule(ModuleNode);
     If Not SilentBanner Then
-      WriteLn('[3/4] Ownership Check (Borrow Checker): OK (0 errors)');
+      If Not GlobalLastDiagnostics.HasErrors Then
+        WriteLn('[3/4] Ownership Check (Borrow Checker): OK (0 errors)');
   Finally
     BorrowChecker.Free;
-End;
+  End;
+
+  If GlobalLastDiagnostics.HasErrors Then
+    raise EDelSafeDiagnosticBatch.Create(GlobalLastDiagnostics.CombinedMessage);
 Finally
   TypeChecker.Free;
 End;
@@ -1859,6 +1965,10 @@ Var
 Begin
   ModuleNode := nil;
   Source := LoadFileContent(SourceFile);
+  If GlobalSourceFileDisplay <> '' Then
+    ResetLastDiagnostics(GlobalSourceFileDisplay, Source)
+  Else
+    ResetLastDiagnostics(SourceFile, Source);
   Lexer := TDelSafeLexer.Create(Source, 1 + GlobalLineOffset);
   Parser := TDelSafeParser.Create(Lexer);
   Try
@@ -1898,13 +2008,22 @@ Begin
     TypeChecker := TDelSafeTypeChecker.Create;
     Try
       TypeChecker.Freestanding := Freestanding;
+      TypeChecker.Diagnostics := GlobalLastDiagnostics;
+      TypeChecker.SourceFile := GlobalLastSourceFile;
+      TypeChecker.SourceText := Source;
       TypeChecker.CheckModule(ModuleNode);
       BorrowChecker := TDelSafeBorrowChecker.Create(TypeChecker.Symbols);
       Try
-        BorrowChecker.CheckModule(ModuleNode);
+        BorrowChecker.Diagnostics := GlobalLastDiagnostics;
+        BorrowChecker.SourceFile := GlobalLastSourceFile;
+        BorrowChecker.SourceText := Source;
+        If Not GlobalLastDiagnostics.IsFull Then
+          BorrowChecker.CheckModule(ModuleNode);
       Finally
         BorrowChecker.Free;
       End;
+      If GlobalLastDiagnostics.HasErrors Then
+        raise EDelSafeDiagnosticBatch.Create(GlobalLastDiagnostics.CombinedMessage);
     Finally
       TypeChecker.Free;
     End;
@@ -2258,6 +2377,10 @@ Begin
   OutHeader := '';
   ModuleNode := nil;
   Source := LoadFileContent(SourceFile);
+  If GlobalSourceFileDisplay <> '' Then
+    ResetLastDiagnostics(GlobalSourceFileDisplay, Source)
+  Else
+    ResetLastDiagnostics(SourceFile, Source);
   Lexer := TDelSafeLexer.Create(Source, 1 + GlobalLineOffset);
   Parser := TDelSafeParser.Create(Lexer);
   Try
@@ -3476,6 +3599,228 @@ Begin
   End;
 End;
 
+Procedure HandleExplainCommand(Const RawCode: String);
+Var
+  CodeStr, Expl: string;
+Begin
+  CodeStr := UpperCase(Trim(RawCode));
+  If (CodeStr = '') Or (CodeStr = 'LIST') Or (CodeStr = '--LIST') Then
+  Begin
+    WriteLn(ListSupportedErrorCodes);
+    Exit;
+  End;
+  Expl := GetErrorExplanation(CodeStr);
+  If Expl = '' Then
+  Begin
+    WriteLn(ErrOutput, Format('Unknown error code "%s". Run `delsafec --explain list` to see supported codes.', [CodeStr]));
+    Halt(1);
+  End;
+  WriteLn(Expl);
+End;
+
+Procedure HandleFixCommand;
+Var
+  I, Pass, AppliedThisPass, TotalApplied: Integer;
+  Arg, TargetPath, Summary, SourceText: string;
+  DryRun: Boolean;
+  ProjConfig: TDelSafeProjectConfig;
+  Bag: TDiagnosticsBag;
+  Lexer: TDelSafeLexer;
+  Parser: TDelSafeParser;
+  ModuleNode: TASTModule;
+  Visited: TStringList;
+  TypeChecker: TDelSafeTypeChecker;
+  BorrowChecker: TDelSafeBorrowChecker;
+  MaxPasses: Integer;
+Begin
+  TargetPath := '';
+  DryRun := False;
+  I := 2;
+  While I <= ParamCount Do
+  Begin
+    Arg := ParamStr(I);
+    If ParsePathFlag(Arg, I) Then
+      // Consumed
+    Else If (Arg = '--dry-run') Or (Arg = '-n') Then
+      DryRun := True
+    Else If (Length(Arg) > 0) And (Arg[1] <> '-') And (TargetPath = '') Then
+      TargetPath := Arg;
+    Inc(I);
+  End;
+
+  If (TargetPath = '') Or (TargetPath = '.') Then
+  Begin
+    If LoadProjectConfig(ProjConfig) Then
+      TargetPath := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Entry, '/', PathDelim, [rfReplaceAll])
+    Else
+    Begin
+      WriteLn(ErrOutput, 'Usage: delsafec fix <file.dels | .> [--dry-run] [--no-color]');
+      Halt(1);
+    End;
+  End;
+
+  If Not FileExists(TargetPath) Then
+  Begin
+    WriteLn(ErrOutput, Format('Error: File "%s" not found.', [TargetPath]));
+    Halt(1);
+  End;
+
+  PrintBanner;
+  If DryRun Then
+  Begin
+    WriteLn(Format('[fix --dry-run] Analyzing "%s"...', [TargetPath]));
+    MaxPasses := 1;
+  End
+  Else
+  Begin
+    WriteLn(Format('[fix] Auto-fixing "%s"...', [TargetPath]));
+    MaxPasses := 3;
+  End;
+
+  TotalApplied := 0;
+  For Pass := 1 To MaxPasses Do
+  Begin
+    SourceText := LoadFileContent(TargetPath);
+    Bag := TDiagnosticsBag.Create(GlobalMaxErrors);
+    ModuleNode := nil;
+    Lexer := TDelSafeLexer.Create(SourceText, 1);
+    Parser := TDelSafeParser.Create(Lexer);
+    Try
+      Try
+        ModuleNode := Parser.ParseModule;
+        ModuleNode.SourceFile := ExpandFileName(TargetPath);
+        ApplyCfgToModule(ModuleNode, GetCurrentOSName, GlobalTargetKind, False, GlobalFreestanding);
+        Visited := TStringList.Create;
+        Try
+          ResolveModuleImports(ModuleNode, ExtractFilePath(ExpandFileName(TargetPath)), Visited, nil, GlobalAsUnit And GlobalFreestanding);
+        Finally
+          Visited.Free;
+        End;
+        TypeChecker := TDelSafeTypeChecker.Create;
+        Try
+          TypeChecker.Freestanding := GlobalFreestanding;
+          TypeChecker.Diagnostics := Bag;
+          TypeChecker.SourceFile := TargetPath;
+          TypeChecker.SourceText := SourceText;
+          TypeChecker.CheckModule(ModuleNode);
+          BorrowChecker := TDelSafeBorrowChecker.Create(TypeChecker.Symbols);
+          Try
+            BorrowChecker.Diagnostics := Bag;
+            BorrowChecker.SourceFile := TargetPath;
+            BorrowChecker.SourceText := SourceText;
+            If Not Bag.IsFull Then
+              BorrowChecker.CheckModule(ModuleNode);
+          Finally
+            BorrowChecker.Free;
+          End;
+        Finally
+          TypeChecker.Free;
+        End;
+      Except
+        on E: EDelSafeParserError Do
+          Bag.Add(BuildEnrichedDiagnostic('E0001', E.Message, TargetPath, SourceText, E.Line, E.Col));
+        on E: EDelSafeLexerError Do
+          Bag.Add(BuildEnrichedDiagnostic('E0000', E.Message, TargetPath, SourceText, E.Line, E.Col));
+        on E: EDelSafeTypeError Do
+          Bag.Add(BuildEnrichedDiagnostic(E.Code, E.Message, TargetPath, SourceText, E.Line, E.Col));
+        on E: EDelSafeBorrowError Do
+          Bag.Add(BuildEnrichedDiagnostic(E.Code, E.Message, TargetPath, SourceText, E.Line, E.Col, E.MovedLine, E.MovedCol));
+      End;
+
+      AppliedThisPass := 0;
+      Summary := '';
+      If ApplyDiagnosticFixes(Bag, DryRun, AppliedThisPass, Summary) Then
+      Begin
+        Inc(TotalApplied, AppliedThisPass);
+        Write(Summary);
+        If DryRun Then
+        Begin
+          WriteLn(Format('[fix --dry-run] Would apply %d machine-applicable fix(es). Re-run without --dry-run to write changes.', [TotalApplied]));
+          Exit;
+        End;
+      End
+      Else
+      Begin
+        If Bag.HasErrors Then
+        Begin
+          WriteLn('');
+          Write(ErrOutput, RenderDiagnosticsBag(Bag, ShouldUseColor, SourceText));
+        End;
+        Break;
+      End;
+    Finally
+      If Assigned(ModuleNode) Then ModuleNode.Free;
+      Parser.Free;
+      Lexer.Free;
+      Bag.Free;
+    End;
+  End;
+
+  If TotalApplied > 0 Then
+  Begin
+    WriteLn(Format('[SUCCESS] Applied %d machine-applicable fix(es) to "%s".', [TotalApplied, TargetPath]));
+    // Final verification check on patched source
+    SourceText := LoadFileContent(TargetPath);
+    Bag := TDiagnosticsBag.Create(GlobalMaxErrors);
+    ModuleNode := nil;
+    Lexer := TDelSafeLexer.Create(SourceText, 1);
+    Parser := TDelSafeParser.Create(Lexer);
+    Try
+      Try
+        ModuleNode := Parser.ParseModule;
+        ModuleNode.SourceFile := ExpandFileName(TargetPath);
+        ApplyCfgToModule(ModuleNode, GetCurrentOSName, GlobalTargetKind, False, GlobalFreestanding);
+        Visited := TStringList.Create;
+        Try
+          ResolveModuleImports(ModuleNode, ExtractFilePath(ExpandFileName(TargetPath)), Visited, nil, GlobalAsUnit And GlobalFreestanding);
+        Finally
+          Visited.Free;
+        End;
+        TypeChecker := TDelSafeTypeChecker.Create;
+        Try
+          TypeChecker.Freestanding := GlobalFreestanding;
+          TypeChecker.Diagnostics := Bag;
+          TypeChecker.SourceFile := TargetPath;
+          TypeChecker.SourceText := SourceText;
+          TypeChecker.CheckModule(ModuleNode);
+          BorrowChecker := TDelSafeBorrowChecker.Create(TypeChecker.Symbols);
+          Try
+            BorrowChecker.Diagnostics := Bag;
+            BorrowChecker.SourceFile := TargetPath;
+            BorrowChecker.SourceText := SourceText;
+            If Not Bag.IsFull Then
+              BorrowChecker.CheckModule(ModuleNode);
+          Finally
+            BorrowChecker.Free;
+          End;
+        Finally
+          TypeChecker.Free;
+        End;
+      Except
+        on E: EDelSafeParserError Do
+          Bag.Add(BuildEnrichedDiagnostic('E0001', E.Message, TargetPath, SourceText, E.Line, E.Col));
+        on E: EDelSafeLexerError Do
+          Bag.Add(BuildEnrichedDiagnostic('E0000', E.Message, TargetPath, SourceText, E.Line, E.Col));
+      End;
+      If Bag.HasErrors Then
+      Begin
+        WriteLn('Remaining diagnostics after auto-fix:');
+        Write(ErrOutput, RenderDiagnosticsBag(Bag, ShouldUseColor, SourceText));
+        Halt(1);
+      End
+      Else
+        WriteLn('Verification: 0 remaining errors!');
+    Finally
+      If Assigned(ModuleNode) Then ModuleNode.Free;
+      Parser.Free;
+      Lexer.Free;
+      Bag.Free;
+    End;
+  End
+  Else
+    WriteLn('No machine-applicable fixes available.');
+End;
+
 Var 
   InputFile: string;
   OutputExe: string;
@@ -3821,45 +4166,9 @@ Begin
                         EmitRelease, EmitRelease, 'clang', 'clang', False, False);
             Halt(0);
           Except
-            on E: EDelSafeBorrowError Do
-              Begin
-                If OptionJSONDiag Then
-                  WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', E.Code, E.Message, E.Line, E.Col, E.MovedLine, E.MovedCol,
-                    'borrow_instead_of_move', 'Change the call to "borrow" if ownership transfer is not required.', 'borrow'))
-                Else
-                  WriteLn(ErrOutput, 'WebAssembly build error: ', E.Message);
-                Halt(1);
-              End;
-            on E: EDelSafeTypeError Do
-              Begin
-                If OptionJSONDiag Then
-                  WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', E.Code, E.Message, E.Line, E.Col))
-                Else
-                  WriteLn(ErrOutput, 'WebAssembly build error: ', E.Message);
-                Halt(1);
-              End;
-            on E: EDelSafeParserError Do
-              Begin
-                If OptionJSONDiag Then
-                  WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', 'E0001', E.Message, E.Line, E.Col))
-                Else
-                  WriteLn(ErrOutput, 'WebAssembly build error: ', E.Message);
-                Halt(1);
-              End;
-            on E: EDelSafeLexerError Do
-              Begin
-                If OptionJSONDiag Then
-                  WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', 'E0000', E.Message, E.Line, E.Col))
-                Else
-                  WriteLn(ErrOutput, 'WebAssembly build error: ', E.Message);
-                Halt(1);
-              End;
             on E: Exception Do
               Begin
-                If OptionJSONDiag Then
-                  WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', 'E9999', E.Message, 1 + GlobalLineOffset, 1))
-                Else
-                  WriteLn(ErrOutput, 'WebAssembly build error: ', E.Message);
+                ReportCLIException(E, DisplaySrcFile, OptionJSONDiag);
                 Halt(1);
               End;
           End;
@@ -3875,45 +4184,9 @@ Begin
         EmitFile(EmitSource, EmitTargetPascal, EmitOut, EmitOutDir, EmitAsUnit, EmitToStdout, EmitSilent, GlobalSharedRuntime, GlobalFreestanding);
         Halt(0);
       Except
-        on E: EDelSafeBorrowError Do
-          Begin
-            If OptionJSONDiag Then
-              WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', E.Code, E.Message, E.Line, E.Col, E.MovedLine, E.MovedCol,
-                'borrow_instead_of_move', 'Change the call to "borrow" if ownership transfer is not required.', 'borrow'))
-            Else
-              WriteLn(ErrOutput, 'Code generation error: ', E.Message);
-            Halt(1);
-          End;
-        on E: EDelSafeTypeError Do
-          Begin
-            If OptionJSONDiag Then
-              WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', E.Code, E.Message, E.Line, E.Col))
-            Else
-              WriteLn(ErrOutput, 'Code generation error: ', E.Message);
-            Halt(1);
-          End;
-        on E: EDelSafeParserError Do
-          Begin
-            If OptionJSONDiag Then
-              WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', 'E0001', E.Message, E.Line, E.Col))
-            Else
-              WriteLn(ErrOutput, 'Code generation error: ', E.Message);
-            Halt(1);
-          End;
-        on E: EDelSafeLexerError Do
-          Begin
-            If OptionJSONDiag Then
-              WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', 'E0000', E.Message, E.Line, E.Col))
-            Else
-              WriteLn(ErrOutput, 'Code generation error: ', E.Message);
-            Halt(1);
-          End;
         on E: Exception Do
           Begin
-            If OptionJSONDiag Then
-              WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', 'E9999', E.Message, 1 + GlobalLineOffset, 1))
-            Else
-              WriteLn(ErrOutput, 'Code generation error: ', E.Message);
+            ReportCLIException(E, DisplaySrcFile, OptionJSONDiag);
             Halt(1);
           End;
       End;
@@ -4445,6 +4718,33 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'bindgen') Then
     Halt(0);
   End;
 
+// Check explain command: --explain [E0xxx | list] or explain [E0xxx | list]
+If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'explain') Or (LowerCase(ParamStr(1)) = '--explain') Or (Pos('--explain=', LowerCase(ParamStr(1))) = 1)) Then
+  Begin
+    If Pos('--explain=', LowerCase(ParamStr(1))) = 1 Then
+      HandleExplainCommand(Copy(ParamStr(1), 11, Length(ParamStr(1))))
+    Else If ParamCount >= 2 Then
+      HandleExplainCommand(ParamStr(2))
+    Else
+      HandleExplainCommand('list');
+    Halt(0);
+  End;
+
+// Check fix command: fix <file.dels | .> [--dry-run] [--no-color]
+If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'fix') Then
+  Begin
+    Try
+      HandleFixCommand;
+    Except
+      on E: Exception Do
+      Begin
+        WriteLn(ErrOutput, 'Error during auto-fix: ', E.Message);
+        Halt(1);
+      End;
+    End;
+    Halt(0);
+  End;
+
 // Check fuzz command: fuzz <file.dels> [--corpus=<dir>] [--time=N] [--runs=N] [--replay]
 If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'fuzz') Then
   Begin
@@ -4783,53 +5083,9 @@ If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'build') Or (LowerCase(
         End;
       Halt(0);
     Except
-      on E: EDelSafeBorrowError Do
-            Begin
-              If OptionJSONDiag Then
-                WriteLn(GenerateJSONDiagnostic(InputFile, 'Error', E.Code, E.
-                        Message, E.Line, E.Col, E.MovedLine, E.MovedCol,
-                        'borrow_instead_of_move',
-
-'Change the call to "borrow" if ownership transfer is not required.'
-                        , 'borrow'))
-              Else
-                WriteLn(ErrOutput, 'Compilation Error: ', E.Message);
-              Halt(1);
-            End;
-      on E: EDelSafeTypeError Do
-            Begin
-              If OptionJSONDiag Then
-                WriteLn(GenerateJSONDiagnostic(InputFile, 'Error', E.Code, E.
-                        Message, E.Line, E.Col))
-              Else
-                WriteLn(ErrOutput, 'Compilation Error: ', E.Message);
-              Halt(1);
-            End;
-      on E: EDelSafeParserError Do
-            Begin
-              If OptionJSONDiag Then
-                WriteLn(GenerateJSONDiagnostic(InputFile, 'Error', 'E0001', E.
-                        Message, E.Line, E.Col))
-              Else
-                WriteLn(ErrOutput, 'Compilation Error: ', E.Message);
-              Halt(1);
-            End;
-      on E: EDelSafeLexerError Do
-            Begin
-              If OptionJSONDiag Then
-                WriteLn(GenerateJSONDiagnostic(InputFile, 'Error', 'E0000', E.
-                        Message, E.Line, E.Col))
-              Else
-                WriteLn(ErrOutput, 'Compilation Error: ', E.Message);
-              Halt(1);
-            End;
       on E: Exception Do
             Begin
-              If OptionJSONDiag Then
-                WriteLn(GenerateJSONDiagnostic(InputFile, 'Error', 'E9999', E.
-                        Message, 1, 1))
-              Else
-                WriteLn(ErrOutput, 'Compilation Error: ', E.Message);
+              ReportCLIException(E, InputFile, OptionJSONDiag);
               Halt(1);
             End;
   End;
@@ -4930,53 +5186,9 @@ Try
               OptionRelease, OptionOptimize, GlobalBackendOverride, GlobalCCompiler,
               OptionSharedLib, OptionEmitHeader);
 Except
-  on E: EDelSafeBorrowError Do
-        Begin
-          If OptionJSONDiag Then
-            WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', E.Code, E.Message
-                    , E.Line, E.Col, E.MovedLine, E.MovedCol,
-                    'borrow_instead_of_move',
-
-'Change the call to "borrow" if ownership transfer is not required.'
-                    , 'borrow'))
-          Else
-            WriteLn(ErrOutput, 'Compilation Error: ', E.Message);
-          Halt(1);
-        End;
-  on E: EDelSafeTypeError Do
-        Begin
-          If OptionJSONDiag Then
-            WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', E.Code, E.Message
-                    , E.Line, E.Col))
-          Else
-            WriteLn(ErrOutput, 'Compilation Error: ', E.Message);
-          Halt(1);
-        End;
-  on E: EDelSafeParserError Do
-        Begin
-          If OptionJSONDiag Then
-            WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', 'E0001', E.
-                    Message, E.Line, E.Col))
-          Else
-            WriteLn(ErrOutput, 'Compilation Error: ', E.Message);
-          Halt(1);
-        End;
-  on E: EDelSafeLexerError Do
-        Begin
-          If OptionJSONDiag Then
-            WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', 'E0000', E.
-                    Message, E.Line, E.Col))
-          Else
-            WriteLn(ErrOutput, 'Compilation Error: ', E.Message);
-          Halt(1);
-        End;
   on E: Exception Do
         Begin
-          If OptionJSONDiag Then
-            WriteLn(GenerateJSONDiagnostic(DisplaySrcFile, 'Error', 'E9999', E.
-                    Message, 1 + GlobalLineOffset, 1))
-          Else
-            WriteLn(ErrOutput, 'Compilation Error: ', E.Message);
+          ReportCLIException(E, DisplaySrcFile, OptionJSONDiag);
           Halt(1);
         End;
 End;

@@ -7,7 +7,8 @@ interface
 uses
   SysUtils, Classes,
   uDelSafeAST,
-  uDelSafeSymbols;
+  uDelSafeSymbols,
+  uDelSafeDiagnostics;
 
 type
   TVariableState = (vsUninitialized, vsOwned, vsMoved, vsBorrowedShared, vsBorrowedMut);
@@ -71,6 +72,9 @@ type
     FModule: TASTModule;
     FCurrentGenericParam: string;
     FBorrowOps: array of TBorrowOp;
+    FDiagnostics: TDiagnosticsBag;
+    FSourceFile: string;
+    FSourceText: string;
 
     procedure EnterScope;
     procedure LeaveScope;
@@ -84,6 +88,7 @@ type
     procedure PushBorrowOp(VarInfo: TBorrowVarInfo; Access: TAccessKind; const FieldPath: string);
     procedure ReleaseBorrowsTo(TargetLen: Integer);
     procedure Error(const ACode, AMsg: string; ALine, ACol: Integer; AMovedLine: Integer = 0; AMovedCol: Integer = 0);
+    procedure RecordBorrowError(E: EDelSafeBorrowError);
 
     procedure CheckExpr(Expr: TASTExpr; Access: TAccessKind);
     procedure CheckCallArg(Arg: TASTCallArg);
@@ -94,6 +99,9 @@ type
     constructor Create(ASymbols: TSymbolTable);
     destructor Destroy; override;
     procedure CheckModule(AModule: TASTModule);
+    property Diagnostics: TDiagnosticsBag read FDiagnostics write FDiagnostics;
+    property SourceFile: string read FSourceFile write FSourceFile;
+    property SourceText: string read FSourceText write FSourceText;
   end;
 
 implementation
@@ -231,6 +239,9 @@ begin
   FSymbols := ASymbols;
   FModule := nil;
   FCurrentGenericParam := '';
+  FDiagnostics := nil;
+  FSourceFile := '';
+  FSourceText := '';
   SetLength(FBorrowOps, 0);
   FCurrentScope := TBorrowScope.Create(nil);
 end;
@@ -550,6 +561,13 @@ end;
 procedure TDelSafeBorrowChecker.Error(const ACode, AMsg: string; ALine, ACol: Integer; AMovedLine, AMovedCol: Integer);
 begin
   raise EDelSafeBorrowError.Create(ACode, AMsg, ALine, ACol, AMovedLine, AMovedCol);
+end;
+
+procedure TDelSafeBorrowChecker.RecordBorrowError(E: EDelSafeBorrowError);
+begin
+  if (not Assigned(FDiagnostics)) or FDiagnostics.IsFull then Exit;
+  FDiagnostics.Add(BuildEnrichedDiagnostic(E.Code, E.Message, FSourceFile, FSourceText,
+    E.Line, E.Col, E.MovedLine, E.MovedCol, FModule, FSymbols));
 end;
 
 procedure TDelSafeBorrowChecker.CheckExpr(Expr: TASTExpr; Access: TAccessKind);
@@ -1163,7 +1181,18 @@ begin
 
     // Body statements
     for I := 0 to Func.Body.Count - 1 do
-      CheckStmt(TASTStmt(Func.Body[I]));
+    begin
+      try
+        CheckStmt(TASTStmt(Func.Body[I]));
+      except
+        on E: EDelSafeBorrowError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordBorrowError(E);
+          if FDiagnostics.IsFull then Exit;
+        end;
+      end;
+    end;
   finally
     LeaveScope;
     FCurrentGenericParam := OldGenericParam;
@@ -1181,12 +1210,34 @@ begin
     begin
       VarDecl := TASTVarDecl(Prog.LocalVars[I]);
       if Assigned(VarDecl.InitialExpr) then
-        CheckExpr(VarDecl.InitialExpr, accRead);
+      begin
+        try
+          CheckExpr(VarDecl.InitialExpr, accRead);
+        except
+          on E: EDelSafeBorrowError do
+          begin
+            if not Assigned(FDiagnostics) then raise;
+            RecordBorrowError(E);
+            if FDiagnostics.IsFull then Exit;
+          end;
+        end;
+      end;
       FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName));
     end;
 
     for I := 0 to Prog.Body.Count - 1 do
-      CheckStmt(TASTStmt(Prog.Body[I]));
+    begin
+      try
+        CheckStmt(TASTStmt(Prog.Body[I]));
+      except
+        on E: EDelSafeBorrowError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordBorrowError(E);
+          if FDiagnostics.IsFull then Exit;
+        end;
+      end;
+    end;
   finally
     LeaveScope;
   end;
@@ -1199,13 +1250,26 @@ var
   VarDecl: TASTVarDecl;
 begin
   FModule := AModule;
+  if (FSourceFile = '') and Assigned(AModule) and (AModule.SourceFile <> '') then
+    FSourceFile := AModule.SourceFile;
   EnterScope;
   try
     for I := 0 to AModule.ModuleVars.Count - 1 do
     begin
       VarDecl := TASTVarDecl(AModule.ModuleVars[I]);
       if Assigned(VarDecl.InitialExpr) then
-        CheckExpr(VarDecl.InitialExpr, accRead);
+      begin
+        try
+          CheckExpr(VarDecl.InitialExpr, accRead);
+        except
+          on E: EDelSafeBorrowError do
+          begin
+            if not Assigned(FDiagnostics) then raise;
+            RecordBorrowError(E);
+            if FDiagnostics.IsFull then Exit;
+          end;
+        end;
+      end;
       FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName));
     end;
 
@@ -1213,17 +1277,60 @@ begin
     begin
       Func := TASTFunction(AModule.Functions[I]);
       if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') and (not Func.IsInterfaceDecl) then
-        CheckFunction(Func);
+      begin
+        try
+          CheckFunction(Func);
+        except
+          on E: EDelSafeBorrowError do
+          begin
+            if not Assigned(FDiagnostics) then raise;
+            RecordBorrowError(E);
+            if FDiagnostics.IsFull then Exit;
+          end;
+        end;
+      end;
     end;
 
     for I := 0 to AModule.InitBody.Count - 1 do
-      CheckStmt(TASTStmt(AModule.InitBody[I]));
+    begin
+      try
+        CheckStmt(TASTStmt(AModule.InitBody[I]));
+      except
+        on E: EDelSafeBorrowError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordBorrowError(E);
+          if FDiagnostics.IsFull then Exit;
+        end;
+      end;
+    end;
 
     for I := 0 to AModule.FiniBody.Count - 1 do
-      CheckStmt(TASTStmt(AModule.FiniBody[I]));
+    begin
+      try
+        CheckStmt(TASTStmt(AModule.FiniBody[I]));
+      except
+        on E: EDelSafeBorrowError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordBorrowError(E);
+          if FDiagnostics.IsFull then Exit;
+        end;
+      end;
+    end;
 
     if Assigned(AModule.ProgramBlock) then
-      CheckProgramBlock(AModule.ProgramBlock);
+    begin
+      try
+        CheckProgramBlock(AModule.ProgramBlock);
+      except
+        on E: EDelSafeBorrowError do
+        begin
+          if not Assigned(FDiagnostics) then raise;
+          RecordBorrowError(E);
+        end;
+      end;
+    end;
   finally
     LeaveScope;
   end;
