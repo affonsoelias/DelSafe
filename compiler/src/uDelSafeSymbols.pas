@@ -338,6 +338,8 @@ begin
   FGlobalScope.Define(TSymbol.Create('GetEnv', skFunction, 'String', 0, 0));
   FGlobalScope.Define(TSymbol.Create('SetEnv', skFunction, 'Bool', 0, 0));
   FGlobalScope.Define(TSymbol.Create('GetNanoseconds', skFunction, 'UInt64', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('GetUnixTimestampMs', skFunction, 'Int64', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('GetLocalUtcOffsetSeconds', skFunction, 'Int32', 0, 0));
   FGlobalScope.Define(TSymbol.Create('SleepMs', skFunction, 'Void', 0, 0));
   FGlobalScope.Define(TSymbol.Create('IntToStr', skFunction, 'String', 0, 0));
   FGlobalScope.Define(TSymbol.Create('FloatToStr', skFunction, 'String', 0, 0));

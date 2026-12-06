@@ -4118,7 +4118,8 @@ Begin
      (Call.Callee = 'SocketListen') Or (Call.Callee = 'SocketAccept') Or (Call.
      Callee = 'SocketConnect') Or
      (Call.Callee = 'SocketSend') Or (Call.Callee = 'SocketSendHex') Or (Call.
-     Callee = 'ByteAt') Or (Call.Callee = 'ParamCount') Then Exit('Int32');
+     Callee = 'ByteAt') Or (Call.Callee = 'ParamCount') Or
+     (Call.Callee = 'GetLocalUtcOffsetSeconds') Then Exit('Int32');
   If SameText(Call.Callee, 'sin') Or SameText(Call.Callee, 'cos') Or SameText(
      Call.Callee, 'tan') Or
      SameText(Call.Callee, 'sqrt') Or SameText(Call.Callee, 'floor') Or SameText
@@ -4133,7 +4134,8 @@ Begin
     );
   If (Call.Callee = 'GetTickCount64') Or (Call.Callee = 'GetNanoseconds') Then
     Exit('UInt64');
-  If (Call.Callee = 'FileSize') Or (Call.Callee = 'SocketSendFile') Then Exit('Int64');
+  If (Call.Callee = 'FileSize') Or (Call.Callee = 'SocketSendFile') Or
+     (Call.Callee = 'GetUnixTimestampMs') Then Exit('Int64');
   If SameText(Call.Callee, 'Contains') Or SameText(Call.Callee, 'StartsWith') Or
      SameText(Call.Callee, 'EndsWith') Or SameText(Call.Callee, 'BitTest') Or
      (Call.Callee = 'FileExists') Or (Call.Callee = 'WriteFile') Or (Call.Callee
@@ -5948,6 +5950,18 @@ Begin
       If Call.Callee = 'GetNanoseconds' Then
         Begin
           Result := 'DelSafeGetNanoseconds()';
+          Exit;
+        End;
+
+      If Call.Callee = 'GetUnixTimestampMs' Then
+        Begin
+          Result := 'DelSafeGetUnixTimestampMs()';
+          Exit;
+        End;
+
+      If Call.Callee = 'GetLocalUtcOffsetSeconds' Then
+        Begin
+          Result := 'DelSafeGetLocalUtcOffsetSeconds()';
           Exit;
         End;
 
@@ -8950,6 +8964,16 @@ Begin
       );
       EmittedAny := True;
     End;
+  If Pos('DelSafeGetUnixTimestampMs', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeGetUnixTimestampMs: Int64;');
+      EmittedAny := True;
+    End;
+  If Pos('DelSafeGetLocalUtcOffsetSeconds', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeGetLocalUtcOffsetSeconds: LongInt;');
+      EmittedAny := True;
+    End;
   If Pos('DelSafeSleepMs', RefText) > 0 Then
     Begin
       Emit('procedure DelSafeSleepMs(AMs: Cardinal);');
@@ -10050,6 +10074,42 @@ Begin
       Emit('{$ELSE}');
       Emit('begin Result := QWord(GetTickCount64 * 1000000); end;');
       Emit('{$ENDIF}');
+      Emit('{$ENDIF}');
+      Emit('');
+    End;
+
+  If Pos('DelSafeGetUnixTimestampMs', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeGetUnixTimestampMs: Int64;');
+      Emit('{$IFDEF PAS2JS}');
+      Emit('begin Result := 0; end;');
+      Emit('{$ELSE}');
+      Emit('{$IFDEF WINDOWS}');
+      Emit('var FT: Windows.TFileTime; U64: QWord;');
+      Emit('begin');
+      Emit('  FT.dwLowDateTime := 0; FT.dwHighDateTime := 0;');
+      Emit('  Windows.GetSystemTimeAsFileTime(FT);');
+      Emit('  U64 := (QWord(FT.dwHighDateTime) shl 32) or QWord(FT.dwLowDateTime);');
+      Emit('  Result := Int64((U64 - 116444736000000000) div 10000);');
+      Emit('end;');
+      Emit('{$ELSE}');
+      Emit('var TV: BaseUnix.TTimeVal;');
+      Emit('begin');
+      Emit('  BaseUnix.fpGetTimeOfDay(@TV, nil);');
+      Emit('  Result := Int64(TV.tv_sec) * 1000 + Int64(TV.tv_usec div 1000);');
+      Emit('end;');
+      Emit('{$ENDIF}');
+      Emit('{$ENDIF}');
+      Emit('');
+    End;
+
+  If Pos('DelSafeGetLocalUtcOffsetSeconds', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeGetLocalUtcOffsetSeconds: LongInt;');
+      Emit('{$IFDEF PAS2JS}');
+      Emit('begin Result := 0; end;');
+      Emit('{$ELSE}');
+      Emit('begin Result := -SysUtils.GetLocalTimeOffset * 60; end;');
       Emit('{$ENDIF}');
       Emit('');
     End;
@@ -12082,9 +12142,9 @@ Begin
         If Pos('DelSafeSocket', ReachText) > 0 Then
           UsesClause := UsesClause + '{$IFNDEF PAS2JS}, Sockets{$ENDIF}';
         If (Pos('DelSafeGetNanoseconds', ReachText) > 0) Or (Pos('DelSafeSetEnv',
-           ReachText) > 0) Then
+           ReachText) > 0) Or (Pos('DelSafeGetUnixTimestampMs', ReachText) > 0) Then
           UsesClause := UsesClause +
-                        '{$IFNDEF PAS2JS}{$IFDEF WINDOWS}, Windows{$ENDIF}{$ENDIF}';
+                        '{$IFNDEF PAS2JS}{$IFDEF WINDOWS}, Windows{$ELSE}{$IFDEF UNIX}, BaseUnix{$ENDIF}{$ENDIF}{$ENDIF}';
         For I := 0 To AModule.PascalImports.Count - 1 Do
           Begin
             If Pos(LowerCase(AModule.PascalImports[I]), LowerCase(UsesClause)) = 0
@@ -12671,7 +12731,11 @@ Begin
         EmitAtomicHelpers(ReachText);
 
         For I := 0 To AModule.Functions.Count - 1 Do
-          If FuncUsed[I] Then
+          If FuncUsed[I] And TASTFunction(AModule.Functions[I]).IsExtern Then
+            EmitFunction(TASTFunction(AModule.Functions[I]));
+
+        For I := 0 To AModule.Functions.Count - 1 Do
+          If FuncUsed[I] And (Not TASTFunction(AModule.Functions[I]).IsExtern) Then
             EmitFunction(TASTFunction(AModule.Functions[I]));
 
         EmitLambdaAndThunkDecls(False);
@@ -12955,7 +13019,11 @@ Begin
         EmitAtomicHelpers(ReachText);
 
         For I := 0 To AModule.Functions.Count - 1 Do
-          If FuncUsed[I] Then
+          If FuncUsed[I] And TASTFunction(AModule.Functions[I]).IsExtern Then
+            EmitFunction(TASTFunction(AModule.Functions[I]));
+
+        For I := 0 To AModule.Functions.Count - 1 Do
+          If FuncUsed[I] And (Not TASTFunction(AModule.Functions[I]).IsExtern) Then
             EmitFunction(TASTFunction(AModule.Functions[I]));
 
         EmitLambdaAndThunkDecls(False);
@@ -13079,7 +13147,7 @@ Class Function TDelSafeEmitterPascal.GenerateRuntimeUnit: string;
                     +
 
 
-         'DelSafeJson DelSafeGetNanoseconds DelSafeSleepMs DelSafeSync DelSafeSocket'
+         'DelSafeJson DelSafeGetNanoseconds DelSafeGetUnixTimestampMs DelSafeGetLocalUtcOffsetSeconds DelSafeSleepMs DelSafeSync DelSafeSocket'
     ;
 
   Var 
@@ -13103,7 +13171,7 @@ Class Function TDelSafeEmitterPascal.GenerateRuntimeUnit: string;
       Em.Emit('uses');
       Em.Emit(
 
-'  SysUtils, Math{$IFNDEF PAS2JS}, Sockets{$IFDEF WINDOWS}, Windows{$ENDIF}{$ENDIF};'
+'  SysUtils, Math{$IFNDEF PAS2JS}, Sockets{$IFDEF WINDOWS}, Windows{$ELSE}{$IFDEF UNIX}, BaseUnix{$ENDIF}{$ENDIF}{$ENDIF};'
       );
       Em.Emit('');
       Em.EmitRuntimeTypeDecls(AllRuntimeRef, EmptyTags, EmptyKeys, EmptyVals,

@@ -3895,14 +3895,15 @@ begin
     if SameText(Call.Callee, 'Length') or SameText(Call.Callee, 'Count') or SameText(Call.Callee, 'Ord') or SameText(Call.Callee, 'SizeOf') or
        SameText(Call.Callee, 'IndexOf') or (Call.Callee = 'StrToInt') or SameText(Call.Callee, 'RandomInt') or (Call.Callee = 'SocketCreate') or
        (Call.Callee = 'SocketListen') or (Call.Callee = 'SocketAccept') or (Call.Callee = 'SocketConnect') or
-       (Call.Callee = 'SocketSend') or (Call.Callee = 'SocketSendHex') or (Call.Callee = 'ByteAt') or (Call.Callee = 'ParamCount') then Exit('Int32');
+       (Call.Callee = 'SocketSend') or (Call.Callee = 'SocketSendHex') or (Call.Callee = 'ByteAt') or (Call.Callee = 'ParamCount') or
+       (Call.Callee = 'GetLocalUtcOffsetSeconds') then Exit('Int32');
     if SameText(Call.Callee, 'sin') or SameText(Call.Callee, 'cos') or SameText(Call.Callee, 'tan') or
        SameText(Call.Callee, 'sqrt') or SameText(Call.Callee, 'floor') or SameText(Call.Callee, 'ceil') or
        SameText(Call.Callee, 'round') or SameText(Call.Callee, 'pow') or SameText(Call.Callee, 'exp') or
        SameText(Call.Callee, 'log') or SameText(Call.Callee, 'atan2') or SameText(Call.Callee, 'RandomFloat') or
        SameText(Call.Callee, 'StrToFloat') or (Call.Callee = 'Now') then Exit('Float64');
     if (Call.Callee = 'GetTickCount64') or (Call.Callee = 'GetNanoseconds') then Exit('UInt64');
-    if (Call.Callee = 'FileSize') or (Call.Callee = 'SocketSendFile') then Exit('Int64');
+    if (Call.Callee = 'FileSize') or (Call.Callee = 'SocketSendFile') or (Call.Callee = 'GetUnixTimestampMs') then Exit('Int64');
     if SameText(Call.Callee, 'Contains') or SameText(Call.Callee, 'StartsWith') or SameText(Call.Callee, 'EndsWith') or
        SameText(Call.Callee, 'BitTest') or
        (Call.Callee = 'FileExists') or (Call.Callee = 'WriteFile') or (Call.Callee = 'CreateDir') or (Call.Callee = 'RemoveDir') or
@@ -5580,6 +5581,18 @@ begin
     if Call.Callee = 'GetNanoseconds' then
     begin
       Result := 'DelSafeGetNanoseconds()';
+      Exit;
+    end;
+
+    if Call.Callee = 'GetUnixTimestampMs' then
+    begin
+      Result := 'DelSafeGetUnixTimestampMs()';
+      Exit;
+    end;
+
+    if Call.Callee = 'GetLocalUtcOffsetSeconds' then
+    begin
+      Result := 'DelSafeGetLocalUtcOffsetSeconds()';
       Exit;
     end;
 
@@ -8706,6 +8719,7 @@ begin
              (Pos('DelSafeStrJoin', ReachText) > 0) or (Pos('DelSafeListDir', ReachText) > 0);
   NeedRaise := (Pos('DelSafeRaise', ReachText) > 0) or (Pos('g_delsafe_jmp_', ReachText) > 0);
   NeedTime := (Pos('DelSafeGetNanoseconds', ReachText) > 0) or (Pos('DelSafeSleepMs', ReachText) > 0) or
+              (Pos('DelSafeGetUnixTimestampMs', ReachText) > 0) or (Pos('DelSafeGetLocalUtcOffsetSeconds', ReachText) > 0) or
               (Pos('DelSafePascalNow', ReachText) > 0) or (Pos('DelSafePascalGetTickCount64', ReachText) > 0) or
               (Pos('DelSafeRandomInt', ReachText) > 0) or (Pos('DelSafeRandomFloat', ReachText) > 0);
   NeedResult := (Pos('DelSafeResult', ReachText) > 0);
@@ -9371,6 +9385,63 @@ begin
     Emit('    struct timespec ts;');
     Emit('    clock_gettime(CLOCK_MONOTONIC, &ts);');
     Emit('    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;');
+    Emit('#endif');
+    Emit('}');
+    Emit('');
+  end;
+
+  if Pos('DelSafeGetUnixTimestampMs', ReachText) > 0 then
+  begin
+    Emit('static inline int64_t DelSafeGetUnixTimestampMs(void) {');
+    Emit('#if defined(__wasm__)');
+    Emit('    return 0;');
+    Emit('#elif defined(_WIN32)');
+    Emit('    FILETIME ft;');
+    Emit('    GetSystemTimeAsFileTime(&ft);');
+    Emit('    ULARGE_INTEGER uli;');
+    Emit('    uli.LowPart = ft.dwLowDateTime;');
+    Emit('    uli.HighPart = ft.dwHighDateTime;');
+    Emit('    return (int64_t)((uli.QuadPart - 116444736000000000ULL) / 10000ULL);');
+    Emit('#else');
+    Emit('    struct timespec ts;');
+    Emit('    clock_gettime(CLOCK_REALTIME, &ts);');
+    Emit('    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);');
+    Emit('#endif');
+    Emit('}');
+    Emit('');
+  end;
+
+  if Pos('DelSafeGetLocalUtcOffsetSeconds', ReachText) > 0 then
+  begin
+    Emit('static inline int32_t DelSafeGetLocalUtcOffsetSeconds(void) {');
+    Emit('#if defined(__wasm__)');
+    Emit('    return 0;');
+    Emit('#elif defined(_WIN32)');
+    Emit('    TIME_ZONE_INFORMATION tzi;');
+    Emit('    DWORD r = GetTimeZoneInformation(&tzi);');
+    Emit('    LONG bias = tzi.Bias;');
+    Emit('    if (r == TIME_ZONE_ID_DAYLIGHT) bias += tzi.DaylightBias;');
+    Emit('    else if (r == TIME_ZONE_ID_STANDARD) bias += tzi.StandardBias;');
+    Emit('    return (int32_t)(-bias * 60);');
+    Emit('#else');
+    Emit('    time_t now_t = time(NULL);');
+    Emit('    struct tm lt, gt;');
+    Emit('    localtime_r(&now_t, &lt);');
+    Emit('    gmtime_r(&now_t, &gt);');
+    Emit('    int64_t y1 = (int64_t)lt.tm_year + 1900; int64_t m1 = (int64_t)lt.tm_mon + 1; int64_t d1 = (int64_t)lt.tm_mday;');
+    Emit('    y1 -= (m1 <= 2 ? 1 : 0);');
+    Emit('    int64_t era1 = (y1 >= 0 ? y1 : y1 - 399) / 400; int64_t yoe1 = y1 - era1 * 400;');
+    Emit('    int64_t doy1 = (153 * (m1 + (m1 > 2 ? -3 : 9)) + 2) / 5 + d1 - 1;');
+    Emit('    int64_t doe1 = yoe1 * 365 + yoe1 / 4 - yoe1 / 100 + doy1;');
+    Emit('    int64_t ld = era1 * 146097 + doe1 - 719468;');
+    Emit('    int64_t y2 = (int64_t)gt.tm_year + 1900; int64_t m2 = (int64_t)gt.tm_mon + 1; int64_t d2 = (int64_t)gt.tm_mday;');
+    Emit('    y2 -= (m2 <= 2 ? 1 : 0);');
+    Emit('    int64_t era2 = (y2 >= 0 ? y2 : y2 - 399) / 400; int64_t yoe2 = y2 - era2 * 400;');
+    Emit('    int64_t doy2 = (153 * (m2 + (m2 > 2 ? -3 : 9)) + 2) / 5 + d2 - 1;');
+    Emit('    int64_t doe2 = yoe2 * 365 + yoe2 / 4 - yoe2 / 100 + doy2;');
+    Emit('    int64_t gd = era2 * 146097 + doe2 - 719468;');
+    Emit('    int64_t diff_s = (ld - gd) * 86400LL + (int64_t)(lt.tm_hour - gt.tm_hour) * 3600LL + (int64_t)(lt.tm_min - gt.tm_min) * 60LL + (int64_t)(lt.tm_sec - gt.tm_sec);');
+    Emit('    return (int32_t)diff_s;');
     Emit('#endif');
     Emit('}');
     Emit('');

@@ -654,9 +654,19 @@ begin
   else if SameText(SymName, 'Timer') or SameText(SymName, 'NewTimer') or SameText(SymName, 'GetNanoseconds') or
           SameText(SymName, 'SleepMs') or SameText(SymName, 'CurrentTimeMs') then
     Exit('std.time')
+  else if SameText(SymName, 'DateTime') or SameText(SymName, 'Duration') or SameText(SymName, 'NowUtc') or
+          SameText(SymName, 'NowLocal') or SameText(SymName, 'ParseIso8601') or SameText(SymName, 'FormatIso8601') or
+          SameText(SymName, 'FromUnixSeconds') or SameText(SymName, 'FromUnixMillis') then
+    Exit('std.datetime')
+  else if SameText(SymName, 'Utf8DecodeResult') or SameText(SymName, 'CharCount') or SameText(SymName, 'SliceChars') or
+          SameText(SymName, 'EncodeCodepoint') or SameText(SymName, 'TruncateChars') or SameText(SymName, 'LossyToString') then
+    Exit('std.utf8')
   else if SameText(SymName, 'Client') or SameText(SymName, 'Server') or SameText(SymName, 'NewClient') or
           SameText(SymName, 'NewServer') or SameText(SymName, 'HttpRequest') or SameText(SymName, 'HttpResponse') or
-          SameText(SymName, 'AcceptRequest') or SameText(SymName, 'SendResponse') or SameText(SymName, 'StopServer') then
+          SameText(SymName, 'AcceptRequest') or SameText(SymName, 'SendResponse') or SameText(SymName, 'StopServer') or
+          SameText(SymName, 'HttpsOptions') or SameText(SymName, 'HttpsResponse') or SameText(SymName, 'DefaultHttpsOptions') or
+          SameText(SymName, 'HttpsGet') or SameText(SymName, 'HttpsPost') or SameText(SymName, 'HttpsGetJson') or
+          SameText(SymName, 'HttpsPostJson') or SameText(SymName, 'HttpsRequest') or SameText(SymName, 'GetResponseHeader') then
     Exit('std.http')
   else if SameText(SymName, 'JsonBuilder') or SameText(SymName, 'ParseJson') or SameText(SymName, 'JsonValue') then
     Exit('std.json')

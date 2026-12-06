@@ -685,6 +685,15 @@ begin
   Code := RunCommandCapture(Info.PkgConfigPath, '--cflags --libs "' + LibName + '"', Info.MSYS2BinDir, OutText);
   if Code <> 0 then
   begin
+    if SameText(Trim(LibName), 'curl') then
+      Code := RunCommandCapture(Info.PkgConfigPath, '--cflags --libs "libcurl"', Info.MSYS2BinDir, OutText)
+    else if SameText(Trim(LibName), 'ssl') then
+      Code := RunCommandCapture(Info.PkgConfigPath, '--cflags --libs "libssl"', Info.MSYS2BinDir, OutText)
+    else if SameText(Trim(LibName), 'z') then
+      Code := RunCommandCapture(Info.PkgConfigPath, '--cflags --libs "zlib"', Info.MSYS2BinDir, OutText);
+  end;
+  if Code <> 0 then
+  begin
     ErrorMsg := Format('System library "%s" was not found via pkg-config (%s).', [LibName, Trim(OutText)]);
     Exit(False);
   end;
@@ -779,7 +788,9 @@ begin
   try
     if Info.PkgConfigFound then
     begin
-      if RunCommandCapture(Info.PkgConfigPath, '--libs-only-l "' + CleanName + '"', Info.MSYS2BinDir, OutText) = 0 then
+      if (RunCommandCapture(Info.PkgConfigPath, '--libs-only-l "' + CleanName + '"', Info.MSYS2BinDir, OutText) = 0) or
+         (SameText(CleanName, 'curl') and (RunCommandCapture(Info.PkgConfigPath, '--libs-only-l "libcurl"', Info.MSYS2BinDir, OutText) = 0)) or
+         (SameText(CleanName, 'ssl') and (RunCommandCapture(Info.PkgConfigPath, '--libs-only-l "libssl"', Info.MSYS2BinDir, OutText) = 0)) then
       begin
         TokenizePkgConfigOutput(OutText, Tokens);
         for I := 0 to Tokens.Count - 1 do
@@ -789,6 +800,7 @@ begin
     end;
     AddUniqueStr(Cands, CleanName);
     if LowName = 'zlib' then AddUniqueStr(Cands, 'z');
+    if LowName = 'libcurl' then AddUniqueStr(Cands, 'curl');
 
     if Info.DlltoolFound then
     begin
@@ -827,6 +839,8 @@ begin
     Tokens.Free;
     Cands.Free;
   end;
+  {$ELSE}
+  if LowName = 'libcurl' then Exit('curl');
   {$ENDIF}
 end;
 

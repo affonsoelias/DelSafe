@@ -1,0 +1,148 @@
+module stdlib_https_client_test;
+
+import HTTP;
+import Net;
+import JSON;
+import Sync;
+import Strings;
+
+function RunMockHttpServer(ready_ch: Channel<Int32>) return Int32 is
+var
+    srv: Server;
+    client_sock: Socket;
+    req: HttpRequest;
+    port, candidate, handled: Int32;
+    bound: Bool;
+    raw_req, body1, body2, res1, res2: String;
+begin
+    bound := false;
+    port := 18741;
+    for candidate := 18741 to 18750 do
+        srv := NewServer(UInt32(candidate));
+        if srv.is_running then
+            port := candidate;
+            bound := true;
+            break;
+        end if;
+    end for;
+
+    if not bound then
+        Send(ready_ch, -1);
+        return -1;
+    end if;
+
+    Send(ready_ch, port);
+    handled := 0;
+
+    // 1. Handle GET /api/ping
+    client_sock := SocketAcceptClient(borrow srv.sock);
+    if client_sock.is_open then
+        raw_req := SocketRecvString(borrow client_sock, 4096);
+        if ParseHttpRequest(borrow raw_req, mut borrow req) then
+            handled := handled + 1;
+        end if;
+        body1 := "{\"pong\":true,\"service\":\"delsafe\"}";
+        res1 := "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "X-DelSafe: ok\r\n" +
+                "Content-Length: " + IntToStr(Int32(Length(borrow body1))) + "\r\n" +
+                "Connection: close\r\n\r\n" +
+                body1;
+        let _s1 := SocketSendString(borrow client_sock, borrow res1);
+        SocketCloseHandle(mut borrow client_sock);
+    end if;
+
+    // 2. Handle POST /api/echo
+    client_sock := SocketAcceptClient(borrow srv.sock);
+    if client_sock.is_open then
+        raw_req := SocketRecvString(borrow client_sock, 4096);
+        if ParseHttpRequest(borrow raw_req, mut borrow req) then
+            handled := handled + 1;
+        end if;
+        body2 := "{\"echoed\":42,\"method\":\"POST\"}";
+        res2 := "HTTP/1.1 201 Created\r\n" +
+                "Content-Type: application/json\r\n" +
+                "X-Method: POST\r\n" +
+                "Content-Length: " + IntToStr(Int32(Length(borrow body2))) + "\r\n" +
+                "Connection: close\r\n\r\n" +
+                body2;
+        let _s2 := SocketSendString(borrow client_sock, borrow res2);
+        SocketCloseHandle(mut borrow client_sock);
+    end if;
+
+    StopServer(mut borrow srv);
+    return handled;
+end RunMockHttpServer;
+
+program Main;
+var
+    ver: String;
+    opts: HttpsOptions;
+    ready_ch: Channel<Int32>;
+    srv_task: Task<Int32>;
+    port_opt: Option<Int32>;
+    port, handled: Int32;
+    bad_scheme, bad_crlf, bad_hdr, bad_json, bad_conn: Result<HttpsResponse, String>;
+    r_get, r_post: Result<HttpsResponse, String>;
+    hdr_val: Option<String>;
+    pong_val: Bool;
+    echo_val: Int32;
+    base_url: String;
+begin
+    // 1. Audited libcurl FFI version & option defaults
+    ver := HttpsBackendVersion();
+    Assert(StartsWith(borrow ver, borrow "libcurl/"), "HttpsBackendVersion must report libcurl/");
+    opts := DefaultHttpsOptions();
+    opts.no_proxy := "127.0.0.1,localhost";
+    Assert(opts.verify_tls, "TLS verification must be enabled by default");
+    Assert(opts.follow_redirects);
+    Assert(opts.timeout_ms = 15000);
+    Assert(AddHeader(mut borrow opts, "X-Client-Token", "delsafe-71"));
+    Assert(not AddHeader(mut borrow opts, "", "bad"), "Empty header name rejected");
+    Assert(not AddHeader(mut borrow opts, "X-Evil\r\nInjected", "1"), "CR/LF in header rejected");
+
+    // 2. Pre-flight input validation (no network I/O)
+    bad_scheme := HttpsGet("ftp://example.com/file", borrow opts);
+    Assert(not bad_scheme.is_ok, "Non-HTTP(S) URL scheme must be rejected");
+    bad_crlf := HttpsGet("http://127.0.0.1/path\r\nEvil", borrow opts);
+    Assert(not bad_crlf.is_ok, "CR/LF in URL must be rejected");
+    bad_json := HttpsPostJson("http://127.0.0.1/api", "{not-json", borrow opts);
+    Assert(not bad_json.is_ok, "Invalid request JSON must be rejected");
+
+    // 3. Offline local loopback server exercising full libcurl pipeline
+    ready_ch := NewChannel<Int32>(1);
+    srv_task := spawn RunMockHttpServer(ready_ch);
+    port_opt := Recv(ready_ch);
+    DestroyChannel(ready_ch);
+    Assert(port_opt.is_some and (port_opt.value > 0), "Loopback test server failed to bind");
+    port := port_opt.value;
+    base_url := "http://127.0.0.1:" + IntToStr(port);
+
+    r_get := HttpsGetJson(base_url + "/api/ping", borrow opts);
+    Assert(r_get.is_ok, "HttpsGetJson loopback request failed");
+    Assert(r_get.value.status_code = 200);
+    Assert(Contains(borrow r_get.value.content_type, borrow "application/json"));
+    hdr_val := GetResponseHeader(borrow r_get.value, "x-delsafe");
+    Assert(hdr_val.is_some and (hdr_val.value = "ok"), "Case-insensitive response header lookup failed");
+    pong_val := false;
+    Assert(JSON.ExtractBool(borrow r_get.value.body, "pong", mut borrow pong_val) and pong_val);
+
+    r_post := HttpsPostJson(base_url + "/api/echo", "{\"hello\":\"world\"}", borrow opts);
+    Assert(r_post.is_ok, "HttpsPostJson loopback request failed");
+    Assert(r_post.value.status_code = 201);
+    hdr_val := GetResponseHeader(borrow r_post.value, "X-Method");
+    Assert(hdr_val.is_some and (hdr_val.value = "POST"));
+    echo_val := 0;
+    Assert(JSON.ExtractInt(borrow r_post.value.body, "echoed", mut borrow echo_val) and (echo_val = 42));
+
+    handled := await srv_task;
+    Assert(handled = 2, "Mock HTTP server must have processed both requests");
+
+    // 4. Connection refused error handling (short timeout)
+    opts.connect_timeout_ms := 500;
+    opts.timeout_ms := 500;
+    bad_conn := HttpsGet("http://127.0.0.1:" + IntToStr(port) + "/closed", borrow opts);
+    Assert(not bad_conn.is_ok, "Closed server must return Err(...) cleanly");
+
+    PrintLn("=== PHASE 71.3 TEST PASSED (STD.HTTP LIBCURL CLIENT, HEADERS, JSON & SAFETY) ===");
+end stdlib_https_client_test.

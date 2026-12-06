@@ -26,7 +26,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y fpc gcc build-essential pkg-config libsqlite3-dev
+          sudo apt-get install -y fpc gcc build-essential pkg-config libsqlite3-dev libcurl4-openssl-dev
 
       - name: Install Free Pascal & native deps on macOS
         if: runner.os == 'macOS'
@@ -43,7 +43,7 @@ jobs:
             if ($fpcDir) { "$fpcDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
           }
           if (Test-Path "C:\msys64\usr\bin\pacman.exe") {
-            & C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-sqlite3
+            & C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-sqlite3 mingw-w64-ucrt-x86_64-curl
           }
 
       - name: Build, test, and verify CLI on Linux / macOS
@@ -112,7 +112,7 @@ jobs:
       - name: Install Free Pascal, GCC, Clang & native deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y fpc gcc clang build-essential pkg-config libsqlite3-dev
+          sudo apt-get install -y fpc gcc clang build-essential pkg-config libsqlite3-dev libcurl4-openssl-dev
 
       - name: Build compiler and run hardening gates
         run: |

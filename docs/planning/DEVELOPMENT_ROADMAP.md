@@ -522,16 +522,16 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 71: Production Web & SaaS Standard Library (`std/datetime`, `std/utf8`, `std/http` HTTPS Client) (Planned)
+### ✅ Phase 71: Production Web & SaaS Standard Library (`std/datetime`, `std/utf8`, `std/http` HTTPS Client) (Completed)
 
 > **Goal**: Deliver core standard-library primitives needed by production web/SaaS backends and Zephyr.
 
-- [ ] **71.1 `std/datetime.dels`**:
-  - UTC timestamps, ISO-8601 parsing and formatting, duration arithmetic, and timezone/offset handling.
-- [ ] **71.2 `std/utf8.dels`**:
-  - UTF-8 validation, Unicode codepoint iteration, and safe character-aware slicing/length so accented and international text never corrupts on raw byte indexing.
-- [ ] **71.3 Outbound HTTPS Client (`std/http.dels`)**:
-  - Audited C FFI HTTPS client (`libcurl` / `OpenSSL` via `--sys-lib`) supporting TLS certificate verification, timeouts, custom headers, and JSON request/response helpers.
+- [x] **71.1 `std/datetime.dels`**:
+  - UTC timestamps (`NowUtc`, `NowLocal`, `FromUnixSeconds`, `FromUnixMillis`, `ToUnixMillis`, `ToUnixSeconds`), ISO-8601 parsing and formatting (`ParseIso8601`, `FormatIso8601`, `FormatIso8601Millis`, `FormatDate`, `FormatTime`), `Duration` arithmetic (`AddDuration`, `SubDuration`, `Diff`, `Compare`), leap-year/calendar validation (`IsLeapYear`, `DaysInMonth`, `DayOfWeek`, `IsoWeekday`), and timezone/offset handling (`WithOffset`, `ToUtc`, `LocalUtcOffsetSeconds`) (`tests/language/stdlib/stdlib_datetime_test.dels`).
+- [x] **71.2 `std/utf8.dels`**:
+  - Strict RFC 3629 UTF-8 validation (`IsValid`, `DecodeAt`, `CharByteLen`, `IsCharBoundary`), Unicode codepoint iteration (`Codepoints`, `TryCodepoints`, `CodepointAtIndex`), UTF-8 encoding (`EncodeCodepoint`), and safe character-aware counting/slicing (`CharCount`, `Chars`, `CharAtIndex`, `SliceChars`, `TruncateChars`, `LossyToString`) (`tests/language/stdlib/stdlib_utf8_test.dels`).
+- [x] **71.3 Outbound HTTPS Client (`std/http.dels`)**:
+  - Audited C FFI HTTPS client via `libcurl` (`extern c "curl"` with `pkg-config` resolution and MSYS2/DLL bundling) supporting default-on TLS certificate verification (`verify_tls`, `ca_bundle_path`), timeouts (`timeout_ms`, `connect_timeout_ms`), custom headers (`AddHeader`, `GetResponseHeader`), CR/LF/NUL sanitization, bounded response buffers, and JSON request/response helpers (`HttpsGet`, `HttpsPost`, `HttpsPut`, `HttpsDelete`, `HttpsGetJson`, `HttpsPostJson`) (`tests/language/stdlib/stdlib_https_client_test.dels`).
 
 ---
 

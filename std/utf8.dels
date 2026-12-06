@@ -1,0 +1,432 @@
+module UTF8;
+
+interface
+
+type
+    Utf8DecodeResult = record
+        codepoint: UInt32;
+        byte_len: Int32;
+        valid: Bool;
+    end record;
+
+function ByteLen(borrow s: String) return Int32;
+function CharByteLen(first_byte: Int32) return Int32;
+function DecodeAt(borrow s: String; byte_idx: Int32) return Utf8DecodeResult;
+function IsValid(borrow s: String) return Bool;
+function IsCharBoundary(borrow s: String; byte_idx: Int32) return Bool;
+function CharCount(borrow s: String) return Int32;
+function EncodeCodepoint(cp: UInt32) return Result<String, String>;
+function Codepoints(borrow s: String) return array of UInt32;
+function TryCodepoints(borrow s: String) return Result<array of UInt32, String>;
+function Chars(borrow s: String) return array of String;
+function CharIndexToByteOffset(borrow s: String; char_idx: Int32) return Int32;
+function CharAtIndex(borrow s: String; char_idx: Int32) return Option<String>;
+function CodepointAtIndex(borrow s: String; char_idx: Int32) return Option<UInt32>;
+function SliceChars(borrow s: String; start_char, count: Int32) return String;
+function TruncateChars(borrow s: String; max_chars: Int32) return String;
+function LossyToString(borrow s: String) return String;
+
+implementation
+
+function IsContByte(b: Int32) return Bool is
+begin
+    return (b >= $80) and (b <= $BF);
+end IsContByte;
+
+function ByteLen(borrow s: String) return Int32 is
+begin
+    return Int32(Length(borrow s));
+end ByteLen;
+
+function CharByteLen(first_byte: Int32) return Int32 is
+begin
+    if (first_byte >= 0) and (first_byte <= $7F) then
+        return 1;
+    end if;
+    if (first_byte >= $C2) and (first_byte <= $DF) then
+        return 2;
+    end if;
+    if (first_byte >= $E0) and (first_byte <= $EF) then
+        return 3;
+    end if;
+    if (first_byte >= $F0) and (first_byte <= $F4) then
+        return 4;
+    end if;
+    return 0;
+end CharByteLen;
+
+function DecodeAt(borrow s: String; byte_idx: Int32) return Utf8DecodeResult is
+var
+    n, b0, b1, b2, b3, need: Int32;
+    cp: UInt32;
+begin
+    n := Int32(Length(borrow s));
+    if (byte_idx < 0) or (byte_idx >= n) then
+        return Utf8DecodeResult(codepoint: 0, byte_len: 0, valid: false);
+    end if;
+
+    b0 := ByteAt(s, byte_idx);
+    need := CharByteLen(b0);
+    if need = 0 then
+        return Utf8DecodeResult(codepoint: $FFFD, byte_len: 1, valid: false);
+    end if;
+
+    if need = 1 then
+        return Utf8DecodeResult(codepoint: UInt32(b0), byte_len: 1, valid: true);
+    end if;
+
+    if (byte_idx + need) > n then
+        return Utf8DecodeResult(codepoint: $FFFD, byte_len: 1, valid: false);
+    end if;
+
+    b1 := ByteAt(s, byte_idx + 1);
+    if not IsContByte(b1) then
+        return Utf8DecodeResult(codepoint: $FFFD, byte_len: 1, valid: false);
+    end if;
+
+    if need = 2 then
+        cp := UInt32(((b0 and $1F) shl 6) or (b1 and $3F));
+        return Utf8DecodeResult(codepoint: cp, byte_len: 2, valid: true);
+    end if;
+
+    b2 := ByteAt(s, byte_idx + 2);
+    if not IsContByte(b2) then
+        return Utf8DecodeResult(codepoint: $FFFD, byte_len: 1, valid: false);
+    end if;
+
+    if need = 3 then
+        // Reject overlong 3-byte sequences (E0 80..9F) and UTF-16 surrogates (ED A0..BF)
+        if (b0 = $E0) and (b1 < $A0) then
+            return Utf8DecodeResult(codepoint: $FFFD, byte_len: 1, valid: false);
+        end if;
+        if (b0 = $ED) and (b1 > $9F) then
+            return Utf8DecodeResult(codepoint: $FFFD, byte_len: 1, valid: false);
+        end if;
+        cp := UInt32(((b0 and $0F) shl 12) or ((b1 and $3F) shl 6) or (b2 and $3F));
+        return Utf8DecodeResult(codepoint: cp, byte_len: 3, valid: true);
+    end if;
+
+    b3 := ByteAt(s, byte_idx + 3);
+    if not IsContByte(b3) then
+        return Utf8DecodeResult(codepoint: $FFFD, byte_len: 1, valid: false);
+    end if;
+
+    // Reject overlong 4-byte sequences (F0 80..8F) and > U+10FFFF (F4 90..BF)
+    if (b0 = $F0) and (b1 < $90) then
+        return Utf8DecodeResult(codepoint: $FFFD, byte_len: 1, valid: false);
+    end if;
+    if (b0 = $F4) and (b1 > $8F) then
+        return Utf8DecodeResult(codepoint: $FFFD, byte_len: 1, valid: false);
+    end if;
+    cp := UInt32(((b0 and $07) shl 18) or ((b1 and $3F) shl 12) or ((b2 and $3F) shl 6) or (b3 and $3F));
+    return Utf8DecodeResult(codepoint: cp, byte_len: 4, valid: true);
+end DecodeAt;
+
+function IsValid(borrow s: String) return Bool is
+var
+    n, pos: Int32;
+    d: Utf8DecodeResult;
+begin
+    n := Int32(Length(borrow s));
+    pos := 0;
+    while pos < n do
+        d := DecodeAt(borrow s, pos);
+        if (not d.valid) or (d.byte_len <= 0) then
+            return false;
+        end if;
+        pos := pos + d.byte_len;
+    end while;
+    return true;
+end IsValid;
+
+function IsCharBoundary(borrow s: String; byte_idx: Int32) return Bool is
+var
+    n, pos: Int32;
+    d: Utf8DecodeResult;
+begin
+    n := Int32(Length(borrow s));
+    if (byte_idx < 0) or (byte_idx > n) then
+        return false;
+    end if;
+    if (byte_idx = 0) or (byte_idx = n) then
+        return true;
+    end if;
+    pos := 0;
+    while pos < byte_idx do
+        d := DecodeAt(borrow s, pos);
+        if d.byte_len <= 0 then
+            return false;
+        end if;
+        pos := pos + d.byte_len;
+    end while;
+    return pos = byte_idx;
+end IsCharBoundary;
+
+function CharCount(borrow s: String) return Int32 is
+var
+    n, pos, cnt: Int32;
+    d: Utf8DecodeResult;
+begin
+    n := Int32(Length(borrow s));
+    pos := 0;
+    cnt := 0;
+    while pos < n do
+        d := DecodeAt(borrow s, pos);
+        if d.byte_len <= 0 then
+            break;
+        end if;
+        cnt := cnt + 1;
+        pos := pos + d.byte_len;
+    end while;
+    return cnt;
+end CharCount;
+
+function EncodeCodepoint(cp: UInt32) return Result<String, String> is
+var
+    b0, b1, b2, b3: Int32;
+begin
+    if cp = 0 then
+        return Err("UTF8 error: codepoint U+0000 (NUL) cannot be embedded in DelSafe String");
+    end if;
+    if (cp >= $D800) and (cp <= $DFFF) then
+        return Err("UTF8 error: surrogate codepoints U+D800..U+DFFF are not valid UTF-8");
+    end if;
+    if cp > $10FFFF then
+        return Err("UTF8 error: codepoint exceeds Unicode maximum U+10FFFF");
+    end if;
+
+    if cp <= $7F then
+        return Ok(CharFromByte(Int32(cp)));
+    end if;
+    if cp <= $7FF then
+        b0 := Int32($C0 or (cp shr 6));
+        b1 := Int32($80 or (cp and $3F));
+        return Ok(CharFromByte(b0) + CharFromByte(b1));
+    end if;
+    if cp <= $FFFF then
+        b0 := Int32($E0 or (cp shr 12));
+        b1 := Int32($80 or ((cp shr 6) and $3F));
+        b2 := Int32($80 or (cp and $3F));
+        return Ok(CharFromByte(b0) + CharFromByte(b1) + CharFromByte(b2));
+    end if;
+
+    b0 := Int32($F0 or (cp shr 18));
+    b1 := Int32($80 or ((cp shr 12) and $3F));
+    b2 := Int32($80 or ((cp shr 6) and $3F));
+    b3 := Int32($80 or (cp and $3F));
+    return Ok(CharFromByte(b0) + CharFromByte(b1) + CharFromByte(b2) + CharFromByte(b3));
+end EncodeCodepoint;
+
+function Codepoints(borrow s: String) return array of UInt32 is
+var
+    out_cps: array of UInt32;
+    n, pos: Int32;
+    d: Utf8DecodeResult;
+begin
+    n := Int32(Length(borrow s));
+    pos := 0;
+    while pos < n do
+        d := DecodeAt(borrow s, pos);
+        if d.byte_len <= 0 then
+            break;
+        end if;
+        out_cps.Push(d.codepoint);
+        pos := pos + d.byte_len;
+    end while;
+    return out_cps;
+end Codepoints;
+
+function TryCodepoints(borrow s: String) return Result<array of UInt32, String> is
+var
+    out_cps: array of UInt32;
+    n, pos: Int32;
+    d: Utf8DecodeResult;
+begin
+    n := Int32(Length(borrow s));
+    pos := 0;
+    while pos < n do
+        d := DecodeAt(borrow s, pos);
+        if (not d.valid) or (d.byte_len <= 0) then
+            return Err("UTF8 error: invalid UTF-8 byte sequence at offset " + IntToStr(pos));
+        end if;
+        out_cps.Push(d.codepoint);
+        pos := pos + d.byte_len;
+    end while;
+    return Ok(out_cps);
+end TryCodepoints;
+
+function Chars(borrow s: String) return array of String is
+var
+    out_chars: array of String;
+    n, pos: Int32;
+    d: Utf8DecodeResult;
+    rep_char: String;
+begin
+    rep_char := CharFromByte($EF) + CharFromByte($BF) + CharFromByte($BD);
+    n := Int32(Length(borrow s));
+    pos := 0;
+    while pos < n do
+        d := DecodeAt(borrow s, pos);
+        if d.byte_len <= 0 then
+            break;
+        end if;
+        if d.valid then
+            out_chars.Push(Substring(borrow s, UInt32(pos), UInt32(d.byte_len)));
+        else
+            out_chars.Push(rep_char);
+        end if;
+        pos := pos + d.byte_len;
+    end while;
+    return out_chars;
+end Chars;
+
+function CharIndexToByteOffset(borrow s: String; char_idx: Int32) return Int32 is
+var
+    n, pos, cur_char: Int32;
+    d: Utf8DecodeResult;
+begin
+    if char_idx < 0 then
+        return -1;
+    end if;
+    n := Int32(Length(borrow s));
+    if char_idx = 0 then
+        return 0;
+    end if;
+    pos := 0;
+    cur_char := 0;
+    while pos < n do
+        d := DecodeAt(borrow s, pos);
+        if d.byte_len <= 0 then
+            break;
+        end if;
+        pos := pos + d.byte_len;
+        cur_char := cur_char + 1;
+        if (cur_char = char_idx) and (pos < n) then
+            return pos;
+        end if;
+    end while;
+    return -1;
+end CharIndexToByteOffset;
+
+function CharAtIndex(borrow s: String; char_idx: Int32) return Option<String> is
+var
+    n, pos: Int32;
+    d: Utf8DecodeResult;
+    rep_char: String;
+begin
+    n := Int32(Length(borrow s));
+    pos := CharIndexToByteOffset(borrow s, char_idx);
+    if (pos < 0) or (pos >= n) then
+        return None;
+    end if;
+    d := DecodeAt(borrow s, pos);
+    if d.byte_len <= 0 then
+        return None;
+    end if;
+    if d.valid then
+        return Some(Substring(borrow s, UInt32(pos), UInt32(d.byte_len)));
+    end if;
+    rep_char := CharFromByte($EF) + CharFromByte($BF) + CharFromByte($BD);
+    return Some(rep_char);
+end CharAtIndex;
+
+function CodepointAtIndex(borrow s: String; char_idx: Int32) return Option<UInt32> is
+var
+    n, pos: Int32;
+    d: Utf8DecodeResult;
+begin
+    n := Int32(Length(borrow s));
+    pos := CharIndexToByteOffset(borrow s, char_idx);
+    if (pos < 0) or (pos >= n) then
+        return None;
+    end if;
+    d := DecodeAt(borrow s, pos);
+    if d.byte_len <= 0 then
+        return None;
+    end if;
+    return Some(d.codepoint);
+end CodepointAtIndex;
+
+function SliceChars(borrow s: String; start_char, count: Int32) return String is
+var
+    n, pos, cur_char, start_byte, end_byte, target_end, s_idx: Int32;
+    d: Utf8DecodeResult;
+begin
+    if count <= 0 then
+        return "";
+    end if;
+    if start_char < 0 then
+        s_idx := 0;
+    else
+        s_idx := start_char;
+    end if;
+
+    n := Int32(Length(borrow s));
+    pos := 0;
+    cur_char := 0;
+    start_byte := -1;
+    end_byte := n;
+    target_end := s_idx + count;
+
+    while pos < n do
+        if cur_char = s_idx then
+            start_byte := pos;
+        end if;
+        if cur_char = target_end then
+            end_byte := pos;
+            break;
+        end if;
+        d := DecodeAt(borrow s, pos);
+        if d.byte_len <= 0 then
+            break;
+        end if;
+        pos := pos + d.byte_len;
+        cur_char := cur_char + 1;
+    end while;
+
+    if cur_char = target_end then
+        end_byte := pos;
+    end if;
+    if (start_byte < 0) or (start_byte >= n) or (end_byte <= start_byte) then
+        return "";
+    end if;
+    return Substring(borrow s, UInt32(start_byte), UInt32(end_byte - start_byte));
+end SliceChars;
+
+function TruncateChars(borrow s: String; max_chars: Int32) return String is
+begin
+    if max_chars <= 0 then
+        return "";
+    end if;
+    return SliceChars(borrow s, 0, max_chars);
+end TruncateChars;
+
+function LossyToString(borrow s: String) return String is
+var
+    n, pos: Int32;
+    d: Utf8DecodeResult;
+    out_s, rep_char: String;
+begin
+    if IsValid(borrow s) then
+        return Substring(borrow s, 0, Length(borrow s));
+    end if;
+    rep_char := CharFromByte($EF) + CharFromByte($BF) + CharFromByte($BD);
+    out_s := "";
+    n := Int32(Length(borrow s));
+    pos := 0;
+    while pos < n do
+        d := DecodeAt(borrow s, pos);
+        if d.byte_len <= 0 then
+            break;
+        end if;
+        if d.valid then
+            out_s := out_s + Substring(borrow s, UInt32(pos), UInt32(d.byte_len));
+        else
+            out_s := out_s + rep_char;
+        end if;
+        pos := pos + d.byte_len;
+    end while;
+    return out_s;
+end LossyToString;
+
+end UTF8.

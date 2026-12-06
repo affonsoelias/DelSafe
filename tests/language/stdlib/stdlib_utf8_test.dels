@@ -1,0 +1,105 @@
+module stdlib_utf8_test;
+
+import std.utf8;
+
+program Main;
+var
+    pt_str, mix_str, overlong_s, surrogate_s, toohigh_s, lone_cont_s, trunc_s, dirty_s, cleaned_s: String;
+    cps: array of UInt32;
+    ch_arr: array of String;
+    r_enc1, r_enc2, r_enc3, r_enc_bad1, r_enc_bad2, r_enc_bad3: Result<String, String>;
+    r_cps_ok, r_cps_bad: Result<array of UInt32, String>;
+    dec: Utf8DecodeResult;
+    opt_ch: Option<String>;
+    opt_cp: Option<UInt32>;
+begin
+    // 1. Valid Portuguese accented text
+    pt_str := "Olá, São Paulo!";
+    Assert(IsValid(borrow pt_str), "Valid Portuguese UTF-8 string");
+    Assert(CharCount(borrow pt_str) = 15, "Portuguese string has 15 Unicode characters");
+    Assert(ByteLen(borrow pt_str) = 17, "Portuguese string has 17 UTF-8 bytes (á + ã)");
+    Assert(SliceChars(borrow pt_str, 0, 3) = "Olá");
+    Assert(SliceChars(borrow pt_str, 5, 3) = "São");
+    Assert(TruncateChars(borrow pt_str, 8) = "Olá, São");
+
+    // 2. Encoding Unicode codepoints (1, 2, 3, and 4 bytes) & mixed string
+    r_enc1 := EncodeCodepoint($0041);   // 'A' (1 byte)
+    r_enc2 := EncodeCodepoint($00E3);   // 'ã' (2 bytes)
+    r_enc3 := EncodeCodepoint($65E5);   // '日' (3 bytes)
+    let r_enc4 := EncodeCodepoint($1F680); // rocket emoji (4 bytes)
+    Assert(r_enc1.is_ok and (r_enc1.value = "A"));
+    Assert(r_enc2.is_ok and (r_enc2.value = "ã"));
+    Assert(r_enc3.is_ok and (ByteLen(borrow r_enc3.value) = 3));
+    Assert(r_enc4.is_ok and (ByteLen(borrow r_enc4.value) = 4));
+
+    r_enc_bad1 := EncodeCodepoint(0);
+    r_enc_bad2 := EncodeCodepoint($D800);
+    r_enc_bad3 := EncodeCodepoint($110000);
+    Assert((not r_enc_bad1.is_ok) and (not r_enc_bad2.is_ok) and (not r_enc_bad3.is_ok));
+
+    mix_str := r_enc1.value + r_enc2.value + r_enc3.value + r_enc4.value;
+    Assert(IsValid(borrow mix_str));
+    Assert(CharCount(borrow mix_str) = 4);
+    Assert(ByteLen(borrow mix_str) = 10);
+
+    // 3. Char boundaries, iteration, indexing & slicing
+    Assert(IsCharBoundary(borrow mix_str, 0));
+    Assert(IsCharBoundary(borrow mix_str, 1));
+    Assert(not IsCharBoundary(borrow mix_str, 2)); // middle of 2-byte 'ã'
+    Assert(IsCharBoundary(borrow mix_str, 3));
+    Assert(not IsCharBoundary(borrow mix_str, 4)); // middle of 3-byte '日'
+    Assert(IsCharBoundary(borrow mix_str, 6));
+    Assert(not IsCharBoundary(borrow mix_str, 8)); // middle of 4-byte emoji
+    Assert(IsCharBoundary(borrow mix_str, 10));
+
+    Assert(CharIndexToByteOffset(borrow mix_str, 0) = 0);
+    Assert(CharIndexToByteOffset(borrow mix_str, 1) = 1);
+    Assert(CharIndexToByteOffset(borrow mix_str, 2) = 3);
+    Assert(CharIndexToByteOffset(borrow mix_str, 3) = 6);
+    Assert(CharIndexToByteOffset(borrow mix_str, 4) = -1);
+
+    cps := Codepoints(borrow mix_str);
+    Assert(cps.Length() = 4);
+    Assert((cps[0] = $41) and (cps[1] = $E3) and (cps[2] = $65E5) and (cps[3] = $1F680));
+
+    r_cps_ok := TryCodepoints(borrow mix_str);
+    Assert(r_cps_ok.is_ok and (r_cps_ok.value.Length() = 4));
+
+    ch_arr := Chars(borrow mix_str);
+    Assert(ch_arr.Length() = 4);
+    Assert((ch_arr[0] = "A") and (ch_arr[1] = "ã") and (ch_arr[2] = r_enc3.value) and (ch_arr[3] = r_enc4.value));
+
+    opt_ch := CharAtIndex(borrow mix_str, 1);
+    Assert(opt_ch.is_some and (opt_ch.value = "ã"));
+    Assert(not CharAtIndex(borrow mix_str, 9).is_some);
+
+    opt_cp := CodepointAtIndex(borrow mix_str, 3);
+    Assert(opt_cp.is_some and (opt_cp.value = $1F680));
+    Assert(SliceChars(borrow mix_str, 1, 2) = ("ã" + r_enc3.value));
+
+    // 4. Strict RFC 3629 invalid-sequence rejection & lossy sanitization
+    overlong_s := CharFromByte($C0) + CharFromByte($AF);
+    surrogate_s := CharFromByte($ED) + CharFromByte($A0) + CharFromByte($80);
+    toohigh_s := CharFromByte($F4) + CharFromByte($90) + CharFromByte($80) + CharFromByte($80);
+    lone_cont_s := CharFromByte($80);
+    trunc_s := CharFromByte($E2) + CharFromByte($82);
+
+    Assert(not IsValid(borrow overlong_s), "Overlong UTF-8 must be rejected");
+    Assert(not IsValid(borrow surrogate_s), "UTF-16 surrogate must be rejected");
+    Assert(not IsValid(borrow toohigh_s), ">U+10FFFF must be rejected");
+    Assert(not IsValid(borrow lone_cont_s), "Lone continuation byte must be rejected");
+    Assert(not IsValid(borrow trunc_s), "Truncated sequence must be rejected");
+
+    dec := DecodeAt(borrow surrogate_s, 0);
+    Assert((not dec.valid) and (dec.codepoint = $FFFD) and (dec.byte_len = 1));
+
+    dirty_s := "A" + lone_cont_s + "Z";
+    r_cps_bad := TryCodepoints(borrow dirty_s);
+    Assert(not r_cps_bad.is_ok);
+    cleaned_s := LossyToString(borrow dirty_s);
+    Assert(IsValid(borrow cleaned_s), "LossyToString output must always be valid UTF-8");
+    Assert(CharCount(borrow cleaned_s) = 3);
+    Assert(CodepointAtIndex(borrow cleaned_s, 1).value = $FFFD);
+
+    PrintLn("=== PHASE 71.2 TEST PASSED (STD.UTF8 VALIDATION/CODEPOINTS/SLICING) ===");
+end stdlib_utf8_test.

@@ -2,6 +2,7 @@ module HTTP;
 
 import Net;
 import JSON;
+import Strings;
 
 interface
 
@@ -17,6 +18,31 @@ type
         is_running: Bool;
     end record;
 
+    HttpHeader = record
+        name: String;
+        hdr_val: String;
+    end record;
+
+    HttpsOptions = record
+        timeout_ms: Int32;
+        connect_timeout_ms: Int32;
+        verify_tls: Bool;
+        follow_redirects: Bool;
+        ca_bundle_path: String;
+        no_proxy: String;
+        user_agent: String;
+        max_response_bytes: Int32;
+        headers: array of HttpHeader;
+    end record;
+
+    HttpsResponse = record
+        status_code: UInt32;
+        content_type: String;
+        body: String;
+        headers_raw: String;
+        effective_url: String;
+    end record;
+
 function NewClient(borrow h: String; p: UInt32) return Client;
 function Get(borrow client: Client; borrow path: String) return HttpResponse;
 function Post(borrow client: Client; borrow path, content_type, body: String) return HttpResponse;
@@ -25,7 +51,238 @@ function AcceptRequest(borrow server: Server; mut borrow out_client: Socket; mut
 procedure SendResponse(mut borrow client: Socket; status_code: UInt32; borrow content_type, body: String);
 procedure StopServer(mut borrow server: Server);
 
+function HttpsBackendVersion() return String;
+function DefaultHttpsOptions() return HttpsOptions;
+function AddHeader(mut borrow opts: HttpsOptions; borrow name, value: String) return Bool;
+function HttpsRequest(borrow method, url, content_type, body: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String>;
+function HttpsGet(borrow url: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String>;
+function HttpsPost(borrow url, content_type, body: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String>;
+function HttpsPut(borrow url, content_type, body: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String>;
+function HttpsDelete(borrow url: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String>;
+function HttpsGetJson(borrow url: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String>;
+function HttpsPostJson(borrow url, json_body: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String>;
+function GetResponseHeader(borrow resp: HttpsResponse; borrow header_name: String) return Option<String>;
+
 implementation
+
+const
+    HTTP_CURLOPT_URL: CInt = 10002;
+    HTTP_CURLOPT_WRITEDATA: CInt = 10001;
+    HTTP_CURLOPT_WRITEFUNCTION: CInt = 20011;
+    HTTP_CURLOPT_POSTFIELDS: CInt = 10015;
+    HTTP_CURLOPT_USERAGENT: CInt = 10018;
+    HTTP_CURLOPT_HTTPHEADER: CInt = 10023;
+    HTTP_CURLOPT_HEADERDATA: CInt = 10029;
+    HTTP_CURLOPT_CUSTOMREQUEST: CInt = 10036;
+    HTTP_CURLOPT_FOLLOWLOCATION: CInt = 52;
+    HTTP_CURLOPT_POSTFIELDSIZE: CInt = 60;
+    HTTP_CURLOPT_SSL_VERIFYPEER: CInt = 64;
+    HTTP_CURLOPT_CAINFO: CInt = 10065;
+    HTTP_CURLOPT_HEADERFUNCTION: CInt = 20079;
+    HTTP_CURLOPT_SSL_VERIFYHOST: CInt = 81;
+    HTTP_CURLOPT_NOSIGNAL: CInt = 99;
+    HTTP_CURLOPT_TIMEOUT_MS: CInt = 155;
+    HTTP_CURLOPT_CONNECTTIMEOUT_MS: CInt = 156;
+    HTTP_CURLOPT_NOPROXY: CInt = 10177;
+
+    HTTP_CURLINFO_EFFECTIVE_URL: CInt = 1048577;
+    HTTP_CURLINFO_RESPONSE_CODE: CInt = 2097154;
+    HTTP_CURLINFO_CONTENT_TYPE: CInt = 1048594;
+
+type
+    @repr(C)
+    TCurlMemBuf = record
+        data: ^UInt8;
+        len: USize;
+        cap: USize;
+        max_bytes: USize;
+        overflowed: Int32;
+    end record;
+
+    THttpCurlWriteFn = cdecl function(ptr: ^UInt8; size: USize; nmemb: USize; userdata: Pointer) return USize;
+
+@link_name("curl_version")
+extern c "curl" function HttpCurlVersion() return CStr;
+
+@link_name("curl_easy_init")
+extern c "curl" function HttpCurlEasyInit() return Pointer;
+
+@link_name("curl_easy_cleanup")
+extern c "curl" procedure HttpCurlEasyCleanup(handle: Pointer);
+
+@link_name("curl_easy_setopt")
+extern c "curl" function HttpCurlEasySetOpt(handle: Pointer; option: CInt; ...) return CInt;
+
+@link_name("curl_easy_perform")
+extern c "curl" function HttpCurlEasyPerform(handle: Pointer) return CInt;
+
+@link_name("curl_easy_getinfo")
+extern c "curl" function HttpCurlEasyGetInfo(handle: Pointer; info: CInt; ...) return CInt;
+
+@link_name("curl_easy_strerror")
+extern c "curl" function HttpCurlEasyStrError(code: CInt) return CStr;
+
+@link_name("curl_slist_append")
+extern c "curl" function HttpCurlSlistAppend(list: Pointer; val: CStr) return Pointer;
+
+@link_name("curl_slist_free_all")
+extern c "curl" procedure HttpCurlSlistFreeAll(list: Pointer);
+
+@link_name("realloc")
+extern c function HttpCrtRealloc(ptr: Pointer; sz: USize) return Pointer;
+
+@link_name("memcpy")
+extern c function HttpCrtMemcpy(dst: Pointer; src: Pointer; n: USize) return Pointer;
+
+@link_name("free")
+extern c procedure HttpCrtFree(ptr: Pointer);
+
+cdecl function HttpCurlWriteCb(ptr: ^UInt8; size: USize; nmemb: USize; userdata: Pointer) return USize is
+var
+    total, need_cap, new_cap, dst_addr, max_limit: USize;
+    mbuf: ^TCurlMemBuf;
+    new_ptr: Pointer;
+    term_ptr: ^UInt8;
+begin
+    if (ptr = nil) or (userdata = nil) then
+        return 0;
+    end if;
+    if (size = 0) or (nmemb = 0) then
+        return 0;
+    end if;
+    max_limit := 2147483647 as USize;
+    if nmemb > (max_limit div size) then
+        return 0;
+    end if;
+    total := size * nmemb;
+
+    unsafe
+        mbuf := userdata as ^TCurlMemBuf;
+        if mbuf^.overflowed <> 0 then
+            return 0;
+        end if;
+        if total > mbuf^.max_bytes then
+            mbuf^.overflowed := 1;
+            return 0;
+        end if;
+        if mbuf^.len > (mbuf^.max_bytes - total) then
+            mbuf^.overflowed := 1;
+            return 0;
+        end if;
+
+        need_cap := mbuf^.len + total + 1;
+        if need_cap > mbuf^.cap then
+            new_cap := mbuf^.cap;
+            if new_cap < 256 then
+                new_cap := 256;
+            end if;
+            while new_cap < need_cap do
+                if new_cap > ((mbuf^.max_bytes div 2) + 1) then
+                    new_cap := mbuf^.max_bytes + 1;
+                    break;
+                end if;
+                new_cap := new_cap * 2;
+            end while;
+            if new_cap < need_cap then
+                new_cap := need_cap;
+            end if;
+            new_ptr := HttpCrtRealloc(mbuf^.data as Pointer, new_cap);
+            if new_ptr = nil then
+                mbuf^.overflowed := 1;
+                return 0;
+            end if;
+            mbuf^.data := new_ptr as ^UInt8;
+            mbuf^.cap := new_cap;
+        end if;
+
+        dst_addr := (mbuf^.data as USize) + mbuf^.len;
+        let _copied := HttpCrtMemcpy(dst_addr as Pointer, ptr as Pointer, total);
+        mbuf^.len := mbuf^.len + total;
+        term_ptr := ((mbuf^.data as USize) + mbuf^.len) as ^UInt8;
+        term_ptr^ := 0;
+    end unsafe;
+    return total;
+end HttpCurlWriteCb;
+
+function HasCrOrLf(borrow s: String) return Bool is
+var
+    i, n, b: Int32;
+begin
+    n := Int32(Length(borrow s));
+    i := 0;
+    while i < n do
+        b := ByteAt(s, i);
+        if (b = 10) or (b = 13) or (b = 0) then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end HasCrOrLf;
+
+function TrimAsciiWs(borrow s: String) return String is
+var
+    n, i, j, b: Int32;
+begin
+    n := Int32(Length(borrow s));
+    i := 0;
+    while i < n do
+        b := ByteAt(s, i);
+        if (b <> 32) and (b <> 9) and (b <> 10) and (b <> 13) then
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    j := n;
+    while j > i do
+        b := ByteAt(s, j - 1);
+        if (b <> 32) and (b <> 9) and (b <> 10) and (b <> 13) then
+            break;
+        end if;
+        j := j - 1;
+    end while;
+    if j <= i then
+        return "";
+    end if;
+    return Substring(borrow s, UInt32(i), UInt32(j - i));
+end TrimAsciiWs;
+
+function LowerAsciiByte(b: Int32) return Int32 is
+begin
+    if (b >= 65) and (b <= 90) then
+        return b + 32;
+    end if;
+    return b;
+end LowerAsciiByte;
+
+function StartsWithIgnoreCase(borrow s, prefix: String) return Bool is
+var
+    n, plen, i: Int32;
+begin
+    n := Int32(Length(borrow s));
+    plen := Int32(Length(borrow prefix));
+    if plen > n then
+        return false;
+    end if;
+    i := 0;
+    while i < plen do
+        if LowerAsciiByte(ByteAt(s, i)) <> LowerAsciiByte(ByteAt(prefix, i)) then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end StartsWithIgnoreCase;
+
+function MemBufToString(borrow buf: TCurlMemBuf) return String is
+begin
+    if (buf.data = nil) or (buf.len = 0) then
+        return "";
+    end if;
+    unsafe
+        return CStrToString((buf.data as Pointer) as CStr);
+    end unsafe;
+end MemBufToString;
 
 function NewClient(borrow h: String; p: UInt32) return Client is
 begin
@@ -114,5 +371,368 @@ begin
         server.is_running := false;
     end if;
 end StopServer;
+
+function HttpsBackendVersion() return String is
+begin
+    return CStrToString(HttpCurlVersion());
+end HttpsBackendVersion;
+
+function DefaultHttpsOptions() return HttpsOptions is
+var
+    empty_hdrs: array of HttpHeader;
+begin
+    SetLength(empty_hdrs, 0);
+    return HttpsOptions(
+        timeout_ms: 15000,
+        connect_timeout_ms: 5000,
+        verify_tls: true,
+        follow_redirects: true,
+        ca_bundle_path: "",
+        no_proxy: "",
+        user_agent: "DelSafe-HTTP/1.0",
+        max_response_bytes: 16777216,
+        headers: empty_hdrs
+    );
+end DefaultHttpsOptions;
+
+function AddHeader(mut borrow opts: HttpsOptions; borrow name, value: String) return Bool is
+var
+    clean_name: String;
+begin
+    clean_name := TrimAsciiWs(borrow name);
+    if (Length(borrow clean_name) = 0) or HasCrOrLf(borrow clean_name) or HasCrOrLf(borrow value) then
+        return false;
+    end if;
+    opts.headers.Push(HttpHeader(name: clean_name, hdr_val: value));
+    return true;
+end AddHeader;
+
+function HttpsRequest(borrow method, url, content_type, body: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String> is
+var
+    clean_method, clean_url, hdr_line, ua_str, ca_str, np_str, err_msg, resp_body, resp_hdrs, resp_ct, resp_url: String;
+    curl, slist, body_ptr, hdr_ptr, code_ptr, ct_ptr_ptr, url_ptr_ptr: Pointer;
+    write_cb: THttpCurlWriteFn;
+    body_buf, hdr_buf: TCurlMemBuf;
+    max_bytes, body_len_cl, follow_cl, verify_peer_cl, verify_host_cl, timeout_cl, conn_timeout_cl, nosig_cl: CLong;
+    rc, i, hdr_count: CInt;
+    ct_cstr, eff_cstr: CStr;
+    has_ct_header: Bool;
+    opt_limit: Int32;
+begin
+    clean_method := TrimAsciiWs(borrow method);
+    clean_url := TrimAsciiWs(borrow url);
+    if Length(borrow clean_method) = 0 then
+        return Err("HTTP error: method cannot be empty");
+    end if;
+    if HasCrOrLf(borrow clean_method) or HasCrOrLf(borrow clean_url) or HasCrOrLf(borrow content_type) then
+        return Err("HTTP error: CR/LF/NUL characters are not permitted in method, URL, or Content-Type");
+    end if;
+    if (not StartsWithIgnoreCase(borrow clean_url, borrow "https://")) and
+       (not StartsWithIgnoreCase(borrow clean_url, borrow "http://")) then
+        return Err("HTTP error: URL scheme must be https:// or http://");
+    end if;
+
+    opt_limit := opts.max_response_bytes;
+    if opt_limit <= 0 then
+        opt_limit := 16777216;
+    end if;
+
+    curl := HttpCurlEasyInit();
+    if curl = nil then
+        return Err("HTTP error: curl_easy_init failed");
+    end if;
+
+    slist := nil;
+    body_buf := TCurlMemBuf(data: nil, len: 0, cap: 0, max_bytes: USize(opt_limit), overflowed: 0);
+    hdr_buf := TCurlMemBuf(data: nil, len: 0, cap: 0, max_bytes: 1048576 as USize, overflowed: 0);
+
+    ua_str := opts.user_agent;
+    if Length(borrow ua_str) = 0 then
+        ua_str := "DelSafe-HTTP/1.0";
+    end if;
+    ca_str := opts.ca_bundle_path;
+
+    has_ct_header := false;
+    hdr_count := Int32(opts.headers.Length());
+    i := 0;
+    while i < hdr_count do
+        if (Length(borrow opts.headers[i].name) = 0) or
+           HasCrOrLf(borrow opts.headers[i].name) or
+           HasCrOrLf(borrow opts.headers[i].hdr_val) then
+            if slist <> nil then
+                HttpCurlSlistFreeAll(slist);
+            end if;
+            HttpCurlEasyCleanup(curl);
+            return Err("HTTP error: invalid header entry (empty name or forbidden CR/LF/NUL)");
+        end if;
+        if StartsWithIgnoreCase(borrow opts.headers[i].name, borrow "Content-Type") then
+            has_ct_header := true;
+        end if;
+        hdr_line := opts.headers[i].name + ": " + opts.headers[i].hdr_val;
+        slist := HttpCurlSlistAppend(slist, StringAsCStr(borrow hdr_line));
+        i := i + 1;
+    end while;
+
+    if (Length(borrow content_type) > 0) and (not has_ct_header) then
+        hdr_line := "Content-Type: " + content_type;
+        slist := HttpCurlSlistAppend(slist, StringAsCStr(borrow hdr_line));
+    end if;
+
+    write_cb := HttpCurlWriteCb;
+    unsafe
+        body_ptr := (@body_buf) as Pointer;
+        hdr_ptr := (@hdr_buf) as Pointer;
+    end unsafe;
+
+    let _o1 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_URL, StringAsCStr(borrow clean_url));
+    let _o2 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_USERAGENT, StringAsCStr(borrow ua_str));
+    let _o3 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_CUSTOMREQUEST, StringAsCStr(borrow clean_method));
+    let _o4 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_WRITEFUNCTION, write_cb);
+    let _o5 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_WRITEDATA, body_ptr);
+    let _o6 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_HEADERFUNCTION, write_cb);
+    let _o7 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_HEADERDATA, hdr_ptr);
+
+    nosig_cl := 1 as CLong;
+    let _o8 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_NOSIGNAL, nosig_cl);
+
+    if opts.follow_redirects then
+        follow_cl := 1 as CLong;
+    else
+        follow_cl := 0 as CLong;
+    end if;
+    let _o9 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_FOLLOWLOCATION, follow_cl);
+
+    if opts.verify_tls then
+        verify_peer_cl := 1 as CLong;
+        verify_host_cl := 2 as CLong;
+    else
+        verify_peer_cl := 0 as CLong;
+        verify_host_cl := 0 as CLong;
+    end if;
+    let _o10 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_SSL_VERIFYPEER, verify_peer_cl);
+    let _o11 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_SSL_VERIFYHOST, verify_host_cl);
+
+    if Length(borrow ca_str) > 0 then
+        let _o12 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_CAINFO, StringAsCStr(borrow ca_str));
+    end if;
+
+    np_str := opts.no_proxy;
+    if Length(borrow np_str) > 0 then
+        if HasCrOrLf(borrow np_str) then
+            if slist <> nil then HttpCurlSlistFreeAll(slist); end if;
+            HttpCurlEasyCleanup(curl);
+            return Err("HTTP error: invalid no_proxy string");
+        end if;
+        let _o12b := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_NOPROXY, StringAsCStr(borrow np_str));
+    end if;
+
+    if opts.timeout_ms > 0 then
+        timeout_cl := opts.timeout_ms as CLong;
+        let _o13 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_TIMEOUT_MS, timeout_cl);
+    end if;
+    if opts.connect_timeout_ms > 0 then
+        conn_timeout_cl := opts.connect_timeout_ms as CLong;
+        let _o14 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_CONNECTTIMEOUT_MS, conn_timeout_cl);
+    end if;
+
+    if slist <> nil then
+        let _o15 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_HTTPHEADER, slist);
+    end if;
+
+    if (Length(borrow body) > 0) or (clean_method = "POST") or (clean_method = "PUT") or (clean_method = "PATCH") then
+        body_len_cl := Length(borrow body) as CLong;
+        let _o16 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_POSTFIELDS, StringAsCStr(borrow body));
+        let _o17 := HttpCurlEasySetOpt(curl, HTTP_CURLOPT_POSTFIELDSIZE, body_len_cl);
+    end if;
+
+    rc := HttpCurlEasyPerform(curl);
+    if rc <> 0 then
+        err_msg := CStrToString(HttpCurlEasyStrError(rc));
+        if (body_buf.overflowed <> 0) or (hdr_buf.overflowed <> 0) then
+            err_msg := "HTTP error: response exceeded max_response_bytes limit";
+        end if;
+        unsafe
+            if body_buf.data <> nil then HttpCrtFree(body_buf.data as Pointer); end if;
+            if hdr_buf.data <> nil then HttpCrtFree(hdr_buf.data as Pointer); end if;
+        end unsafe;
+        if slist <> nil then HttpCurlSlistFreeAll(slist); end if;
+        HttpCurlEasyCleanup(curl);
+        return Err("HTTP transport error: " + err_msg);
+    end if;
+
+    max_bytes := 0 as CLong;
+    ct_cstr := nil;
+    eff_cstr := nil;
+    unsafe
+        code_ptr := (@max_bytes) as Pointer;
+        ct_ptr_ptr := (@ct_cstr) as Pointer;
+        url_ptr_ptr := (@eff_cstr) as Pointer;
+    end unsafe;
+    let _i1 := HttpCurlEasyGetInfo(curl, HTTP_CURLINFO_RESPONSE_CODE, code_ptr);
+    let _i2 := HttpCurlEasyGetInfo(curl, HTTP_CURLINFO_CONTENT_TYPE, ct_ptr_ptr);
+    let _i3 := HttpCurlEasyGetInfo(curl, HTTP_CURLINFO_EFFECTIVE_URL, url_ptr_ptr);
+
+    resp_body := MemBufToString(borrow body_buf);
+    resp_hdrs := MemBufToString(borrow hdr_buf);
+    resp_ct := CStrToString(ct_cstr);
+    resp_url := CStrToString(eff_cstr);
+
+    unsafe
+        if body_buf.data <> nil then HttpCrtFree(body_buf.data as Pointer); end if;
+        if hdr_buf.data <> nil then HttpCrtFree(hdr_buf.data as Pointer); end if;
+    end unsafe;
+    if slist <> nil then
+        HttpCurlSlistFreeAll(slist);
+    end if;
+    HttpCurlEasyCleanup(curl);
+
+    return Ok(HttpsResponse(
+        status_code: UInt32(max_bytes),
+        content_type: resp_ct,
+        body: resp_body,
+        headers_raw: resp_hdrs,
+        effective_url: resp_url
+    ));
+end HttpsRequest;
+
+function HttpsGet(borrow url: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String> is
+begin
+    return HttpsRequest("GET", url, "", "", borrow opts);
+end HttpsGet;
+
+function HttpsPost(borrow url, content_type, body: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String> is
+begin
+    return HttpsRequest("POST", url, content_type, body, borrow opts);
+end HttpsPost;
+
+function HttpsPut(borrow url, content_type, body: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String> is
+begin
+    return HttpsRequest("PUT", url, content_type, body, borrow opts);
+end HttpsPut;
+
+function HttpsDelete(borrow url: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String> is
+begin
+    return HttpsRequest("DELETE", url, "", "", borrow opts);
+end HttpsDelete;
+
+function HttpsGetJson(borrow url: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String> is
+var
+    req_opts: HttpsOptions;
+    has_accept: Bool;
+    i: Int32;
+    res: Result<HttpsResponse, String>;
+begin
+    req_opts := opts;
+    has_accept := false;
+    i := 0;
+    while i < Int32(req_opts.headers.Length()) do
+        if StartsWithIgnoreCase(borrow req_opts.headers[i].name, borrow "Accept") then
+            has_accept := true;
+        end if;
+        i := i + 1;
+    end while;
+    if not has_accept then
+        let _added := AddHeader(mut borrow req_opts, "Accept", "application/json");
+    end if;
+
+    res := HttpsRequest("GET", url, "", "", borrow req_opts);
+    if res.is_ok then
+        if (res.value.status_code >= 200) and (res.value.status_code < 300) and (Length(borrow res.value.body) > 0) then
+            if not JSON.Validate(borrow res.value.body) then
+                return Err("HTTP JSON error: response body is not valid JSON");
+            end if;
+        end if;
+    end if;
+    return res;
+end HttpsGetJson;
+
+function HttpsPostJson(borrow url, json_body: String; borrow opts: HttpsOptions) return Result<HttpsResponse, String> is
+var
+    req_opts: HttpsOptions;
+    has_accept: Bool;
+    i: Int32;
+begin
+    if not JSON.Validate(borrow json_body) then
+        return Err("HTTP JSON error: request body is not valid JSON");
+    end if;
+    req_opts := opts;
+    has_accept := false;
+    i := 0;
+    while i < Int32(req_opts.headers.Length()) do
+        if StartsWithIgnoreCase(borrow req_opts.headers[i].name, borrow "Accept") then
+            has_accept := true;
+        end if;
+        i := i + 1;
+    end while;
+    if not has_accept then
+        let _added := AddHeader(mut borrow req_opts, "Accept", "application/json");
+    end if;
+    return HttpsRequest("POST", url, "application/json", json_body, borrow req_opts);
+end HttpsPostJson;
+
+function GetResponseHeader(borrow resp: HttpsResponse; borrow header_name: String) return Option<String> is
+var
+    target, line_str, raw, matched_val: String;
+    n, pos, line_start, colon_pos, b, line_end, i: Int32;
+    found: Bool;
+begin
+    target := TrimAsciiWs(borrow header_name);
+    if Length(borrow target) = 0 then
+        return None;
+    end if;
+    raw := resp.headers_raw;
+    n := Int32(Length(borrow raw));
+    pos := 0;
+    found := false;
+    matched_val := "";
+
+    while pos < n do
+        line_start := pos;
+        while (pos < n) and (ByteAt(raw, pos) <> 10) do
+            pos := pos + 1;
+        end while;
+        line_end := pos;
+        if (line_end > line_start) and (ByteAt(raw, line_end - 1) = 13) then
+            line_end := line_end - 1;
+        end if;
+        if pos < n then
+            pos := pos + 1;
+        end if;
+
+        if line_end > line_start then
+            line_str := Substring(borrow raw, UInt32(line_start), UInt32(line_end - line_start));
+            if StartsWithIgnoreCase(borrow line_str, borrow "HTTP/") then
+                // Reset on redirect header blocks so only the final response headers are returned
+                found := false;
+                matched_val := "";
+            else
+                colon_pos := -1;
+                i := 0;
+                while i < Int32(Length(borrow line_str)) do
+                    b := ByteAt(line_str, i);
+                    if b = 58 then
+                        colon_pos := i;
+                        break;
+                    end if;
+                    i := i + 1;
+                end while;
+                if colon_pos > 0 then
+                    let key_part := TrimAsciiWs(Substring(borrow line_str, 0, UInt32(colon_pos)));
+                    if (Length(borrow key_part) = Length(borrow target)) and
+                       StartsWithIgnoreCase(borrow key_part, borrow target) then
+                        let val_part := TrimAsciiWs(Substring(borrow line_str, UInt32(colon_pos + 1), UInt32(Length(borrow line_str) - UInt32(colon_pos) - 1)));
+                        found := true;
+                        matched_val := val_part;
+                    end if;
+                end if;
+            end if;
+        end if;
+    end while;
+
+    if found then
+        return Some(matched_val);
+    end if;
+    return None;
+end GetResponseHeader;
 
 end HTTP.

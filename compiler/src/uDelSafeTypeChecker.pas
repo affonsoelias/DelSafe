@@ -4037,6 +4037,20 @@ begin
       Exit('UInt64');
     end;
 
+    if Call.Callee = 'GetUnixTimestampMs' then
+    begin
+      if Call.Args.Count <> 0 then
+        Error('E0061', 'Function "GetUnixTimestampMs" expects no arguments', Call.Line, Call.Col);
+      Exit('Int64');
+    end;
+
+    if Call.Callee = 'GetLocalUtcOffsetSeconds' then
+    begin
+      if Call.Args.Count <> 0 then
+        Error('E0061', 'Function "GetLocalUtcOffsetSeconds" expects no arguments', Call.Line, Call.Col);
+      Exit('Int32');
+    end;
+
     if Call.Callee = 'SleepMs' then
     begin
       if Call.Args.Count <> 1 then

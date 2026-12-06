@@ -1,0 +1,112 @@
+module stdlib_datetime_test;
+
+import std.datetime;
+
+program Main;
+var
+    now_u, now_l, epoch_dt, pre_dt, future_dt, parsed_dt, shifted_dt: DateTime;
+    now_ms, secs_val, offset_val, days_ms: Int64;
+    local_off: Int32;
+    dur_1h, dur_30m, diff_d: Duration;
+    r_ok, r_err, p1, p2, p3, p4, p5, p_bad1, p_bad2: Result<DateTime, String>;
+begin
+    // 1. Live wall-clock timestamps & timezone offset
+    now_ms := UnixMillisNow();
+    Assert(now_ms > 1700000000000, "Current Unix timestamp ms must be after 2023");
+    now_u := NowUtc();
+    now_l := NowLocal();
+    local_off := LocalUtcOffsetSeconds();
+    Assert((local_off >= -50400) and (local_off <= 50400), "Local UTC offset must be within +-14h");
+    Assert((now_u.year >= 2024) and (now_u.month >= 1) and (now_u.month <= 12), "NowUtc date sanity");
+    Assert(now_u.offset_seconds = 0, "NowUtc must have offset_seconds=0");
+    Assert(now_l.offset_seconds = local_off, "NowLocal must match LocalUtcOffsetSeconds");
+    Assert(Abs(ToUnixMillis(borrow now_l) - ToUnixMillis(borrow now_u)) <= 2000, "NowLocal and NowUtc represent the same UTC instant");
+
+    // 2. Leap year & calendar rules
+    Assert(IsLeapYear(2000), "2000 is leap year (div 400)");
+    Assert(not IsLeapYear(1900), "1900 is not leap year (div 100)");
+    Assert(IsLeapYear(2024), "2024 is leap year");
+    Assert(not IsLeapYear(2023), "2023 is not leap year");
+    Assert(DaysInMonth(2024, 2) = 29);
+    Assert(DaysInMonth(2023, 2) = 28);
+    Assert(DaysInMonth(2024, 4) = 30);
+    Assert(DaysInMonth(2024, 12) = 31);
+
+    // 3. Epoch, pre-1970 negative timestamps, and post-2038 dates
+    epoch_dt := FromUnixSeconds(0);
+    Assert(FormatIso8601(borrow epoch_dt) = "1970-01-01T00:00:00Z");
+    Assert(DayOfWeek(borrow epoch_dt) = 4, "1970-01-01 was Thursday (4)");
+    Assert(IsoWeekday(borrow epoch_dt) = 4);
+
+    pre_dt := FromUnixSeconds(-1);
+    Assert(FormatIso8601(borrow pre_dt) = "1969-12-31T23:59:59Z");
+    Assert(ToUnixSeconds(borrow pre_dt) = -1);
+
+    r_ok := FromParts(2050, 3, 15, 14, 30, 45);
+    Assert(r_ok.is_ok);
+    future_dt := r_ok.value;
+    Assert(FormatIso8601(borrow future_dt) = "2050-03-15T14:30:45Z");
+    secs_val := ToUnixSeconds(borrow future_dt);
+    Assert(secs_val > 2500000000, "2050 timestamp exceeds 32-bit signed max");
+    Assert(FormatIso8601(FromUnixSeconds(secs_val)) = "2050-03-15T14:30:45Z");
+
+    // 4. Invalid parts rejection
+    r_err := FromParts(2023, 2, 29, 0, 0, 0);
+    Assert(not r_err.is_ok, "2023-02-29 must fail validation");
+    Assert(not FromParts(2024, 4, 31, 12, 0, 0).is_ok);
+    Assert(not FromPartsWithOffset(2024, 5, 1, 24, 0, 0, 0, 0).is_ok);
+    Assert(not FromPartsWithOffset(2024, 5, 1, 12, 0, 0, 1000, 0).is_ok);
+
+    // 5. Duration arithmetic, timezone conversions & comparisons
+    dur_1h := DurationFromHours(1);
+    dur_30m := DurationFromMinutes(30);
+    Assert(DurationSeconds(borrow dur_1h) = 3600);
+    Assert(DurationMillis(borrow dur_30m) = 1800000);
+
+    shifted_dt := WithOffset(borrow future_dt, -10800); // -03:00
+    Assert(FormatIso8601(borrow shifted_dt) = "2050-03-15T11:30:45-03:00");
+    Assert(Compare(borrow future_dt, borrow shifted_dt) = 0, "UTC instant must stay equal across offsets");
+    Assert(FormatIso8601(ToUtc(borrow shifted_dt)) = "2050-03-15T14:30:45Z");
+
+    parsed_dt := AddDuration(borrow shifted_dt, borrow dur_1h);
+    parsed_dt := SubDuration(borrow parsed_dt, borrow dur_30m);
+    diff_d := Diff(borrow parsed_dt, borrow future_dt);
+    Assert(DurationMillis(borrow diff_d) = 1800000);
+    Assert(Compare(borrow parsed_dt, borrow future_dt) = 1);
+    Assert(Compare(borrow future_dt, borrow parsed_dt) = -1);
+
+    // 6. ISO-8601 parsing & formatting roundtrips
+    p1 := ParseIso8601("2026-12-06T17:15:30Z");
+    Assert(p1.is_ok);
+    Assert(FormatIso8601(borrow p1.value) = "2026-12-06T17:15:30Z");
+    Assert(DayOfWeek(borrow p1.value) = 0, "2026-12-06 is Sunday");
+    Assert(IsoWeekday(borrow p1.value) = 7);
+
+    p2 := ParseIso8601("2026-12-06T14:15:30.25-03:00");
+    Assert(p2.is_ok and (p2.value.millisecond = 250) and (p2.value.offset_seconds = -10800));
+    Assert(FormatIso8601(borrow p2.value) = "2026-12-06T14:15:30.250-03:00");
+    Assert(Compare(borrow p1.value, borrow p2.value) < 0);
+    offset_val := ToUnixMillis(borrow p2.value) - ToUnixMillis(borrow p1.value);
+    Assert(offset_val = 250);
+
+    p3 := ParseIso8601("2026-02-28 05:06:07+05:30");
+    Assert(p3.is_ok and (p3.value.offset_seconds = 19800));
+    Assert(FormatIso8601Millis(borrow p3.value) = "2026-02-28T05:06:07.000+05:30");
+
+    p4 := ParseIso8601("2024-02-29");
+    Assert(p4.is_ok);
+    Assert(FormatIso8601(borrow p4.value) = "2024-02-29T00:00:00Z");
+
+    p5 := ParseIso8601("2025-01-01T00:00:00-0300");
+    Assert(p5.is_ok and (p5.value.offset_seconds = -10800));
+
+    p_bad1 := ParseIso8601("2023-02-29T10:00:00Z");
+    p_bad2 := ParseIso8601("2026-12-06T25:00:00Z");
+    Assert(not p_bad1.is_ok);
+    Assert(not p_bad2.is_ok);
+
+    days_ms := DurationMillis(DurationFromDays(1));
+    Assert(days_ms = 86400000);
+
+    PrintLn("=== PHASE 71.1 TEST PASSED (STD.DATETIME UTC/LOCAL/ISO8601/DURATION) ===");
+end stdlib_datetime_test.
