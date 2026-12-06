@@ -53,7 +53,7 @@ If you have npm's `vsce` tool installed:
 ```bash
 cd editors/vscode
 npx @vscode/vsce package
-code --install-extension delsafe-lang-1.0.0.vsix
+code --install-extension delsafe-lang-1.0.1.vsix
 ```
 
 ---

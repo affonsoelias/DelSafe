@@ -62,27 +62,31 @@
       "patterns": [
         {
           "name": "keyword.control.module.dels",
-          "match": "\\b(module|program|import|as|extern|pascal)\\b"
+          "match": "\\b(module|program|interface|implementation|import|as|extern|export|pascal|cdecl|stdcall|pub|priv)\\b"
         },
         {
           "name": "keyword.declaration.type.dels",
-          "match": "\\b(type|record|enum|function)\\b"
+          "match": "\\b(type|record|union|enum|trait|impl|function|procedure|is)\\b"
         },
         {
           "name": "keyword.declaration.variable.dels",
-          "match": "\\b(var|let)\\b"
+          "match": "\\b(const|var|let)\\b"
         },
         {
-          "name": "keyword.control.block.dels",
+          "name": "keyword.control.block.inner-end.dels",
+          "match": "\\bend(?=\\s+(?:if|while|for|match|try|unsafe|asm|record|union|enum|trait|impl|fn)\\b)"
+        },
+        {
+          "name": "keyword.control.block.begin-end.dels",
           "match": "\\b(begin|end)\\b"
         },
         {
           "name": "keyword.control.flow.dels",
-          "match": "\\b(if|then|else|while|do|for|in|match|case|return)\\b"
+          "match": "\\b(if|then|else|while|do|for|in|to|downto|repeat|until|break|continue|match|case|return|try|except|raise|defer|unsafe|asm)\\b"
         },
         {
           "name": "keyword.operator.logical.dels",
-          "match": "\\b(and|or|not|mod|implies)\\b"
+          "match": "\\b(and|or|not|mod|div|shl|shr|xor|implies)\\b"
         }
       ]
     },

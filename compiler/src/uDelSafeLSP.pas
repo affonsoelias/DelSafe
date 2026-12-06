@@ -8,7 +8,8 @@ interface
 uses
   SysUtils, Classes, Math, fpjson, jsonparser,
   uDelSafeTokens, uDelSafeLexer, uDelSafeAST, uDelSafeParser,
-  uDelSafeTypeChecker, uDelSafeBorrowChecker, uDelSafeFormatter;
+  uDelSafeTypeChecker, uDelSafeBorrowChecker, uDelSafeFormatter,
+  uDelSafeCfg, uDelSafeProject;
 
 procedure RunDelSafeLSP;
 
@@ -176,6 +177,399 @@ begin
   end;
 end;
 
+function URIToFilePath(const AURI: string): string;
+var
+  S: string;
+  I, HexVal: Integer;
+begin
+  S := Trim(AURI);
+  if Pos('file://', LowerCase(S)) = 1 then
+    Delete(S, 1, 7);
+
+  Result := '';
+  I := 1;
+  while I <= Length(S) do
+  begin
+    if (S[I] = '%') and (I + 2 <= Length(S)) then
+    begin
+      HexVal := StrToIntDef('$' + Copy(S, I + 1, 2), -1);
+      if HexVal >= 0 then
+      begin
+        Result := Result + Chr(HexVal);
+        Inc(I, 3);
+        Continue;
+      end;
+    end;
+    Result := Result + S[I];
+    Inc(I);
+  end;
+
+  {$IFDEF WINDOWS}
+  if (Length(Result) >= 3) and (Result[1] = '/') and (Result[3] = ':') then
+    Delete(Result, 1, 1);
+  Result := StringReplace(Result, '/', '\', [rfReplaceAll]);
+  {$ENDIF}
+end;
+
+function FilePathToURI(const APath: string): string;
+var
+  Norm: string;
+begin
+  if Trim(APath) = '' then Exit('');
+  Norm := StringReplace(ExpandFileName(APath), '\', '/', [rfReplaceAll]);
+  {$IFDEF WINDOWS}
+  if (Length(Norm) >= 2) and (Norm[2] = ':') then
+    Result := 'file:///' + Norm
+  else
+    Result := 'file://' + Norm;
+  {$ELSE}
+  Result := 'file://' + Norm;
+  {$ENDIF}
+end;
+
+function LSPCamelToSnake(const S: string): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to Length(S) do
+  begin
+    if (S[I] in ['A'..'Z']) and (I > 1) and (S[I - 1] <> '.') and
+       (S[I - 1] <> '_') and (S[I - 1] <> '/') and (S[I - 1] <> '\') then
+      Result := Result + '_' + LowerCase(S[I])
+    else
+      Result := Result + LowerCase(S[I]);
+  end;
+end;
+
+function LSPExtractLastSegment(const S: string): string;
+var
+  I: Integer;
+begin
+  for I := Length(S) downto 1 do
+    if S[I] = '.' then
+      Exit(Copy(S, I + 1, Length(S)));
+  Result := S;
+end;
+
+function FindLSPProjectConfig(const StartDir: string; out ProjConfig: TDelSafeProjectConfig): Boolean;
+var
+  Cur, Parent, Cand: string;
+begin
+  Result := False;
+  Cur := ExcludeTrailingPathDelimiter(StartDir);
+  while Cur <> '' do
+  begin
+    Cand := Cur + PathDelim + 'delsafe.json';
+    if FileExists(Cand) then
+      Exit(LoadProjectConfigFromFile(Cand, ProjConfig));
+    Parent := ExcludeTrailingPathDelimiter(ExtractFileDir(Cur));
+    if (Parent = '') or SameText(Parent, Cur) then Break;
+    Cur := Parent;
+  end;
+  Result := LoadProjectConfig(ProjConfig);
+end;
+
+function FindLSPModuleFile(const ModName, BaseDir: string): string;
+var
+  Candidate, ExeDir, StdDir, DepDir, CacheDir, NormBase: string;
+  RelPath, RelPathLower, RelPathSnake: string;
+  CleanRelPath, CleanRelPathLower, CleanRelPathSnake: string;
+  ProjConfig: TDelSafeProjectConfig;
+  I: Integer;
+
+  function TryDirVariants(const Dir: string; UseClean: Boolean): string;
+  var
+    D, R1, R2, R3: string;
+  begin
+    Result := '';
+    if Dir = '' then Exit;
+    D := IncludeTrailingPathDelimiter(Dir);
+    if UseClean then
+    begin
+      R1 := CleanRelPath;
+      R2 := CleanRelPathLower;
+      R3 := CleanRelPathSnake;
+    end
+    else
+    begin
+      R1 := RelPath;
+      R2 := RelPathLower;
+      R3 := RelPathSnake;
+    end;
+    if FileExists(D + R1 + '.dels') then Exit(D + R1 + '.dels');
+    if FileExists(D + R2 + '.dels') then Exit(D + R2 + '.dels');
+    if FileExists(D + R3 + '.dels') then Exit(D + R3 + '.dels');
+  end;
+begin
+  Result := '';
+  RelPath := StringReplace(ModName, '.', PathDelim, [rfReplaceAll]);
+  RelPathLower := LowerCase(RelPath);
+  RelPathSnake := StringReplace(LSPCamelToSnake(ModName), '.', PathDelim, [rfReplaceAll]);
+
+  CleanRelPath := RelPath;
+  CleanRelPathLower := RelPathLower;
+  CleanRelPathSnake := RelPathSnake;
+  if Pos('std' + PathDelim, RelPathLower) = 1 then
+  begin
+    CleanRelPath := Copy(RelPath, 5, Length(RelPath) - 4);
+    CleanRelPathLower := Copy(RelPathLower, 5, Length(RelPathLower) - 4);
+    CleanRelPathSnake := Copy(RelPathSnake, 5, Length(RelPathSnake) - 4);
+  end;
+
+  NormBase := BaseDir;
+  if NormBase <> '' then NormBase := IncludeTrailingPathDelimiter(NormBase);
+
+  // 1. Open document's directory & sibling std/
+  Result := TryDirVariants(NormBase, False);
+  if Result <> '' then Exit;
+  if NormBase <> '' then
+  begin
+    Result := TryDirVariants(NormBase + 'std', True);
+    if Result <> '' then Exit;
+  end;
+
+  // 2. Compiler std/ folder (bin/../std)
+  ExeDir := ExtractFilePath(ParamStr(0));
+  StdDir := ExpandFileName(ExeDir + '..' + PathDelim + 'std');
+  Result := TryDirVariants(StdDir, True);
+  if Result <> '' then Exit;
+
+  // 3. Current working directory & cwd/std
+  Result := TryDirVariants(GetCurrentDir, False);
+  if Result <> '' then Exit;
+  Result := TryDirVariants(GetCurrentDir + PathDelim + 'std', True);
+  if Result <> '' then Exit;
+
+  // 4. Nearest delsafe.json project paths, dependencies & global cache
+  if FindLSPProjectConfig(NormBase, ProjConfig) then
+  begin
+    for I := 0 to High(ProjConfig.PathsDelSafe) do
+    begin
+      if Trim(ProjConfig.PathsDelSafe[I]) <> '' then
+      begin
+        Candidate := ExpandFileName(ProjConfig.RootDir + PathDelim + Trim(ProjConfig.PathsDelSafe[I]));
+        Result := TryDirVariants(Candidate, False);
+        if Result <> '' then Exit;
+      end;
+    end;
+
+    Result := TryDirVariants(ProjConfig.RootDir + PathDelim + 'src', False);
+    if Result <> '' then Exit;
+    Result := TryDirVariants(ProjConfig.RootDir + PathDelim + 'std', True);
+    if Result <> '' then Exit;
+
+    for I := 0 to High(ProjConfig.Dependencies) do
+    begin
+      if ProjConfig.Dependencies[I].Path <> '' then
+        DepDir := ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.Dependencies[I].Path)
+      else
+        DepDir := ExpandFileName(ProjConfig.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + ProjConfig.Dependencies[I].Name);
+
+      Result := TryDirVariants(DepDir, False);
+      if Result <> '' then Exit;
+      Result := TryDirVariants(DepDir + PathDelim + 'src', False);
+      if Result <> '' then Exit;
+
+      CacheDir := GetDelSafeCacheDir + PathDelim + ProjConfig.Dependencies[I].Name;
+      Result := TryDirVariants(CacheDir, False);
+      if Result <> '' then Exit;
+      Result := TryDirVariants(CacheDir + PathDelim + 'src', False);
+      if Result <> '' then Exit;
+    end;
+  end;
+end;
+
+function LoadLSPFileOrOpenBuffer(const FilePath: string): string;
+var
+  I: Integer;
+  AbsPath, DocPath: string;
+  SL: TStringList;
+begin
+  AbsPath := ExpandFileName(FilePath);
+  for I := 0 to High(FDocuments) do
+  begin
+    DocPath := URIToFilePath(FDocuments[I].URI);
+    if (DocPath <> '') and SameText(ExpandFileName(DocPath), AbsPath) then
+      Exit(FDocuments[I].Text);
+  end;
+  SL := TStringList.Create;
+  try
+    SL.LoadFromFile(AbsPath);
+    Result := SL.Text;
+  finally
+    SL.Free;
+  end;
+end;
+
+procedure CollectLSPImports(TargetMod: TASTModule; const BaseDir: string;
+                            Visited: TStringList; AllConsts, AllModVars,
+                            AllTypes, AllTraits, AllImpls, AllFuncs: TFPList;
+                            PascalImports: TStringList; ModuleFiles: TStringList);
+var
+  I, J, K: Integer;
+  ModName, ModPath, ModSource, ExpectedName, LastSeg: string;
+  SubLexer: TDelSafeLexer;
+  SubParser: TDelSafeParser;
+  SubMod: TASTModule;
+  RecDecl: TASTRecordDecl;
+  ImplDecl: TASTImplDecl;
+begin
+  for I := 0 to TargetMod.Imports.Count - 1 do
+  begin
+    ModName := TargetMod.Imports[I];
+    if Visited.IndexOf(LowerCase(ModName)) >= 0 then Continue;
+
+    ModPath := FindLSPModuleFile(ModName, BaseDir);
+    if ModPath = '' then Continue;
+    if Visited.IndexOf(LowerCase(ModPath)) >= 0 then Continue;
+
+    Visited.Add(LowerCase(ModName));
+    Visited.Add(LowerCase(ModPath));
+    Visited.Add(LowerCase(LSPExtractLastSegment(ModName)));
+
+    try
+      ModSource := LoadLSPFileOrOpenBuffer(ModPath);
+      SubLexer := TDelSafeLexer.Create(ModSource);
+      SubParser := TDelSafeParser.Create(SubLexer);
+      try
+        SubMod := SubParser.ParseModule;
+        if Assigned(ModuleFiles) and (SubMod.Name <> '') then
+          ModuleFiles.Values[SubMod.Name] := ExpandFileName(ModPath);
+        ApplyCfgToModule(SubMod, GetCurrentOSName, 'pascal', False, False);
+        try
+          CollectLSPImports(SubMod, ExtractFilePath(ModPath), Visited,
+                            AllConsts, AllModVars, AllTypes, AllTraits, AllImpls, AllFuncs,
+                            PascalImports, ModuleFiles);
+
+          ExpectedName := ModName;
+          LastSeg := LSPExtractLastSegment(ExpectedName);
+          if (not SameText(SubMod.Name, ExpectedName)) and (not SameText(SubMod.Name, LastSeg)) then
+            Continue;
+
+          for J := 0 to SubMod.PascalImports.Count - 1 do
+            if PascalImports.IndexOf(SubMod.PascalImports[J]) < 0 then
+              PascalImports.Add(SubMod.PascalImports[J]);
+          for J := 0 to SubMod.CImports.Count - 1 do
+            if TargetMod.CImports.IndexOf(SubMod.CImports[J]) < 0 then
+              TargetMod.CImports.Add(SubMod.CImports[J]);
+          for J := 0 to SubMod.LinkDirectives.Count - 1 do
+            if TargetMod.LinkDirectives.IndexOf(SubMod.LinkDirectives[J]) < 0 then
+              TargetMod.LinkDirectives.Add(SubMod.LinkDirectives[J]);
+
+          if SubMod.HasExplicitPub then
+          begin
+            for J := 0 to SubMod.Constants.Count - 1 do
+              if not SubMod.Constants[J].HasExplicitVis then SubMod.Constants[J].IsPublic := False;
+            for J := 0 to SubMod.ModuleVars.Count - 1 do
+              if not SubMod.ModuleVars[J].HasExplicitVis then SubMod.ModuleVars[J].IsPublic := False;
+            for J := 0 to SubMod.Types.Count - 1 do
+              if not SubMod.Types[J].HasExplicitVis then SubMod.Types[J].IsPublic := False;
+            for J := 0 to SubMod.Traits.Count - 1 do
+              if not SubMod.Traits[J].HasExplicitVis then SubMod.Traits[J].IsPublic := False;
+            for J := 0 to SubMod.Functions.Count - 1 do
+              if not SubMod.Functions[J].HasExplicitVis then SubMod.Functions[J].IsPublic := False;
+          end;
+
+          for J := 0 to SubMod.Constants.Count - 1 do
+            if SubMod.Constants[J].SourceModule = '' then SubMod.Constants[J].SourceModule := SubMod.Name;
+          for J := 0 to SubMod.ModuleVars.Count - 1 do
+            if SubMod.ModuleVars[J].SourceModule = '' then SubMod.ModuleVars[J].SourceModule := SubMod.Name;
+          for J := 0 to SubMod.Types.Count - 1 do
+          begin
+            if SubMod.Types[J].SourceModule = '' then SubMod.Types[J].SourceModule := SubMod.Name;
+            if SubMod.Types[J] is TASTRecordDecl then
+            begin
+              RecDecl := TASTRecordDecl(SubMod.Types[J]);
+              for K := 0 to RecDecl.Fields.Count - 1 do
+                if RecDecl.Fields[K].SourceModule = '' then
+                  RecDecl.Fields[K].SourceModule := SubMod.Name;
+            end;
+          end;
+          for J := 0 to SubMod.Traits.Count - 1 do
+            if SubMod.Traits[J].SourceModule = '' then SubMod.Traits[J].SourceModule := SubMod.Name;
+          for J := 0 to SubMod.Impls.Count - 1 do
+          begin
+            ImplDecl := TASTImplDecl(SubMod.Impls[J]);
+            if ImplDecl.SourceModule = '' then ImplDecl.SourceModule := SubMod.Name;
+            for K := 0 to ImplDecl.Methods.Count - 1 do
+              if ImplDecl.Methods[K].SourceModule = '' then
+                ImplDecl.Methods[K].SourceModule := SubMod.Name;
+          end;
+          for J := 0 to SubMod.Functions.Count - 1 do
+            if SubMod.Functions[J].SourceModule = '' then SubMod.Functions[J].SourceModule := SubMod.Name;
+
+          while SubMod.Constants.Count > 0 do
+            AllConsts.Add(SubMod.Constants.Extract(SubMod.Constants[0]));
+          while SubMod.ModuleVars.Count > 0 do
+            AllModVars.Add(SubMod.ModuleVars.Extract(SubMod.ModuleVars[0]));
+          while SubMod.Types.Count > 0 do
+            AllTypes.Add(SubMod.Types.Extract(SubMod.Types[0]));
+          while SubMod.Traits.Count > 0 do
+            AllTraits.Add(SubMod.Traits.Extract(SubMod.Traits[0]));
+          while SubMod.Impls.Count > 0 do
+            AllImpls.Add(SubMod.Impls.Extract(SubMod.Impls[0]));
+          while SubMod.Functions.Count > 0 do
+            AllFuncs.Add(SubMod.Functions.Extract(SubMod.Functions[0]));
+        finally
+          SubMod.Free;
+        end;
+      finally
+        SubParser.Free;
+        SubLexer.Free;
+      end;
+    except
+      // Ignore transient parse errors inside imported dependencies while typing
+    end;
+  end;
+end;
+
+procedure ResolveLSPImports(TargetMod: TASTModule; const BaseDir: string);
+var
+  Visited: TStringList;
+  AllConsts, AllModVars, AllTypes, AllTraits, AllImpls, AllFuncs: TFPList;
+  I: Integer;
+begin
+  if not Assigned(TargetMod) or (TargetMod.Imports.Count = 0) then Exit;
+  Visited := TStringList.Create;
+  AllConsts := TFPList.Create;
+  AllModVars := TFPList.Create;
+  AllTypes := TFPList.Create;
+  AllTraits := TFPList.Create;
+  AllImpls := TFPList.Create;
+  AllFuncs := TFPList.Create;
+  try
+    if TargetMod.Name <> '' then
+      Visited.Add(LowerCase(TargetMod.Name));
+    if TargetMod.SourceFile <> '' then
+      Visited.Add(LowerCase(ExpandFileName(TargetMod.SourceFile)));
+
+    CollectLSPImports(TargetMod, BaseDir, Visited, AllConsts, AllModVars, AllTypes,
+                      AllTraits, AllImpls, AllFuncs, TargetMod.PascalImports, TargetMod.ModuleFiles);
+
+    for I := AllConsts.Count - 1 downto 0 do
+      TargetMod.Constants.Insert(0, TASTNode(AllConsts[I]));
+    for I := AllModVars.Count - 1 downto 0 do
+      TargetMod.ModuleVars.Insert(0, TASTNode(AllModVars[I]));
+    for I := AllTypes.Count - 1 downto 0 do
+      TargetMod.Types.Insert(0, TASTNode(AllTypes[I]));
+    for I := AllTraits.Count - 1 downto 0 do
+      TargetMod.Traits.Insert(0, TASTNode(AllTraits[I]));
+    for I := AllImpls.Count - 1 downto 0 do
+      TargetMod.Impls.Insert(0, TASTNode(AllImpls[I]));
+    for I := AllFuncs.Count - 1 downto 0 do
+      TargetMod.Functions.Insert(0, TASTFunction(AllFuncs[I]));
+  finally
+    AllFuncs.Free;
+    AllImpls.Free;
+    AllTraits.Free;
+    AllTypes.Free;
+    AllModVars.Free;
+    AllConsts.Free;
+    Visited.Free;
+  end;
+end;
+
 procedure ValidateAndPublishDiagnostics(const URI, SourceText: string);
 var
   Lexer: TDelSafeLexer;
@@ -187,16 +581,25 @@ var
   ParamsObj, DiagObj, RangeObj, StartPos, EndPos: TJSONObject;
   Idx: Integer;
   ErrLine, ErrCol: Integer;
-  ErrMsg, ErrCode: string;
+  ErrMsg, ErrCode, DocPath, BaseDir: string;
 begin
   DiagsArr := TJSONArray.Create;
   ModuleNode := nil;
+  DocPath := URIToFilePath(URI);
+  if DocPath <> '' then
+    BaseDir := ExtractFilePath(DocPath)
+  else
+    BaseDir := IncludeTrailingPathDelimiter(GetCurrentDir);
 
   try
     Lexer := TDelSafeLexer.Create(SourceText);
     Parser := TDelSafeParser.Create(Lexer);
     try
       ModuleNode := Parser.ParseModule;
+      if DocPath <> '' then
+        ModuleNode.SourceFile := ExpandFileName(DocPath);
+      ApplyCfgToModule(ModuleNode, GetCurrentOSName, 'pascal', False, False);
+      ResolveLSPImports(ModuleNode, BaseDir);
     finally
       Parser.Free;
       Lexer.Free;
@@ -717,8 +1120,8 @@ function HandleDefinition(Params: TJSONObject): TJSONObject;
 var
   URI: string;
   PosObj: TJSONObject;
-  Line, Col, Idx, I, J: Integer;
-  Word: string;
+  Line, Col, Idx, I, J, Pass: Integer;
+  Word, DefSourceMod, TargetURI, MappedPath: string;
   ModNode: TASTModule;
   Func: TASTFunction;
   Rec: TASTRecordDecl;
@@ -729,7 +1132,7 @@ var
   RangeObj, StartPos, EndPos: TJSONObject;
 begin
   Result := nil;
-  if not Assigned(Params) then Exit;
+  if not Assigned(Params) or not Assigned(Params.Find('textDocument')) or not Assigned(Params.Find('position')) then Exit;
   URI := (Params.Find('textDocument') as TJSONObject).Get('uri', '');
   PosObj := Params.Find('position') as TJSONObject;
   if not Assigned(PosObj) then Exit;
@@ -744,78 +1147,95 @@ begin
 
   DefLine := -1;
   DefCol := -1;
+  DefSourceMod := '';
   ModNode := FDocuments[Idx].AST;
 
-  // 1. Search module functions
-  for I := 0 to ModNode.Functions.Count - 1 do
+  // Pass 0 prefers definitions in the active module; Pass 1 falls back to imported modules
+  for Pass := 0 to 1 do
   begin
-    Func := TASTFunction(ModNode.Functions[I]);
-    if SameText(Func.Name, Word) then
-    begin
-      DefLine := Func.Line - 1;
-      DefCol := Func.Col - 1;
-      Break;
-    end;
-  end;
+    if DefLine >= 0 then Break;
 
-  // 2. Search Traits
-  if DefLine < 0 then
-  begin
-    for I := 0 to ModNode.Traits.Count - 1 do
+    // 1. Search module functions
+    for I := 0 to ModNode.Functions.Count - 1 do
     begin
-      TraitDecl := TASTTraitDecl(ModNode.Traits[I]);
-      if SameText(TraitDecl.Name, Word) then
+      Func := TASTFunction(ModNode.Functions[I]);
+      if ((Pass = 0) and (Func.SourceModule <> '')) or ((Pass = 1) and (Func.SourceModule = '')) then Continue;
+      if SameText(Func.Name, Word) then
       begin
-        DefLine := TraitDecl.Line - 1;
-        DefCol := TraitDecl.Col - 1;
+        DefLine := Func.Line - 1;
+        DefCol := Func.Col - 1;
+        DefSourceMod := Func.SourceModule;
         Break;
       end;
     end;
-  end;
 
-  // 3. Search Impl methods
-  if DefLine < 0 then
-  begin
-    for I := 0 to ModNode.Impls.Count - 1 do
+    // 2. Search Traits
+    if DefLine < 0 then
     begin
-      ImplDecl := TASTImplDecl(ModNode.Impls[I]);
-      for J := 0 to ImplDecl.Methods.Count - 1 do
+      for I := 0 to ModNode.Traits.Count - 1 do
       begin
-        Func := TASTFunction(ImplDecl.Methods[J]);
-        if SameText(Func.Name, Word) then
+        TraitDecl := TASTTraitDecl(ModNode.Traits[I]);
+        if ((Pass = 0) and (TraitDecl.SourceModule <> '')) or ((Pass = 1) and (TraitDecl.SourceModule = '')) then Continue;
+        if SameText(TraitDecl.Name, Word) then
         begin
-          DefLine := Func.Line - 1;
-          DefCol := Func.Col - 1;
+          DefLine := TraitDecl.Line - 1;
+          DefCol := TraitDecl.Col - 1;
+          DefSourceMod := TraitDecl.SourceModule;
           Break;
         end;
       end;
-      if DefLine >= 0 then Break;
     end;
-  end;
 
-  // 4. Search Types (Records and Enums)
-  if DefLine < 0 then
-  begin
-    for I := 0 to ModNode.Types.Count - 1 do
+    // 3. Search Impl methods
+    if DefLine < 0 then
     begin
-      if ModNode.Types[I] is TASTRecordDecl then
+      for I := 0 to ModNode.Impls.Count - 1 do
       begin
-        Rec := TASTRecordDecl(ModNode.Types[I]);
-        if SameText(Rec.Name, Word) then
+        ImplDecl := TASTImplDecl(ModNode.Impls[I]);
+        for J := 0 to ImplDecl.Methods.Count - 1 do
         begin
-          DefLine := Rec.Line - 1;
-          DefCol := Rec.Col - 1;
-          Break;
+          Func := TASTFunction(ImplDecl.Methods[J]);
+          if ((Pass = 0) and (Func.SourceModule <> '')) or ((Pass = 1) and (Func.SourceModule = '')) then Continue;
+          if SameText(Func.Name, Word) then
+          begin
+            DefLine := Func.Line - 1;
+            DefCol := Func.Col - 1;
+            DefSourceMod := Func.SourceModule;
+            Break;
+          end;
         end;
-      end
-      else if ModNode.Types[I] is TASTEnumDecl then
+        if DefLine >= 0 then Break;
+      end;
+    end;
+
+    // 4. Search Types (Records and Enums)
+    if DefLine < 0 then
+    begin
+      for I := 0 to ModNode.Types.Count - 1 do
       begin
-        Enm := TASTEnumDecl(ModNode.Types[I]);
-        if SameText(Enm.Name, Word) then
+        if ModNode.Types[I] is TASTRecordDecl then
         begin
-          DefLine := Enm.Line - 1;
-          DefCol := Enm.Col - 1;
-          Break;
+          Rec := TASTRecordDecl(ModNode.Types[I]);
+          if ((Pass = 0) and (Rec.SourceModule <> '')) or ((Pass = 1) and (Rec.SourceModule = '')) then Continue;
+          if SameText(Rec.Name, Word) then
+          begin
+            DefLine := Rec.Line - 1;
+            DefCol := Rec.Col - 1;
+            DefSourceMod := Rec.SourceModule;
+            Break;
+          end;
+        end
+        else if ModNode.Types[I] is TASTEnumDecl then
+        begin
+          Enm := TASTEnumDecl(ModNode.Types[I]);
+          if ((Pass = 0) and (Enm.SourceModule <> '')) or ((Pass = 1) and (Enm.SourceModule = '')) then Continue;
+          if SameText(Enm.Name, Word) then
+          begin
+            DefLine := Enm.Line - 1;
+            DefCol := Enm.Col - 1;
+            DefSourceMod := Enm.SourceModule;
+            Break;
+          end;
         end;
       end;
     end;
@@ -823,8 +1243,15 @@ begin
 
   if DefLine >= 0 then
   begin
+    TargetURI := URI;
+    if (DefSourceMod <> '') and Assigned(ModNode.ModuleFiles) then
+    begin
+      MappedPath := ModNode.ModuleFiles.Values[DefSourceMod];
+      if MappedPath <> '' then
+        TargetURI := FilePathToURI(MappedPath);
+    end;
     Result := TJSONObject.Create;
-    Result.Add('uri', URI);
+    Result.Add('uri', TargetURI);
     RangeObj := TJSONObject.Create;
     StartPos := TJSONObject.Create(['line', DefLine, 'character', DefCol]);
     EndPos := TJSONObject.Create(['line', DefLine, 'character', DefCol + Length(Word)]);

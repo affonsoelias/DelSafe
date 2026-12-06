@@ -5,8 +5,11 @@
   },
   "brackets": [
     ["(", ")"],
-    ["[", "]"],
-    ["begin", "end"]
+    ["[", "]"]
+  ],
+  "colorizedBracketPairs": [
+    ["(", ")"],
+    ["[", "]"]
   ],
   "autoClosingPairs": [
     { "open": "(", "close": ")" },

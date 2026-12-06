@@ -544,3 +544,25 @@ This document tracks the official development status of the compiler toolchain a
   - Removed the legacy `compiler/dels/` self-hosting prototype and `uDelSafeBootstrap.pas` (`delsafec bootstrap`).
 - [ ] **72.2 Pre-`v1.0.0` Specification Freeze & CI Matrix**:
   - Finalize language specification freeze, SemVer compatibility guarantees, and the full cross-platform CI verification matrix.
+
+---
+
+### 📋 Phase 73: Rust-Grade Compiler Diagnostics, Inline Suggestions & Auto-Fix Engine (Planned)
+
+> **Goal**: Turn every compiler error into an actionable, source-annotated diagnostic with exact fix diffs in the CLI, structured JSON fixes for AI agents, and 1-click quick-fixes in VS Code.
+
+- [ ] **73.1 Rich Diagnostic Engine & Source Snippet Renderer (`uDelSafeDiagnostics.pas`)**:
+  - Introduce shared diagnostic structures (`TDiagSpan`, `TDiagEdit`, `TDiagSuggestion` with `MachineApplicable` vs. `MaybeIncorrect` applicability, and `TDelSafeDiagnostic`).
+  - Render `rustc`-style ANSI terminal snippets reading the originating `.dels` file lines with primary (`^^^`) and secondary (`---`) multi-span underlines (e.g., declaration + move + use-after-move sites), inline `help:` diff previews (`-` / `+`), `--no-color` fallback, and full compatibility with `tests/compile_fail/` `// expect-error:` directives.
+- [ ] **73.2 Context-Aware Fix Suggestions ("Did You Mean" & Actionable Hints)**:
+  - **Borrow Checker (`E0382`, `E0502`, `E0499`, `E0505`):** Show move/borrow origin spans (`MovedLine`/`BorrowLine`) and suggest exact `take` -> `borrow`, `.Clone()`, scope narrowing, or disjoint field borrows.
+  - **Name & Import Resolution (`E0425`, `E0412`, `E0609`, `E0599`):** Compute Levenshtein distance (`<= 2`) against visible symbols/fields/enum variants for `"did you mean '...'"` (`MachineApplicable`), plus auto-import hints for `std/` modules.
+  - **Type, Mutability, Safety & Syntax Fixes:** Emit concrete replacement diffs for `CStr` <-> `String` (`CStrToString` / `StringAsCStr`), explicit numeric `as T` casts (`E0308`), `unsafe ... end unsafe;` wrapping (`E0312`), exact typed closer replacement (`E0001` `end;` -> `end if;` / `end <Name>;`), `let` -> `var` mutability fixes, missing `match` arm skeletons, and `cdecl` hints for C-ABI callbacks.
+- [ ] **73.3 Multi-Error Recovery (`TDiagnosticsBag`)**:
+  - Accumulate multiple diagnostics per compilation (`--max-errors=N`) across Parser synchronization points, Type Checker, and Borrow Checker before halting code emission, instead of stopping at the first exception.
+- [ ] **73.4 Unified LSP Quick-Fixes, JSON Diagnostics v2 & `delsafec fix`**:
+  - Replace hardcoded heuristics in `uDelSafeLSP.pas` (`textDocument/codeAction`) with live compiler `TDiagEdit` spans (`Ctrl+.` in VS Code).
+  - Extend `--emit-json-diag` (`uDelSafeJSONDiag.pas`) to output multi-diagnostic `diagnostics[]`, multi-span `context`, and structured `suggestions[]` with exact edit ranges.
+  - Add `delsafec fix <file | project> [--dry-run]` to apply `MachineApplicable` fixes automatically from the CLI.
+- [ ] **73.5 Built-In Error Explanations (`delsafec --explain <E0xxx>`)**:
+  - Embed an interactive error manual covering core diagnostic codes (`E0001`–`E0951`) with why the error happens, a minimal failing example, and a minimal fixed example.

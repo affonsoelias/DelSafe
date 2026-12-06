@@ -1,5 +1,21 @@
 {
   "files.associations": {
     "*.dels": "delsafe"
+  },
+  "editor.tokenColorCustomizations": {
+    "textMateRules": [
+      {
+        "scope": "keyword.control.block.begin-end.dels",
+        "settings": {
+          "foreground": "#FFD700"
+        }
+      },
+      {
+        "scope": "keyword.control.block.inner-end.dels",
+        "settings": {
+          "foreground": "#F44747"
+        }
+      }
+    ]
   }
 }

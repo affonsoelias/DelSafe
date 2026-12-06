@@ -1,8 +1,8 @@
 {
   "name": "delsafe-lang",
   "displayName": "DelSafe Programming Language",
-  "description": "Official stable support (v1.0.0) for the DelSafe language (.dels): syntax highlighting, canonical formatting (Shift+Alt+F), safe refactoring (F2), Borrow Checker quick-fixes, snippets, and native LSP with instant diagnostics.",
-  "version": "1.0.0",
+  "description": "Official stable support (v1.0.1) for the DelSafe language (.dels): syntax highlighting, canonical formatting (Shift+Alt+F), safe refactoring (F2), Borrow Checker quick-fixes, snippets, and native LSP with instant diagnostics.",
+  "version": "1.0.1",
   "publisher": "delsafe-lang",
   "engines": {
     "vscode": "^1.75.0"
@@ -108,6 +108,24 @@
           }
         ]
       }
-    ]
+    ],
+    "configurationDefaults": {
+      "editor.tokenColorCustomizations": {
+        "textMateRules": [
+          {
+            "scope": "keyword.control.block.begin-end.dels",
+            "settings": {
+              "foreground": "#FFD700"
+            }
+          },
+          {
+            "scope": "keyword.control.block.inner-end.dels",
+            "settings": {
+              "foreground": "#F44747"
+            }
+          }
+        ]
+      }
+    }
   }
 }

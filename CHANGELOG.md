@@ -9,11 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Canonical Compiler Architecture (Phase 72.1)**: Designated the Free Pascal `delsafec` implementation (`compiler/delsafec.lpr` + `compiler/src/`) as the single canonical compiler, eliminating dual-compiler parity overhead ahead of `v1.0.0`.
+- **VS Code Extension (`v1.0.1`, `editors/vscode/`)**:
+  - Updated TextMate grammar (`editors/vscode/syntaxes/delsafe.tmLanguage.json`) with distinct scopes for `begin` / outer `end` (`keyword.control.block.begin-end.dels`, yellow `#FFD700`) and inner typed block `end` keywords (`keyword.control.block.inner-end.dels`, red `#F44747`), plus expanded DelSafe keywords (`procedure`, `interface`, `implementation`, `is`, `const`, `pub`, `priv`, `export`, `cdecl`, `stdcall`, `union`, `trait`, `impl`, `unsafe`, `asm`, `try`, `except`, `raise`, `defer`, `repeat`, `until`, `break`, `continue`, `div`, `shl`, `shr`, `xor`).
+  - Configured default token color rules in `editors/vscode/package.json` and `.vscode/settings.json`, and updated `editors/vscode/README.md` to reference `delsafe-lang-1.0.1.vsix`.
 
 ### Removed
 - **Legacy Self-Hosting Prototype**: Removed `compiler/dels/` and `uDelSafeBootstrap.pas` (`delsafec bootstrap`).
+- **Duplicate IDE Extension Directory**: Removed legacy `ide/vscode/`, consolidating all VS Code extension files into `editors/vscode/`.
+
+### Fixed
+- **LSP Transitive Import Resolution & Go-to-Definition (`compiler/src/uDelSafeLSP.pas`)**:
+  - Fixed false-positive `E0412` undefined-type diagnostics on imported standard library symbols (such as `Socket` in `std/http.dels`) by adding Windows `%XX` URI decoding (`URIToFilePath` / `FilePathToURI`), `@cfg` conditional compilation filtering (`ApplyCfgToModule`), and transitive import resolution (`ResolveLSPImports`) across local directories, `std/`, `delsafe.json` paths, and open editor buffers.
+  - Updated `textDocument/definition` (`F12`) to prioritize local declarations and resolve cross-module definitions via `TASTModule.ModuleFiles`.
+- **VS Code Bracket Matching (`editors/vscode/language-configuration.json`)**: Removed `["begin", "end"]` from `brackets` and added explicit `colorizedBracketPairs` (`()` and `[]`) to prevent false unmatched-bracket highlights across routine and inner typed `end` blocks.
 
 ### Added
+- **VS Code Extension Changelog (`editors/vscode/CHANGELOG.md`)**: Created dedicated release history for the VS Code extension (`[1.0.0]` and `[1.0.1]`).
+- **Rust-Grade Diagnostics Roadmap (Phase 73, Planned)**: Documented Phase 73 (`73.1`–`73.5`) in `docs/planning/DEVELOPMENT_ROADMAP.md` covering structured multi-span diagnostics, machine-applicable fix suggestions, `--explain`, LSP Quick Fixes (`textDocument/codeAction`), and `delsafec fix`.
 - **Debugging Experience — C99 `#line` Source Maps, DWARF Symbols & VS Code Recipes (Phase 69)**:
   - **C99 `#line` Source Directives (Phase 69.1)**: Added `TASTModule.SourceFile` / `ModuleFiles` transitive source mapping and emitted ANSI C99 `#line <line> "<path.dels>"` directives in `uDelSafeEmitterC.pas` under `--debug` / `-g` (with `--no-line-directives` opt-out) across functions, `impl` and `@derive(...)` methods, lambdas, `main`, `contract require`/`ensure` assertions, and statements, suppressing `#line` in headers and tree-shaking pre-passes.
   - **Native DWARF Symbols & IDE Recipes (Phase 69.2)**: Wired `--debug` / `-g` into `CompileWithGCC`, `CompileWithClang` (`-O0 -g`, or `-O2 -g` with `--release`), and `CompileWithFPC` (`-O- -gw -gl`, or `-O2 -gw -gl` with `--release`), separated debug incremental build cache keys, added VS Code build tasks and DAP configurations (`.vscode/tasks.json`, `.vscode/launch.json` for GDB, CodeLLDB, and Free Pascal), and wrote `docs/user-guide/DEBUGGING.md`.
