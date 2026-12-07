@@ -4788,7 +4788,9 @@ begin
       Exit('String');
     end;
 
-    if SameText(Call.Callee, 'GetEnv') or SameText(Call.Callee, 'ListDir') then
+    if SameText(Call.Callee, 'GetEnv') or SameText(Call.Callee, 'ListDir') or
+       SameText(Call.Callee, 'HasEnv') or SameText(Call.Callee, 'UnsetEnv') or
+       SameText(Call.Callee, 'SetCwd') then
     begin
       if Call.Args.Count <> 1 then
         Error('E0061', Format('Function "%s" expects 1 argument (String)', [Call.Callee]), Call.Line, Call.Col);
@@ -4796,7 +4798,15 @@ begin
       if ArgType <> 'String' then
         Error('E0308', Format('Argument to "%s" must be String, got: "%s"', [Call.Callee, ArgType]), Call.Line, Call.Col);
       if SameText(Call.Callee, 'ListDir') then Exit('array of String')
-      else Exit('String');
+      else if SameText(Call.Callee, 'GetEnv') then Exit('String')
+      else Exit('Bool');
+    end;
+
+    if SameText(Call.Callee, 'GetCwd') or SameText(Call.Callee, 'GetTempDir') then
+    begin
+      if Call.Args.Count <> 0 then
+        Error('E0061', Format('Function "%s" expects no arguments', [Call.Callee]), Call.Line, Call.Col);
+      Exit('String');
     end;
 
     if SameText(Call.Callee, 'SetEnv') or SameText(Call.Callee, 'CopyFile') or SameText(Call.Callee, 'RenameFile') then

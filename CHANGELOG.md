@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Standard Library Completion & Consistency Audit (Phase 80)**:
+  - Added cross-platform OS builtins `HasEnv`, `UnsetEnv`, `GetCwd`, `SetCwd`, and `GetTempDir` across Free Pascal and C99 (`uDelSafeSymbols.pas`, `uDelSafeTypeChecker.pas`, `uDelSafeLowering.pas`, `uDelSafeEmitterPascal.pas`, `uDelSafeEmitterC.pas`).
+  - Added `std/path.dels` (`module Path`: `Separator`, `IsAbsolute`, `Normalize`, `JoinPaths`, `JoinAll`, `DirName`, `BaseName`, `Stem`, `Extension`, `WithExtension`, `HasExtension`, `ToSlash`, `ToNative`) and `std/env.dels` (`module Env`: `EnvError`, `Has`, `Get`, `GetOr`, `GetRequired`, `GetInt`/`GetIntOr`, `GetBool`/`GetBoolOr`, `SetVar`, `UnsetVar`, `CurrentDir`, `SetCurrentDir`, `TempDir`, `HomeDir`, `Args`).
+  - Added `std/url.dels` (`module Url`: `UrlError`, `QueryParam`, `ParsedUrl`, RFC 3986 `PercentEncode`/`PercentDecode`, `FormEncode`/`FormDecode`, `ParseQuery`/`BuildQuery`/`QueryGet*`/`QuerySet`/`QueryAppend`, `Parse`, `FormatUrl`, `EffectivePort`, `Origin`).
+  - Added in-place iterative generic algorithms (`Sort<T>`, `SortBy<T>`, `SortSpan<T>`, `SortSpanBy<T>`, `BinarySearch<T>`, `BinarySearchSpan<T>`, `IsSorted<T>`, `IsSortedSpan<T>`, `Reverse<T>`, `ReverseSpan<T>`) to `std/collections.dels` and deterministic `Xoshiro256**` PRNG (`FromSeed`, `FromSystemEntropy`, `NextUInt64`, `NextUInt32`, `NextIntRange`, `NextFloat`, `NextFloatRange`, `NextBool`, `NextChance`, `FillBytes`, `Shuffle<T>`) in `std/random.dels`.
+  - Audited and refined `std/json.dels` (`JsonError`, `TryParse`, `Option`-returning `GetString`/`GetInt`/`GetFloat`/`GetBool`/`GetObject`/`GetArray`) and `std/math.dels` (`DivSafe`), plus documented `std/` conventions in `docs/user-guide/STANDARD_LIBRARY.md`.
+  - Added speculative `<TypeArgs>` parsing for qualified `Module.Func<T>(...)` calls in `uDelSafeParser.pas` and skipped uninstantiated generic templates in `uDelSafeEmitterPascal.pas` map/function pre-emit scans (`Span<T>` fix).
 - **Configurable Toolchain Paths & `delsafec config` (Phase 79)**:
   - Added unified global (`~/.delsafe/config.json`, configurable via `DELSAFE_CONFIG_DIR`) and project/workspace (`delsafe.json` `"toolchain"` block) toolchain resolution in `compiler/src/uDelSafeConfig.pas` with strict precedence: `env (DELSAFE_*)` > `project (delsafe.json)` > `workspace (delsafe.json)` > `global (~/.delsafe/config.json)` > `auto-detection`.
   - Added `delsafec config set|get|unset|list|show|path [--project] [--force]` with immediate binary/version validation, root/bin/executable smart path resolution, and `channel` preservation inside `~/.delsafe/config.json`.

@@ -3490,6 +3490,8 @@ Begin
   For I := 0 To AModule.Functions.Count - 1 Do
     Begin
       Func := TASTFunction(AModule.Functions[I]);
+      If (Func.GenericParams.Count > 0) Or (Func.GenericParam <> '') Then
+        Continue;
       FCurrentFunc := Func;
       CollectMapsFromType(Func.ReturnType, Tags, Keys, Vals);
       For J := 0 To Func.Params.Count - 1 Do
@@ -4040,7 +4042,8 @@ Begin
      SameText(Call.Callee, 'Join') Or SameText(Call.Callee, 'PadLeft') Or
      SameText(Call.Callee, 'PadRight') Or
      SameText(Call.Callee, 'RepeatStr') Or SameText(Call.Callee, 'ReadLn') Or
-     SameText(Call.Callee, 'GetEnv') Then Exit('String');
+     SameText(Call.Callee, 'GetEnv') Or SameText(Call.Callee, 'GetCwd') Or
+     SameText(Call.Callee, 'GetTempDir') Then Exit('String');
   If SameText(Call.Callee, 'Split') Or SameText(Call.Callee, 'ListDir') Or
      (Call.Callee = 'ExecProcess') Then
     Exit('array of String');
@@ -4155,7 +4158,9 @@ Begin
      (Call.Callee = 'WriteFileBytes') Or (Call.Callee = 'CreateDir') Or
      (Call.Callee = 'RemoveDir') Or (Call.Callee = 'DeleteFile') Or
      (Call.Callee = 'DirExists') Or (Call.Callee = 'SocketSetTimeout') Or
-     SameText(Call.Callee, 'SetEnv') Or SameText(Call.Callee, 'CopyFile') Or
+     SameText(Call.Callee, 'SetEnv') Or SameText(Call.Callee, 'HasEnv') Or
+     SameText(Call.Callee, 'UnsetEnv') Or SameText(Call.Callee, 'SetCwd') Or
+     SameText(Call.Callee, 'CopyFile') Or
      SameText(Call.Callee, 'RenameFile') Then Exit('Bool');
   If SameText(Call.Callee, 'BitMask') Or SameText(Call.Callee, 'BitSet') Or
      SameText(Call.Callee, 'BitClear') Or SameText(Call.Callee, 'BitExtract') Or
@@ -6012,6 +6017,36 @@ Begin
         Begin
           Result := Format('DelSafeSetEnv(%s, %s)', [EmitExpr(TASTCallArg(Call.
                     Args[0]).Expr), EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'HasEnv') Then
+        Begin
+          Result := 'DelSafeHasEnv(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'UnsetEnv') Then
+        Begin
+          Result := 'DelSafeUnsetEnv(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'GetCwd') Then
+        Begin
+          Result := 'DelSafeGetCwd()';
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'SetCwd') Then
+        Begin
+          Result := 'DelSafeSetCwd(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
+          Exit;
+        End;
+
+      If SameText(Call.Callee, 'GetTempDir') Then
+        Begin
+          Result := 'DelSafeGetTempDir()';
           Exit;
         End;
 
@@ -8692,6 +8727,31 @@ Begin
       Emit('function DelSafeSetEnv(const AName, AVal: string): Boolean;');
       EmittedAny := True;
     End;
+  If Pos('DelSafeHasEnv', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeHasEnv(const AName: string): Boolean;');
+      EmittedAny := True;
+    End;
+  If Pos('DelSafeUnsetEnv', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeUnsetEnv(const AName: string): Boolean;');
+      EmittedAny := True;
+    End;
+  If Pos('DelSafeGetCwd', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeGetCwd(): string;');
+      EmittedAny := True;
+    End;
+  If Pos('DelSafeSetCwd', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeSetCwd(const APath: string): Boolean;');
+      EmittedAny := True;
+    End;
+  If Pos('DelSafeGetTempDir', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeGetTempDir(): string;');
+      EmittedAny := True;
+    End;
   If NeedFileIO Then
     Begin
       Emit('function DelSafeFileExists(const APath: string): Boolean;');
@@ -9467,7 +9527,75 @@ Begin
       Emit('');
     End;
 
-  If Pos('DelSafeCharAt', RefText) > 0 Then
+  If Pos('DelSafeHasEnv', RefText) > 0 Then
+    Begin
+      Emit('{$IFNDEF PAS2JS}{$IFNDEF WINDOWS}');
+      Emit('function delsafe_c_getenv_has(name: PAnsiChar): PAnsiChar; cdecl; external ''c'' name ''getenv'';');
+      Emit('{$ENDIF}{$ENDIF}');
+      Emit('function DelSafeHasEnv(const AName: string): Boolean;');
+      Emit('begin');
+      Emit('  if AName = '''' then Exit(False);');
+      Emit('  {$IFDEF PAS2JS}Result := False;');
+      Emit('  {$ELSE}{$IFDEF WINDOWS}');
+      Emit('  Result := (Windows.GetEnvironmentVariableA(PAnsiChar(AnsiString(AName)), nil, 0) > 0) or (Windows.GetLastError <> 203);');
+      Emit('  {$ELSE}');
+      Emit('  Result := delsafe_c_getenv_has(PAnsiChar(AnsiString(AName))) <> nil;');
+      Emit('  {$ENDIF}{$ENDIF}');
+      Emit('end;');
+      Emit('');
+    End;
+
+  If Pos('DelSafeUnsetEnv', RefText) > 0 Then
+    Begin
+      Emit('{$IFNDEF PAS2JS}{$IFNDEF WINDOWS}');
+      Emit('function delsafe_c_unsetenv(name: PAnsiChar): LongInt; cdecl; external ''c'' name ''unsetenv'';');
+      Emit('{$ENDIF}{$ENDIF}');
+      Emit('function DelSafeUnsetEnv(const AName: string): Boolean;');
+      Emit('begin');
+      Emit('  if AName = '''' then Exit(False);');
+      Emit('  {$IFDEF PAS2JS}Result := False;');
+      Emit('  {$ELSE}{$IFDEF WINDOWS}');
+      Emit('  Result := Windows.SetEnvironmentVariableA(PAnsiChar(AnsiString(AName)), nil);');
+      Emit('  {$ELSE}');
+      Emit('  Result := delsafe_c_unsetenv(PAnsiChar(AnsiString(AName))) = 0;');
+      Emit('  {$ENDIF}{$ENDIF}');
+      Emit('end;');
+      Emit('');
+    End;
+
+  If Pos('DelSafeGetCwd', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeGetCwd(): string;');
+      Emit('begin');
+      Emit('  {$IFDEF PAS2JS}Result := '''';{$ELSE}Result := SysUtils.GetCurrentDir;{$ENDIF}');
+      Emit('end;');
+      Emit('');
+    End;
+
+  If Pos('DelSafeSetCwd', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeSetCwd(const APath: string): Boolean;');
+      Emit('begin');
+      Emit('  if APath = '''' then Exit(False);');
+      Emit('  {$IFDEF PAS2JS}Result := False;{$ELSE}Result := SysUtils.SetCurrentDir(APath);{$ENDIF}');
+      Emit('end;');
+      Emit('');
+    End;
+
+  If Pos('DelSafeGetTempDir', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeGetTempDir(): string;');
+      Emit('var S: string;');
+      Emit('begin');
+      Emit('  {$IFDEF PAS2JS}Result := '''';{$ELSE}');
+      Emit('  S := SysUtils.GetTempDir(False);');
+      Emit('  while (Length(S) > 1) and ((S[Length(S)] = ''\'') or (S[Length(S)] = ''/'')) and not ((Length(S) = 3) and (S[2] = '':'')) do');
+      Emit('    Delete(S, Length(S), 1);');
+      Emit('  Result := S;');
+      Emit('  {$ENDIF}');
+      Emit('end;');
+      Emit('');
+    End;
     Begin
       Emit('function DelSafeCharAt(const S: string; Index: Cardinal): string;');
       Emit('begin');
@@ -12042,6 +12170,13 @@ Begin
     For I := 0 To AModule.Functions.Count - 1 Do
       Begin
         Func := TASTFunction(AModule.Functions[I]);
+        If (Func.GenericParams.Count > 0) Or (Func.GenericParam <> '') Then
+          Begin
+            FuncSigs[I] := '';
+            FuncBodies[I] := '';
+            FuncUsed[I] := False;
+            Continue;
+          End;
         FOutput.Clear;
         FIndent := 0;
         FuncSigs[I] := BuildFuncSig(Func);
@@ -12269,7 +12404,9 @@ Begin
         If Pos('DelSafeExecProcess', ReachText) > 0 Then
           UsesClause := UsesClause + '{$IFNDEF PAS2JS}, Process{$ENDIF}';
         If (Pos('DelSafeGetNanoseconds', ReachText) > 0) Or (Pos('DelSafeSetEnv',
-           ReachText) > 0) Or (Pos('DelSafeGetUnixTimestampMs', ReachText) > 0) Or
+           ReachText) > 0) Or (Pos('DelSafeHasEnv', ReachText) > 0) Or
+           (Pos('DelSafeUnsetEnv', ReachText) > 0) Or
+           (Pos('DelSafeGetUnixTimestampMs', ReachText) > 0) Or
            (Pos('DelSafeOsRandomBytes', ReachText) > 0) Then
           UsesClause := UsesClause +
                         '{$IFNDEF PAS2JS}{$IFDEF WINDOWS}, Windows{$ELSE}{$IFDEF UNIX}, BaseUnix{$ENDIF}{$ENDIF}{$ENDIF}';
@@ -13419,7 +13556,7 @@ Class Function TDelSafeEmitterPascal.GenerateRuntimeUnit: string;
                     +
 
 
-    'DelSafeGetEnv DelSafeSetEnv DelSafeFileExists DelSafeReadFile DelSafeWriteFile '
+    'DelSafeGetEnv DelSafeSetEnv DelSafeHasEnv DelSafeUnsetEnv DelSafeGetCwd DelSafeSetCwd DelSafeGetTempDir DelSafeFileExists DelSafeReadFile DelSafeWriteFile '
                     +
 
 

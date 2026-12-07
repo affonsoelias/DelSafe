@@ -3121,19 +3121,49 @@ begin
       else
       begin
         Id := Expect(tokIdentifier, 'Expected identifier after "."').Value;
-        if Match(tokLParen) then
-        begin
-          // UFCS: expr.Method(args...) is transparently lowered to Method(borrow expr, args...)
-          CallExpr := TASTCallExpr.Create(Line, Col, Id);
-          CallExpr.IsQualified := True;
-          CallExpr.Args.Add(TASTCallArg.Create(Line, Col, owBorrow, Result));
-          ParseCallArgs(CallExpr);
-          Expect(tokRParen, 'Expected ")" to close arguments');
-          Result := CallExpr;
-        end
-        else
-        begin
-          Result := TASTMemberAccessExpr.Create(Line, Col, Result, Id);
+        GenArgs := TStringList.Create;
+        try
+          TryGenOk := False;
+          if Check(tokLess) then
+          begin
+            SavedState := SaveParserState;
+            try
+              Advance; // consume '<'
+              repeat
+                GenArgs.Add(ParseTypeRef);
+              until not Match(tokComma);
+              if Match(tokGreater) and Check(tokLParen) then
+                TryGenOk := True
+              else
+              begin
+                GenArgs.Clear;
+                RestoreParserState(SavedState);
+              end;
+            except
+              GenArgs.Clear;
+              RestoreParserState(SavedState);
+              TryGenOk := False;
+            end;
+          end;
+
+          if Match(tokLParen) then
+          begin
+            // UFCS / qualified call: expr.Method<T>(args...) is lowered to Method<T>(borrow expr, args...)
+            CallExpr := TASTCallExpr.Create(Line, Col, Id);
+            CallExpr.IsQualified := True;
+            if TryGenOk then
+              CallExpr.GenericArgs.AddStrings(GenArgs);
+            CallExpr.Args.Add(TASTCallArg.Create(Line, Col, owBorrow, Result));
+            ParseCallArgs(CallExpr);
+            Expect(tokRParen, 'Expected ")" to close arguments');
+            Result := CallExpr;
+          end
+          else
+          begin
+            Result := TASTMemberAccessExpr.Create(Line, Col, Result, Id);
+          end;
+        finally
+          GenArgs.Free;
         end;
       end;
     end

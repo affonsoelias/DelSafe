@@ -209,7 +209,9 @@ begin
      SameText(Call.Callee, 'Split') or SameText(Call.Callee, 'Join') or SameText(Call.Callee, 'PadLeft') or
      SameText(Call.Callee, 'PadRight') or SameText(Call.Callee, 'RepeatStr') or SameText(Call.Callee, 'StrToFloat') or
      SameText(Call.Callee, 'TryStrToInt') or SameText(Call.Callee, 'TryStrToFloat') or SameText(Call.Callee, 'GetEnv') or
-     SameText(Call.Callee, 'SetEnv') or SameText(Call.Callee, 'ListDir') or SameText(Call.Callee, 'CopyFile') or
+     SameText(Call.Callee, 'SetEnv') or SameText(Call.Callee, 'HasEnv') or SameText(Call.Callee, 'UnsetEnv') or
+     SameText(Call.Callee, 'GetCwd') or SameText(Call.Callee, 'SetCwd') or SameText(Call.Callee, 'GetTempDir') or
+     SameText(Call.Callee, 'ListDir') or SameText(Call.Callee, 'CopyFile') or
      SameText(Call.Callee, 'RenameFile') then
     Exit(False);
   if SameText(Call.Callee, 'Push') then

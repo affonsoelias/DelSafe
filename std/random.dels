@@ -1,0 +1,206 @@
+module Random;
+
+interface
+
+type
+    Rng = record
+        s0: UInt64;
+        s1: UInt64;
+        s2: UInt64;
+        s3: UInt64;
+    end record;
+
+function FromSeed(seed: UInt64) return Rng;
+function FromSystemEntropy() return Rng;
+function NextUInt64(mut borrow r: Rng) return UInt64;
+function NextUInt32(mut borrow r: Rng) return UInt32;
+function NextIntRange(mut borrow r: Rng; min_val, max_val: Int64) return Int64;
+function NextFloat(mut borrow r: Rng) return Float64;
+function NextFloatRange(mut borrow r: Rng; min_val, max_val: Float64) return Float64;
+function NextBool(mut borrow r: Rng) return Bool;
+function NextChance(mut borrow r: Rng; probability: Float64) return Bool;
+procedure FillBytes(mut borrow r: Rng; mut borrow buf: array of UInt8);
+procedure Shuffle<T>(mut borrow r: Rng; mut borrow items: array of T);
+
+implementation
+
+function U64(hi, lo: UInt32) return UInt64 is
+begin
+    return (UInt64(hi) shl 32) or UInt64(lo);
+end U64;
+
+function RotL64(x: UInt64; k: Int32) return UInt64 is
+begin
+    if (k <= 0) or (k >= 64) then
+        return x;
+    end if;
+    return (x shl k) or (x shr (64 - k));
+end RotL64;
+
+function SplitMix64Step(mut borrow state: UInt64) return UInt64 is
+var
+    z: UInt64;
+begin
+    state := state + U64($9e3779b9, $7f4a7c15);
+    z := state;
+    z := (z xor (z shr 30)) * U64($bf58476d, $1ce4e5b9);
+    z := (z xor (z shr 27)) * U64($94d049bb, $133111eb);
+    return z xor (z shr 31);
+end SplitMix64Step;
+
+function FromSeed(seed: UInt64) return Rng is
+var
+    sm, a, b, c, d: UInt64;
+begin
+    sm := seed;
+    a := SplitMix64Step(mut borrow sm);
+    b := SplitMix64Step(mut borrow sm);
+    c := SplitMix64Step(mut borrow sm);
+    d := SplitMix64Step(mut borrow sm);
+    if (a = 0) and (b = 0) and (c = 0) and (d = 0) then
+        a := U64($9e3779b9, $7f4a7c15);
+    end if;
+    return Rng(s0: a, s1: b, s2: c, s3: d);
+end FromSeed;
+
+function FromSystemEntropy() return Rng is
+var
+    raw: array of UInt8;
+    seed: UInt64;
+    i: Int32;
+begin
+    raw := OsRandomBytes(8);
+    if Int32(Length(borrow raw)) >= 8 then
+        seed := UInt64(0);
+        i := 0;
+        while i < 8 do
+            seed := (seed shl 8) or UInt64(raw[i]);
+            i := i + 1;
+        end while;
+    else
+        seed := GetNanoseconds();
+    end if;
+    return FromSeed(seed);
+end FromSystemEntropy;
+
+function NextUInt64(mut borrow r: Rng) return UInt64 is
+var
+    res, t: UInt64;
+begin
+    res := RotL64(r.s1 * UInt64(5), 7) * UInt64(9);
+    t := r.s1 shl 17;
+
+    r.s2 := r.s2 xor r.s0;
+    r.s3 := r.s3 xor r.s1;
+    r.s1 := r.s1 xor r.s2;
+    r.s0 := r.s0 xor r.s3;
+
+    r.s2 := r.s2 xor t;
+    r.s3 := RotL64(r.s3, 45);
+    return res;
+end NextUInt64;
+
+function NextUInt32(mut borrow r: Rng) return UInt32 is
+begin
+    return UInt32(NextUInt64(mut borrow r) shr 32);
+end NextUInt32;
+
+function NextIntRange(mut borrow r: Rng; min_val, max_val: Int64) return Int64 is
+var
+    lo_u, hi_u, range_diff, span, max_u, threshold, x, offset: UInt64;
+begin
+    if min_val >= max_val then
+        return min_val;
+    end if;
+    lo_u := UInt64(min_val);
+    hi_u := UInt64(max_val);
+    range_diff := hi_u - lo_u;
+    max_u := U64($FFFFFFFF, $FFFFFFFF);
+    if range_diff = max_u then
+        return Int64(NextUInt64(mut borrow r));
+    end if;
+    span := range_diff + UInt64(1);
+    threshold := ((max_u - span) + UInt64(1)) mod span;
+    while true do
+        x := NextUInt64(mut borrow r);
+        if x >= threshold then
+            offset := x mod span;
+            return Int64(lo_u + offset);
+        end if;
+    end while;
+    return min_val;
+end NextIntRange;
+
+function NextFloat(mut borrow r: Rng) return Float64 is
+var
+    v: UInt64;
+begin
+    v := NextUInt64(mut borrow r) shr 11;
+    return Float64(v) / 9007199254740992.0;
+end NextFloat;
+
+function NextFloatRange(mut borrow r: Rng; min_val, max_val: Float64) return Float64 is
+begin
+    if min_val >= max_val then
+        return min_val;
+    end if;
+    return min_val + NextFloat(mut borrow r) * (max_val - min_val);
+end NextFloatRange;
+
+function NextBool(mut borrow r: Rng) return Bool is
+begin
+    return (NextUInt64(mut borrow r) shr 63) <> UInt64(0);
+end NextBool;
+
+function NextChance(mut borrow r: Rng; probability: Float64) return Bool is
+begin
+    if probability <= 0.0 then
+        return false;
+    end if;
+    if probability >= 1.0 then
+        return true;
+    end if;
+    return NextFloat(mut borrow r) < probability;
+end NextChance;
+
+procedure FillBytes(mut borrow r: Rng; mut borrow buf: array of UInt8) is
+var
+    n, i, j: Int32;
+    w: UInt64;
+begin
+    n := Int32(Length(borrow buf));
+    i := 0;
+    while i < n do
+        w := NextUInt64(mut borrow r);
+        j := 0;
+        while (j < 8) and (i < n) do
+            buf[i] := UInt8(w and UInt64($FF));
+            w := w shr 8;
+            i := i + 1;
+            j := j + 1;
+        end while;
+    end while;
+end FillBytes;
+
+procedure Shuffle<T>(mut borrow r: Rng; mut borrow items: array of T) is
+var
+    n, i, j: Int32;
+    tmp: T;
+begin
+    n := Int32(Length(borrow items));
+    if n <= 1 then
+        return;
+    end if;
+    i := n - 1;
+    while i > 0 do
+        j := Int32(NextIntRange(mut borrow r, 0, Int64(i)));
+        if j <> i then
+            tmp := items[i];
+            items[i] := items[j];
+            items[j] := tmp;
+        end if;
+        i := i - 1;
+    end while;
+end Shuffle;
+
+end Random.

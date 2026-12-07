@@ -19,7 +19,7 @@ Import any standard library module using `import <Module>;` (for example, `impor
 
 ### `Collections` (`std/collections.dels`)
 - **Types:** `FixedBuffer { capacity: UInt32; count: UInt32; }`, `StringBuilder { buffer: String; length: UInt32; }`
-- **Routines:**
+- **Buffer & Builder Routines:**
   - `NewBuffer(borrow cap: UInt32) return FixedBuffer`
   - `IsFull(borrow buf: FixedBuffer) return Bool`
   - `Available(borrow buf: FixedBuffer) return UInt32`
@@ -27,6 +27,12 @@ Import any standard library module using `import <Module>;` (for example, `impor
   - `NewStringBuilder() return StringBuilder`
   - `Append(mut borrow sb: StringBuilder; borrow text: String)`
   - `ToString(borrow sb: StringBuilder) return String`
+- **Generic Algorithms:**
+  - `Sort<T>(mut borrow items: array of T)`, `SortBy<T>(mut borrow items: array of T; cmp: function(T, T) return Int32)`
+  - `SortSpan<T>(s: Span<T>)`, `SortSpanBy<T>(s: Span<T>; cmp: function(T, T) return Int32)`
+  - `BinarySearch<T>(borrow items: array of T; target: T) return Option<Int32>`, `BinarySearchSpan<T>(s: Span<T>; target: T) return Option<Int32>`
+  - `IsSorted<T>(borrow items: array of T) return Bool`, `IsSortedSpan<T>(s: Span<T>) return Bool`
+  - `Reverse<T>(mut borrow items: array of T)`, `ReverseSpan<T>(s: Span<T>)`
 
 ### `Crypto` (`std/crypto.dels`)
 - **Hashing & KDF (NIST / RFC 4231 / RFC 6070):** `Sha256`, `Sha256Hex`, `Sha256Str`, `Sha512`, `Sha512Hex`, `Sha512Str`, `HmacSha256`, `HmacSha256Hex`, `HmacSha512`, `HmacSha512Hex`, `Pbkdf2Sha256`
@@ -41,6 +47,14 @@ Import any standard library module using `import <Module>;` (for example, `impor
 - **Duration & Arithmetic:** `DurationFromMillis(ms)`, `DurationFromSeconds(secs)`, `DurationFromMinutes(mins)`, `DurationFromHours(hours)`, `DurationFromDays(days)`, `DurationMillis(borrow d)`, `DurationSeconds(borrow d)`, `AddDuration(borrow dt, borrow d)`, `SubDuration(borrow dt, borrow d)`, `Diff(borrow a, borrow b)`, `Compare(borrow a, borrow b)`
 - **ISO-8601 Formatting & Parsing:** `FormatDate(borrow dt)`, `FormatTime(borrow dt)`, `FormatIso8601(borrow dt)`, `FormatIso8601Millis(borrow dt)`, `ParseIso8601(borrow s) return Result<DateTime, String>`
 
+### `Env` (`std/env.dels`)
+- **Types:** `EnvError = enum NotFound, InvalidName, InvalidInt, InvalidBool, OperationFailed end enum;`
+- **Routines:**
+  - `Has(borrow name)`, `Get(borrow name) return Option<String>`, `GetOr(borrow name, fallback)`, `GetRequired(borrow name) return Result<String, EnvError>`
+  - `GetInt(borrow name) return Result<Int32, EnvError>`, `GetIntOr(borrow name, fallback)`, `GetBool(borrow name) return Result<Bool, EnvError>`, `GetBoolOr(borrow name, fallback)` (`1`/`true`/`yes`/`on`, `0`/`false`/`no`/`off`)
+  - `SetVar(borrow name, value) return Result<Bool, EnvError>`, `UnsetVar(borrow name) return Result<Bool, EnvError>`
+  - `CurrentDir() return Result<String, EnvError>`, `SetCurrentDir(borrow path) return Result<Bool, EnvError>`, `TempDir()`, `HomeDir() return Option<String>`, `Args() return array of String`
+
 ### `FS` (`std/fs.dels`)
 - **Types:** `FileInfo { path: String; size_bytes: Int64; exists: Bool; is_dir: Bool; }`, `FsError = enum NotFound, AlreadyExists, ReadFailed, WriteFailed, InvalidPath end enum;`
 - **Routines:**
@@ -54,12 +68,13 @@ Import any standard library module using `import <Module>;` (for example, `impor
   - **Result & Binary APIs:** `TryReadAll`, `TryWriteAll`, `TryReadBytes`, `TryWriteBytes` (returning `Result<..., IOError>`)
 
 ### `JSON` (`std/json.dels`)
-- **Types:** `JsonBuilder { buffer: String; count: UInt32; }`
+- **Types:** `JsonError = enum InvalidJson, KeyNotFound, TypeMismatch end enum;`, `JsonBuilder { buffer: String; count: UInt32; }`
 - **Builder Routines:** `NewJsonBuilder()`, `AddString`, `AddInt`, `AddFloat`, `AddBool`, `AddRaw`, `Build(borrow jb) return String`
 - **Parser & Query Routines:**
-  - `Validate(borrow json: String) return Bool`
+  - `Validate(borrow json: String) return Bool`, `TryParse(borrow json: String) return Result<String, JsonError>`
   - `HasKey(borrow json, key: String) return Bool`
-  - `ExtractString`, `ExtractInt`, `ExtractFloat`, `ExtractBool`, `ExtractObject`, `ExtractArray`
+  - `GetString`, `GetInt`, `GetFloat`, `GetBool`, `GetObject`, `GetArray` (returning `Option<...>`)
+  - Legacy `mut borrow` extractors: `ExtractString`, `ExtractInt`, `ExtractFloat`, `ExtractBool`, `ExtractObject`, `ExtractArray`
   - `ArrayLength(borrow json_array: String) return Int32`
   - `ArrayGet`, `ArrayGetString`, `ArrayGetInt`, `ArrayGetFloat`
 
@@ -69,11 +84,24 @@ Import any standard library module using `import <Module>;` (for example, `impor
 
 ### `Math` (`std/math.dels`)
 - **Types:** `MathError = enum DivisionByZero, InvalidDomain end enum;`
-- **Routines:** `Abs`, `Max`, `Min`, `Clamp` (with `require min_val <= max_val`), `SqrtSafe(borrow x: Float64) return Result<Float64, MathError>`
+- **Routines:** `Abs`, `Max`, `Min`, `Clamp` (with `require min_val <= max_val`), `SqrtSafe(borrow x: Float64) return Result<Float64, MathError>`, `DivSafe(a, b: Float64) return Result<Float64, MathError>`
+
+### `Path` (`std/path.dels`)
+- **Platform & Normalization:** `Separator()`, `IsSeparator(borrow ch)`, `IsAbsolute(borrow p)`, `IsRelative(borrow p)`, `ToSlash(borrow p)`, `ToNative(borrow p)`, `Normalize(borrow p)` (handles both `\` and `/`, `.` and `..`, drive roots, and UNC prefixes)
+- **Manipulation & Components:** `JoinPaths(borrow a, b)`, `JoinAll(borrow parts)`, `DirName(borrow p)`, `BaseName(borrow p)`, `Stem(borrow p)`, `Extension(borrow p)`, `WithExtension(borrow p, ext)`, `HasExtension(borrow p, ext)`
 
 ### `Process` (`std/process.dels`)
 - **Types:** `ProcessError`, `ProcessOutput { exit_code: Int32; stdout_text, stderr_text: String; }`
 - **Routines:** `Run(prog, args)`, `RunInDir(prog, args, cwd)`, `RunChecked(prog, args)`, `RunCheckedInDir(prog, args, cwd)`, `OutputSuccess` (backed by `ExecProcess` without shell invocation)
+
+### `Random` (`std/random.dels`) *(deterministic PRNG, separate from `std/crypto` OS CSPRNG)*
+- **Types:** `Rng { s0, s1, s2, s3: UInt64; }` (SplitMix64 seeding + Xoshiro256** generator)
+- **Routines:** `FromSeed(seed: UInt64)`, `FromSystemEntropy()`, `NextUInt64`, `NextUInt32`, `NextIntRange(min_val, max_val)`, `NextFloat` (`[0.0, 1.0)`), `NextFloatRange(min_val, max_val)`, `NextBool`, `NextChance(probability)`, `FillBytes(mut borrow r, mut borrow buf)`, `Shuffle<T>(mut borrow r, mut borrow items)`
+
+### `Url` (`std/url.dels`)
+- **Types:** `UrlError = enum EmptyInput, InvalidScheme, InvalidPort, InvalidPercentEncoding, InvalidHost end enum;`, `QueryParam { key, param_val: String; }`, `ParsedUrl { scheme, userinfo, host: String; port: Int32; path, query, fragment: String; }`
+- **Encoding & Query Strings:** `PercentEncode`, `PercentDecode`, `FormEncode`, `FormDecode`, `ParseQuery`, `BuildQuery`, `QueryGet`, `QueryGetAll`, `QuerySet`, `QueryAppend`
+- **URL Parsing & Formatting:** `Parse(borrow raw) return Result<ParsedUrl, UrlError>` (RFC 3986 scheme, userinfo, IPv4/host/IPv6 `[...]`, port validation), `FormatUrl(borrow u)`, `EffectivePort(borrow u)`, `Origin(borrow u)`
 
 ### `Strings` (`std/strings.dels`)
 - **Routines:** `IsEmpty`, `Equals`, `PrintMessage`, `StrLen`, `GetChar`, `Substr`, `SplitBy`, `JoinWith`, `PadStart`, `PadEnd`, `RepeatText`, `ParseFloat`, `TryParseInt`, `TryParseFloat`
@@ -115,8 +143,24 @@ These intrinsics are available globally without extra imports:
 - **Strings & Conversions:** `Length(s)`, `CharAt(s, idx)`, `Substring(s, start, count)`, `Trim`, `UpperCase`, `LowerCase`, `StartsWith`, `EndsWith`, `Contains`, `IndexOf`, `Replace`, `Split`, `Join`, `PadLeft`, `PadRight`, `RepeatStr`, `IntToStr`, `FloatToStr`, `StrToInt`, `StrToFloat`, `TryStrToInt`, `TryStrToFloat`, `Ord(ch)`, `Chr(n)`
 - **Math:** `Abs`, `Min`, `Max`, `Clamp`, `Sqrt`, `Floor`, `Ceil`, `Round`, `Pow`, `Exp`, `Log`, `Sin`, `Cos`, `Tan`, `Atan2`, `RandomInt`, `RandomFloat`
 - **Dynamic Arrays (`array of T`) & Maps (`map[K]V`):** `SetLength`, `Length`, `.Push()`, `.Pop()`, `.Clear()`, `.Insert()`, `.Delete()`, `.Slice()`, `.Contains()`, `.Remove()`, `.Count()`
-- **File System, Binary I/O, Sockets, Crypto & Process (hosted):** `FileExists`, `ReadFile`, `WriteFile`, `ReadFileBytes`, `WriteFileBytes`, `CreateDir`, `RemoveDir`, `DeleteFile`, `DirExists`, `ListDir`, `CopyFile`, `RenameFile`, `GetEnv`, `SetEnv`, `SocketSendBytes`, `SocketRecvBytes`, `OsRandomBytes`, `ExecProcess`
+- **File System, Binary I/O, Environment, Sockets, Crypto & Process (hosted):** `FileExists`, `ReadFile`, `WriteFile`, `ReadFileBytes`, `WriteFileBytes`, `CreateDir`, `RemoveDir`, `DeleteFile`, `DirExists`, `ListDir`, `CopyFile`, `RenameFile`, `GetEnv`, `SetEnv`, `HasEnv`, `UnsetEnv`, `GetCwd`, `SetCwd`, `GetTempDir`, `SocketSendBytes`, `SocketRecvBytes`, `OsRandomBytes`, `ExecProcess`
 - **Memory & Concurrency:** `Box(val)`, `Free(x)`, `Dispose(x)`, `Default(T)`, `SizeOf(T)`, `Inc(x)`, `Dec(x)`, `NewChannel<T>(cap)`, `Send`, `Recv`, `TrySend`, `TryRecv`, `CloseChannel`, `IsChannelEmpty`, `IsChannelClosed`, `ChannelLen`, `DestroyChannel`
 - **Low-Level Memory, Layout, Views & Bit Intrinsics (`--freestanding` safe):** `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `VolatileRead<T>(ptr)`, `VolatileWrite<T>(ptr, val)`, `AlignOf(T)` / `AlignOf<T>()`, `OffsetOf(Rec, field)`, `SpanFromPtr<T>(ptr, len)`, `SpanFromArray(arr)` / `arr.AsSpan()`, `SubSpan(s, start, len)` / `s.SubSpan(...)`, `BitMask(w)`, `BitTest(v, bit)`, `BitSet(v, bit)`, `BitClear(v, bit)`, `BitExtract(v, lsb, w)`, `BitInsert(v, lsb, w, val)`
 - **FFI & C-String Boundaries (hosted-only):** `CStrToString(cs)` (fresh owned copy from `CStr`, `nil` -> `""`), `StringAsCStr(borrow s)` (borrowed null-terminated `CStr` view; implicit `CStr -> String` raises `E0308`)
 - **Freestanding Atomics & Memory Barriers (`--freestanding` safe):** `AtomicLoad<T>(ptr)`, `AtomicStore<T>(ptr, val)`, `AtomicExchange<T>(ptr, val)`, `AtomicFetchAdd<T>(ptr, delta)`, `AtomicFetchSub<T>(ptr, delta)`, `AtomicCompareExchange<T>(ptr, expected, desired)` (all inside `unsafe`), plus safe `MemoryFence()`, `ReadFence()`, `WriteFence()`, `CompilerFence()`, `CpuRelax()`
+
+---
+
+## 3. Standard Library API Conventions
+
+All standard library modules follow consistent signatures across both native backends:
+
+- **Error Handling (`Result<T, E>` vs. `Option<T>`)**:
+  - Fallible operations that can fail for domain or OS reasons return `Result<T, ModuleError>` (or `Result<T, String>` for human-readable parse diagnostics).
+  - Non-error lookups (missing keys, empty collections, optional searches such as `BinarySearch`, `QueryGet`, `GetString`, `Env.Get`) return `Option<T>`.
+- **Parameter Ownership (`borrow`, `mut borrow`, and by-value)**:
+  - Pass `String`, dynamic `array of T`, and larger `record` parameters by `borrow` for read-only inspection and `mut borrow` for in-place mutation (`Sort`, `Reverse`, `Shuffle`, `QuerySet`, `Next*`).
+  - Pass scalars (`Int32`, `UInt64`, `Float64`, `Bool`), small `enum` values, and non-owning `Span<T>` views by value.
+- **Naming Hygiene Across Dual Backends**:
+  - Avoid DelSafe reserved keywords (`set`, `require`, `map`, `begin`, `end`) as exported symbol names (use `SetVar`/`UnsetVar`/`GetRequired` in `std/env.dels`).
+  - Avoid colliding exported routine or type names with global compiler intrinsics (`Join`, `Length`), Pascal RTL symbols (`Format` -> `FormatUrl`), or the parent `module` identifier (`Url` module -> `ParsedUrl` record) so qualified imports (`Module.Symbol(...)`) resolve cleanly everywhere.

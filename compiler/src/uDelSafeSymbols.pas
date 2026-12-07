@@ -341,6 +341,11 @@ begin
   FGlobalScope.Define(TSymbol.Create('ReadLn', skFunction, 'String', 0, 0));
   FGlobalScope.Define(TSymbol.Create('GetEnv', skFunction, 'String', 0, 0));
   FGlobalScope.Define(TSymbol.Create('SetEnv', skFunction, 'Bool', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('HasEnv', skFunction, 'Bool', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('UnsetEnv', skFunction, 'Bool', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('GetCwd', skFunction, 'String', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SetCwd', skFunction, 'Bool', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('GetTempDir', skFunction, 'String', 0, 0));
   FGlobalScope.Define(TSymbol.Create('GetNanoseconds', skFunction, 'UInt64', 0, 0));
   FGlobalScope.Define(TSymbol.Create('GetUnixTimestampMs', skFunction, 'Int64', 0, 0));
   FGlobalScope.Define(TSymbol.Create('GetLocalUtcOffsetSeconds', skFunction, 'Int32', 0, 0));

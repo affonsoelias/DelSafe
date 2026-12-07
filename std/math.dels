@@ -18,6 +18,7 @@ contract
     ensure
         true;
 function SqrtSafe(borrow x: Float64) return Result<Float64, MathError>;
+function DivSafe(a, b: Float64) return Result<Float64, MathError>;
 
 implementation
 
@@ -69,5 +70,14 @@ begin
         return Ok(Sqrt(x));
     end if;
 end SqrtSafe;
+
+function DivSafe(a, b: Float64) return Result<Float64, MathError> is
+begin
+    if b = 0.0 then
+        return Err(MathError.DivisionByZero);
+    else
+        return Ok(a / b);
+    end if;
+end DivSafe;
 
 end Math.

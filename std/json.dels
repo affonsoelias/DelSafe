@@ -5,6 +5,12 @@ import Strings;
 interface
 
 type
+    JsonError = enum
+        InvalidJson,
+        KeyNotFound,
+        TypeMismatch
+    end enum;
+
     JsonBuilder = record
         buffer: String;
         count: UInt32;
@@ -31,6 +37,13 @@ function ArrayGetString(borrow json_array: String; index: Int32; mut borrow out_
 function ArrayGetInt(borrow json_array: String; index: Int32; mut borrow out_val: Int32) return Bool;
 function ArrayGetFloat(borrow json_array: String; index: Int32; mut borrow out_val: Float64) return Bool;
 function Validate(borrow json: String) return Bool;
+function TryParse(borrow json: String) return Result<String, JsonError>;
+function GetString(borrow json, key: String) return Option<String>;
+function GetInt(borrow json, key: String) return Option<Int32>;
+function GetFloat(borrow json, key: String) return Option<Float64>;
+function GetBool(borrow json, key: String) return Option<Bool>;
+function GetObject(borrow json, key: String) return Option<String>;
+function GetArray(borrow json, key: String) return Option<String>;
 
 implementation
 
@@ -748,5 +761,79 @@ begin
     SkipWs(borrow json, mut borrow pos);
     return pos = n;
 end Validate;
+
+function TryParse(borrow json: String) return Result<String, JsonError> is
+begin
+    if not Validate(borrow json) then
+        return Err(JsonError.InvalidJson);
+    end if;
+    return Ok(json);
+end TryParse;
+
+function GetString(borrow json, key: String) return Option<String> is
+var
+    out_val: String;
+begin
+    out_val := "";
+    if ExtractString(borrow json, borrow key, mut borrow out_val) then
+        return Some(out_val);
+    end if;
+    return None;
+end GetString;
+
+function GetInt(borrow json, key: String) return Option<Int32> is
+var
+    out_val: Int32;
+begin
+    out_val := 0;
+    if ExtractInt(borrow json, borrow key, mut borrow out_val) then
+        return Some(out_val);
+    end if;
+    return None;
+end GetInt;
+
+function GetFloat(borrow json, key: String) return Option<Float64> is
+var
+    out_val: Float64;
+begin
+    out_val := 0.0;
+    if ExtractFloat(borrow json, borrow key, mut borrow out_val) then
+        return Some(out_val);
+    end if;
+    return None;
+end GetFloat;
+
+function GetBool(borrow json, key: String) return Option<Bool> is
+var
+    out_val: Bool;
+begin
+    out_val := false;
+    if ExtractBool(borrow json, borrow key, mut borrow out_val) then
+        return Some(out_val);
+    end if;
+    return None;
+end GetBool;
+
+function GetObject(borrow json, key: String) return Option<String> is
+var
+    out_val: String;
+begin
+    out_val := "";
+    if ExtractObject(borrow json, borrow key, mut borrow out_val) then
+        return Some(out_val);
+    end if;
+    return None;
+end GetObject;
+
+function GetArray(borrow json, key: String) return Option<String> is
+var
+    out_val: String;
+begin
+    out_val := "";
+    if ExtractArray(borrow json, borrow key, mut borrow out_val) then
+        return Some(out_val);
+    end if;
+    return None;
+end GetArray;
 
 end JSON.

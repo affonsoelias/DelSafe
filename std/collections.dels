@@ -21,6 +21,17 @@ function NewStringBuilder() return StringBuilder;
 procedure Append(mut borrow sb: StringBuilder; borrow text: String);
 function ToString(borrow sb: StringBuilder) return String;
 
+procedure Sort<T>(mut borrow items: array of T);
+procedure SortBy<T>(mut borrow items: array of T; cmp: function(T, T) return Int32);
+procedure SortSpan<T>(s: Span<T>);
+procedure SortSpanBy<T>(s: Span<T>; cmp: function(T, T) return Int32);
+function BinarySearch<T>(borrow items: array of T; target: T) return Option<Int32>;
+function BinarySearchSpan<T>(s: Span<T>; target: T) return Option<Int32>;
+function IsSorted<T>(borrow items: array of T) return Bool;
+function IsSortedSpan<T>(s: Span<T>) return Bool;
+procedure Reverse<T>(mut borrow items: array of T);
+procedure ReverseSpan<T>(s: Span<T>);
+
 implementation
 
 function NewBuffer(borrow cap: UInt32) return FixedBuffer is
@@ -67,5 +78,353 @@ function ToString(borrow sb: StringBuilder) return String is
 begin
     return sb.buffer;
 end ToString;
+
+procedure Sort<T>(mut borrow items: array of T) is
+var
+    n, start_idx, end_idx, root, child, swap_idx: Int32;
+    tmp: T;
+begin
+    n := Int32(Length(borrow items));
+    if n <= 1 then
+        return;
+    end if;
+
+    // Heapify bottom-up
+    start_idx := (n - 2) div 2;
+    while start_idx >= 0 do
+        root := start_idx;
+        while (root * 2 + 1) < n do
+            child := root * 2 + 1;
+            swap_idx := root;
+            if items[swap_idx] < items[child] then
+                swap_idx := child;
+            end if;
+            if ((child + 1) < n) and (items[swap_idx] < items[child + 1]) then
+                swap_idx := child + 1;
+            end if;
+            if swap_idx = root then
+                break;
+            end if;
+            tmp := items[root];
+            items[root] := items[swap_idx];
+            items[swap_idx] := tmp;
+            root := swap_idx;
+        end while;
+        start_idx := start_idx - 1;
+    end while;
+
+    // Extract max elements in-place
+    end_idx := n - 1;
+    while end_idx > 0 do
+        tmp := items[end_idx];
+        items[end_idx] := items[0];
+        items[0] := tmp;
+        end_idx := end_idx - 1;
+
+        root := 0;
+        while (root * 2 + 1) <= end_idx do
+            child := root * 2 + 1;
+            swap_idx := root;
+            if items[swap_idx] < items[child] then
+                swap_idx := child;
+            end if;
+            if ((child + 1) <= end_idx) and (items[swap_idx] < items[child + 1]) then
+                swap_idx := child + 1;
+            end if;
+            if swap_idx = root then
+                break;
+            end if;
+            tmp := items[root];
+            items[root] := items[swap_idx];
+            items[swap_idx] := tmp;
+            root := swap_idx;
+        end while;
+    end while;
+end Sort;
+
+procedure SortBy<T>(mut borrow items: array of T; cmp: function(T, T) return Int32) is
+var
+    n, start_idx, end_idx, root, child, swap_idx: Int32;
+    tmp: T;
+begin
+    n := Int32(Length(borrow items));
+    if n <= 1 then
+        return;
+    end if;
+
+    start_idx := (n - 2) div 2;
+    while start_idx >= 0 do
+        root := start_idx;
+        while (root * 2 + 1) < n do
+            child := root * 2 + 1;
+            swap_idx := root;
+            if cmp(items[swap_idx], items[child]) < 0 then
+                swap_idx := child;
+            end if;
+            if ((child + 1) < n) and (cmp(items[swap_idx], items[child + 1]) < 0) then
+                swap_idx := child + 1;
+            end if;
+            if swap_idx = root then
+                break;
+            end if;
+            tmp := items[root];
+            items[root] := items[swap_idx];
+            items[swap_idx] := tmp;
+            root := swap_idx;
+        end while;
+        start_idx := start_idx - 1;
+    end while;
+
+    end_idx := n - 1;
+    while end_idx > 0 do
+        tmp := items[end_idx];
+        items[end_idx] := items[0];
+        items[0] := tmp;
+        end_idx := end_idx - 1;
+
+        root := 0;
+        while (root * 2 + 1) <= end_idx do
+            child := root * 2 + 1;
+            swap_idx := root;
+            if cmp(items[swap_idx], items[child]) < 0 then
+                swap_idx := child;
+            end if;
+            if ((child + 1) <= end_idx) and (cmp(items[swap_idx], items[child + 1]) < 0) then
+                swap_idx := child + 1;
+            end if;
+            if swap_idx = root then
+                break;
+            end if;
+            tmp := items[root];
+            items[root] := items[swap_idx];
+            items[swap_idx] := tmp;
+            root := swap_idx;
+        end while;
+    end while;
+end SortBy;
+
+procedure SortSpan<T>(s: Span<T>) is
+var
+    n, start_idx, end_idx, root, child, swap_idx: Int32;
+    tmp: T;
+begin
+    n := Int32(s.len);
+    if n <= 1 then
+        return;
+    end if;
+
+    start_idx := (n - 2) div 2;
+    while start_idx >= 0 do
+        root := start_idx;
+        while (root * 2 + 1) < n do
+            child := root * 2 + 1;
+            swap_idx := root;
+            if s[swap_idx] < s[child] then
+                swap_idx := child;
+            end if;
+            if ((child + 1) < n) and (s[swap_idx] < s[child + 1]) then
+                swap_idx := child + 1;
+            end if;
+            if swap_idx = root then
+                break;
+            end if;
+            tmp := s[root];
+            s[root] := s[swap_idx];
+            s[swap_idx] := tmp;
+            root := swap_idx;
+        end while;
+        start_idx := start_idx - 1;
+    end while;
+
+    end_idx := n - 1;
+    while end_idx > 0 do
+        tmp := s[end_idx];
+        s[end_idx] := s[0];
+        s[0] := tmp;
+        end_idx := end_idx - 1;
+
+        root := 0;
+        while (root * 2 + 1) <= end_idx do
+            child := root * 2 + 1;
+            swap_idx := root;
+            if s[swap_idx] < s[child] then
+                swap_idx := child;
+            end if;
+            if ((child + 1) <= end_idx) and (s[swap_idx] < s[child + 1]) then
+                swap_idx := child + 1;
+            end if;
+            if swap_idx = root then
+                break;
+            end if;
+            tmp := s[root];
+            s[root] := s[swap_idx];
+            s[swap_idx] := tmp;
+            root := swap_idx;
+        end while;
+    end while;
+end SortSpan;
+
+procedure SortSpanBy<T>(s: Span<T>; cmp: function(T, T) return Int32) is
+var
+    n, start_idx, end_idx, root, child, swap_idx: Int32;
+    tmp: T;
+begin
+    n := Int32(s.len);
+    if n <= 1 then
+        return;
+    end if;
+
+    start_idx := (n - 2) div 2;
+    while start_idx >= 0 do
+        root := start_idx;
+        while (root * 2 + 1) < n do
+            child := root * 2 + 1;
+            swap_idx := root;
+            if cmp(s[swap_idx], s[child]) < 0 then
+                swap_idx := child;
+            end if;
+            if ((child + 1) < n) and (cmp(s[swap_idx], s[child + 1]) < 0) then
+                swap_idx := child + 1;
+            end if;
+            if swap_idx = root then
+                break;
+            end if;
+            tmp := s[root];
+            s[root] := s[swap_idx];
+            s[swap_idx] := tmp;
+            root := swap_idx;
+        end while;
+        start_idx := start_idx - 1;
+    end while;
+
+    end_idx := n - 1;
+    while end_idx > 0 do
+        tmp := s[end_idx];
+        s[end_idx] := s[0];
+        s[0] := tmp;
+        end_idx := end_idx - 1;
+
+        root := 0;
+        while (root * 2 + 1) <= end_idx do
+            child := root * 2 + 1;
+            swap_idx := root;
+            if cmp(s[swap_idx], s[child]) < 0 then
+                swap_idx := child;
+            end if;
+            if ((child + 1) <= end_idx) and (cmp(s[swap_idx], s[child + 1]) < 0) then
+                swap_idx := child + 1;
+            end if;
+            if swap_idx = root then
+                break;
+            end if;
+            tmp := s[root];
+            s[root] := s[swap_idx];
+            s[swap_idx] := tmp;
+            root := swap_idx;
+        end while;
+    end while;
+end SortSpanBy;
+
+function BinarySearch<T>(borrow items: array of T; target: T) return Option<Int32> is
+var
+    lo, hi, mid: Int32;
+begin
+    lo := 0;
+    hi := Int32(Length(borrow items)) - 1;
+    while lo <= hi do
+        mid := lo + ((hi - lo) div 2);
+        if items[mid] = target then
+            return Some(mid);
+        end if;
+        if items[mid] < target then
+            lo := mid + 1;
+        else
+            hi := mid - 1;
+        end if;
+    end while;
+    return None;
+end BinarySearch;
+
+function BinarySearchSpan<T>(s: Span<T>; target: T) return Option<Int32> is
+var
+    lo, hi, mid: Int32;
+begin
+    lo := 0;
+    hi := Int32(s.len) - 1;
+    while lo <= hi do
+        mid := lo + ((hi - lo) div 2);
+        if s[mid] = target then
+            return Some(mid);
+        end if;
+        if s[mid] < target then
+            lo := mid + 1;
+        else
+            hi := mid - 1;
+        end if;
+    end while;
+    return None;
+end BinarySearchSpan;
+
+function IsSorted<T>(borrow items: array of T) return Bool is
+var
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow items));
+    i := 1;
+    while i < n do
+        if items[i] < items[i - 1] then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end IsSorted;
+
+function IsSortedSpan<T>(s: Span<T>) return Bool is
+var
+    n, i: Int32;
+begin
+    n := Int32(s.len);
+    i := 1;
+    while i < n do
+        if s[i] < s[i - 1] then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end IsSortedSpan;
+
+procedure Reverse<T>(mut borrow items: array of T) is
+var
+    left, right: Int32;
+    tmp: T;
+begin
+    left := 0;
+    right := Int32(Length(borrow items)) - 1;
+    while left < right do
+        tmp := items[left];
+        items[left] := items[right];
+        items[right] := tmp;
+        left := left + 1;
+        right := right - 1;
+    end while;
+end Reverse;
+
+procedure ReverseSpan<T>(s: Span<T>) is
+var
+    left, right: Int32;
+    tmp: T;
+begin
+    left := 0;
+    right := Int32(s.len) - 1;
+    while left < right do
+        tmp := s[left];
+        s[left] := s[right];
+        s[right] := tmp;
+        left := left + 1;
+        right := right - 1;
+    end while;
+end ReverseSpan;
 
 end Collections.

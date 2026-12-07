@@ -3837,7 +3837,8 @@ begin
        (Call.Callee = 'CharFromByte') or (Call.Callee = 'ParamStr') or
        SameText(Call.Callee, 'Trim') or SameText(Call.Callee, 'UpperCase') or SameText(Call.Callee, 'LowerCase') or SameText(Call.Callee, 'Replace') or
        SameText(Call.Callee, 'Join') or SameText(Call.Callee, 'PadLeft') or SameText(Call.Callee, 'PadRight') or
-       SameText(Call.Callee, 'RepeatStr') or SameText(Call.Callee, 'ReadLn') or SameText(Call.Callee, 'GetEnv') then Exit('String');
+       SameText(Call.Callee, 'RepeatStr') or SameText(Call.Callee, 'ReadLn') or SameText(Call.Callee, 'GetEnv') or
+       SameText(Call.Callee, 'GetCwd') or SameText(Call.Callee, 'GetTempDir') then Exit('String');
     if SameText(Call.Callee, 'Split') or SameText(Call.Callee, 'ListDir') or (Call.Callee = 'ExecProcess') then Exit('array of String');
     if (Call.Callee = 'ReadFileBytes') or (Call.Callee = 'SocketRecvBytes') or (Call.Callee = 'OsRandomBytes') then Exit('array of UInt8');
     if SameText(Call.Callee, 'TryStrToInt') then Exit('Option<Int32>');
@@ -3913,7 +3914,8 @@ begin
        SameText(Call.Callee, 'BitTest') or
        (Call.Callee = 'FileExists') or (Call.Callee = 'WriteFile') or (Call.Callee = 'WriteFileBytes') or (Call.Callee = 'CreateDir') or (Call.Callee = 'RemoveDir') or
        (Call.Callee = 'DeleteFile') or (Call.Callee = 'DirExists') or (Call.Callee = 'SocketSetTimeout') or
-       SameText(Call.Callee, 'SetEnv') or SameText(Call.Callee, 'CopyFile') or SameText(Call.Callee, 'RenameFile') then Exit('Bool');
+       SameText(Call.Callee, 'SetEnv') or SameText(Call.Callee, 'HasEnv') or SameText(Call.Callee, 'UnsetEnv') or
+       SameText(Call.Callee, 'SetCwd') or SameText(Call.Callee, 'CopyFile') or SameText(Call.Callee, 'RenameFile') then Exit('Bool');
     if SameText(Call.Callee, 'BitMask') or SameText(Call.Callee, 'BitSet') or
        SameText(Call.Callee, 'BitClear') or SameText(Call.Callee, 'BitExtract') or
        SameText(Call.Callee, 'BitInsert') then Exit('UInt64');
@@ -5604,6 +5606,36 @@ begin
     if SameText(Call.Callee, 'SetEnv') then
     begin
       Result := Format('DelSafeSetEnv(%s, %s)', [EmitExpr(TASTCallArg(Call.Args[0]).Expr), EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
+      Exit;
+    end;
+
+    if SameText(Call.Callee, 'HasEnv') then
+    begin
+      Result := 'DelSafeHasEnv(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
+      Exit;
+    end;
+
+    if SameText(Call.Callee, 'UnsetEnv') then
+    begin
+      Result := 'DelSafeUnsetEnv(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
+      Exit;
+    end;
+
+    if SameText(Call.Callee, 'GetCwd') then
+    begin
+      Result := 'DelSafeGetCwd()';
+      Exit;
+    end;
+
+    if SameText(Call.Callee, 'SetCwd') then
+    begin
+      Result := 'DelSafeSetCwd(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
+      Exit;
+    end;
+
+    if SameText(Call.Callee, 'GetTempDir') then
+    begin
+      Result := 'DelSafeGetTempDir()';
       Exit;
     end;
 
@@ -8634,7 +8666,9 @@ begin
   if NeedFileIO then Emit('#include <sys/stat.h>');
   if NeedRaise then Emit('#include <setjmp.h>');
   if NeedSockets or NeedFileIO or NeedTime or NeedTask or NeedSync or
-     (Pos('DelSafeOsRandomBytes', ReachText) > 0) or (Pos('DelSafeExecProcess', ReachText) > 0) then
+     (Pos('DelSafeOsRandomBytes', ReachText) > 0) or (Pos('DelSafeExecProcess', ReachText) > 0) or
+     (Pos('DelSafeGetCwd', ReachText) > 0) or (Pos('DelSafeSetCwd', ReachText) > 0) or
+     (Pos('DelSafeGetTempDir', ReachText) > 0) then
   begin
     Emit('#ifdef _WIN32');
     Emit('#define WIN32_LEAN_AND_MEAN');
@@ -10055,6 +10089,90 @@ begin
     Emit('    return (name && val) ? (_putenv_s(name, val) == 0) : false;');
     Emit('#else');
     Emit('    return (name && val) ? (setenv(name, val, 1) == 0) : false;');
+    Emit('#endif');
+    Emit('}');
+    Emit('');
+  end;
+
+  if Pos('DelSafeHasEnv', ReachText) > 0 then
+  begin
+    Emit('static inline bool DelSafeHasEnv(const char* name) {');
+    Emit('#if defined(__wasm__)');
+    Emit('    (void)name; return false;');
+    Emit('#else');
+    Emit('    return (name && name[0]) ? (getenv(name) != NULL) : false;');
+    Emit('#endif');
+    Emit('}');
+    Emit('');
+  end;
+
+  if Pos('DelSafeUnsetEnv', ReachText) > 0 then
+  begin
+    Emit('static inline bool DelSafeUnsetEnv(const char* name) {');
+    Emit('#if defined(__wasm__)');
+    Emit('    (void)name; return false;');
+    Emit('#elif defined(_WIN32)');
+    Emit('    return (name && name[0]) ? (_putenv_s(name, "") == 0) : false;');
+    Emit('#else');
+    Emit('    return (name && name[0]) ? (unsetenv(name) == 0) : false;');
+    Emit('#endif');
+    Emit('}');
+    Emit('');
+  end;
+
+  if Pos('DelSafeGetCwd', ReachText) > 0 then
+  begin
+    Emit('static inline char* DelSafeGetCwd(void) {');
+    Emit('#if defined(__wasm__)');
+    Emit('    char* e = (char*)malloc(1); e[0] = ''\0''; return e;');
+    Emit('#elif defined(_WIN32)');
+    Emit('    char buf[4096];');
+    Emit('    DWORD n = GetCurrentDirectoryA((DWORD)sizeof(buf), buf);');
+    Emit('    if (n == 0 || n >= sizeof(buf)) { char* e = (char*)malloc(1); e[0] = ''\0''; return e; }');
+    Emit('    char* c = (char*)malloc((size_t)n + 1); memcpy(c, buf, (size_t)n + 1); return c;');
+    Emit('#else');
+    Emit('    char buf[4096];');
+    Emit('    if (!getcwd(buf, sizeof(buf))) { char* e = (char*)malloc(1); e[0] = ''\0''; return e; }');
+    Emit('    size_t n = strlen(buf);');
+    Emit('    char* c = (char*)malloc(n + 1); memcpy(c, buf, n + 1); return c;');
+    Emit('#endif');
+    Emit('}');
+    Emit('');
+  end;
+
+  if Pos('DelSafeSetCwd', ReachText) > 0 then
+  begin
+    Emit('static inline bool DelSafeSetCwd(const char* path) {');
+    Emit('#if defined(__wasm__)');
+    Emit('    (void)path; return false;');
+    Emit('#elif defined(_WIN32)');
+    Emit('    return (path && path[0]) ? (SetCurrentDirectoryA(path) != 0) : false;');
+    Emit('#else');
+    Emit('    return (path && path[0]) ? (chdir(path) == 0) : false;');
+    Emit('#endif');
+    Emit('}');
+    Emit('');
+  end;
+
+  if Pos('DelSafeGetTempDir', ReachText) > 0 then
+  begin
+    Emit('static inline char* DelSafeGetTempDir(void) {');
+    Emit('#if defined(__wasm__)');
+    Emit('    char* e = (char*)malloc(1); e[0] = ''\0''; return e;');
+    Emit('#elif defined(_WIN32)');
+    Emit('    char buf[4096];');
+    Emit('    DWORD n = GetTempPathA((DWORD)sizeof(buf), buf);');
+    Emit('    if (n == 0 || n >= sizeof(buf)) { char* e = (char*)malloc(1); e[0] = ''\0''; return e; }');
+    Emit('    size_t l = (size_t)n;');
+    Emit('    while (l > 1 && (buf[l - 1] == ''\\'' || buf[l - 1] == ''/'') && !(l == 3 && buf[1] == '':'')) { buf[--l] = ''\0''; }');
+    Emit('    char* c = (char*)malloc(l + 1); memcpy(c, buf, l + 1); return c;');
+    Emit('#else');
+    Emit('    const char* t = getenv("TMPDIR");');
+    Emit('    if (!t || !t[0]) t = "/tmp";');
+    Emit('    size_t l = strlen(t);');
+    Emit('    char* c = (char*)malloc(l + 1); memcpy(c, t, l + 1);');
+    Emit('    while (l > 1 && c[l - 1] == ''/'') { c[--l] = ''\0''; }');
+    Emit('    return c;');
     Emit('#endif');
     Emit('}');
     Emit('');

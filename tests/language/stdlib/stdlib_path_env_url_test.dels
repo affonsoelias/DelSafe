@@ -1,0 +1,200 @@
+module stdlib_path_env_url_test;
+
+import Path;
+import Env;
+import Url;
+
+program Main;
+var
+    sep, joined, norm1, norm2, slashed, natived: String;
+    parts: array of String;
+    orig_cwd_res, chg_cwd_res, cur2_res, env_req, tmp_set, tmp_unset: Result<String, Env.EnvError>;
+    set_res, unset_res, cwd_set_res: Result<Bool, Env.EnvError>;
+    int_res: Result<Int32, Env.EnvError>;
+    bool_res: Result<Bool, Env.EnvError>;
+    opt_env: Option<String>;
+    tmp_dir, orig_cwd, cur2_dir: String;
+    sys_args: array of String;
+
+    enc, form_enc: String;
+    dec_res, fdec_res: Result<String, Url.UrlError>;
+    q_res: Result<array of Url.QueryParam, Url.UrlError>;
+    qp: array of Url.QueryParam;
+    q_opt: Option<String>;
+    q_all: array of String;
+    url_res, bad_port_res, bad_host_res, ipv6_res: Result<Url.ParsedUrl, Url.UrlError>;
+    u: Url.ParsedUrl;
+begin
+    // =====================================================
+    // 1. std/path
+    // =====================================================
+    sep := Path.Separator();
+    Assert((sep = "/") or (sep = "\\"), "Path.Separator must be / or \\");
+    Assert(Path.IsSeparator("/") and Path.IsSeparator("\\") and (not Path.IsSeparator("a")));
+
+    Assert(Path.IsAbsolute("/usr/local/bin"));
+    Assert(Path.IsAbsolute("C:\\Windows\\System32"));
+    Assert(Path.IsAbsolute("D:/projects/delsafe"));
+    Assert(Path.IsAbsolute("\\\\server\\share\\folder"));
+    Assert(Path.IsRelative("src/main.dels"));
+    Assert(not Path.IsRelative("/etc/hosts"));
+
+    slashed := Path.ToSlash("src\\compiler\\main.dels");
+    Assert(slashed = "src/compiler/main.dels", "ToSlash conversion");
+    natived := Path.ToNative("a/b/c");
+    Assert(Path.ToSlash(borrow natived) = "a/b/c", "ToNative roundtrips via ToSlash");
+
+    norm1 := Path.Normalize("src/./compiler/../std//path.dels");
+    Assert(Path.ToSlash(borrow norm1) = "src/std/path.dels", "Normalize relative collapses . and ..");
+    norm2 := Path.Normalize("C:\\foo\\bar\\..\\baz\\.\\file.txt");
+    Assert(Path.ToSlash(borrow norm2) = "C:/foo/baz/file.txt", "Normalize drive path");
+    Assert(Path.Normalize("") = ".", "Normalize empty -> .");
+    Assert(Path.Normalize("a/..") = ".", "Normalize canceling -> .");
+    Assert(Path.ToSlash(Path.Normalize("../a/b/../c")) = "../a/c", "Normalize leading .. preserved");
+
+    joined := Path.JoinPaths("src/compiler", "../std/path.dels");
+    Assert(Path.ToSlash(borrow joined) = "src/std/path.dels", "Path.JoinPaths normalizes result");
+    Assert(Path.ToSlash(Path.JoinPaths("a", "/abs/path")) = "/abs/path", "Path.JoinPaths with abs RHS");
+
+    parts := ["root", "sub", "file.dels"];
+    Assert(Path.ToSlash(Path.JoinAll(borrow parts)) = "root/sub/file.dels", "Path.JoinAll");
+
+    Assert(Path.BaseName("src/std/path.dels") = "path.dels");
+    Assert(Path.ToSlash(Path.DirName("src/std/path.dels")) = "src/std");
+    Assert(Path.DirName("main.dels") = ".");
+    Assert(Path.Stem("src/std/path.dels") = "path");
+    Assert(Path.Extension("src/std/path.dels") = ".dels");
+    Assert(Path.Stem(".gitignore") = ".gitignore", "Dotfile stem keeps leading dot");
+    Assert(Path.Extension(".gitignore") = "", "Dotfile has no extension");
+    Assert(Path.HasExtension("archive.TAR.GZ", "gz"));
+    Assert(Path.HasExtension("archive.TAR.GZ", ".GZ"));
+    Assert(Path.ToSlash(Path.WithExtension("src/main.dels", "pas")) = "src/main.pas");
+    Assert(Path.WithExtension("readme.md", "") = "readme");
+
+    // =====================================================
+    // 2. std/env
+    // =====================================================
+    orig_cwd_res := Env.CurrentDir();
+    Assert(orig_cwd_res.is_ok, "Env.CurrentDir must succeed");
+    orig_cwd := orig_cwd_res.value;
+    Assert(Int32(Length(borrow orig_cwd)) > 0, "CurrentDir non-empty");
+
+    tmp_dir := Env.TempDir();
+    Assert(Int32(Length(borrow tmp_dir)) > 0, "Env.TempDir non-empty");
+
+    cwd_set_res := Env.SetCurrentDir(borrow tmp_dir);
+    Assert(cwd_set_res.is_ok and cwd_set_res.value, "Env.SetCurrentDir to TempDir");
+    cur2_res := Env.CurrentDir();
+    Assert(cur2_res.is_ok, "Env.CurrentDir after change");
+    cur2_dir := cur2_res.value;
+    Assert(Int32(Length(borrow cur2_dir)) > 0);
+    // Restore original CWD immediately
+    cwd_set_res := Env.SetCurrentDir(borrow orig_cwd);
+    Assert(cwd_set_res.is_ok and cwd_set_res.value, "Env.SetCurrentDir restore");
+
+    // Cleanup before test
+    unset_res := Env.UnsetVar("DELSAFE_P80_VAR");
+    Assert(not Env.Has("DELSAFE_P80_VAR"));
+    opt_env := Env.Get("DELSAFE_P80_VAR");
+    Assert(not opt_env.is_some);
+    Assert(Env.GetOr("DELSAFE_P80_VAR", "def") = "def");
+    env_req := Env.GetRequired("DELSAFE_P80_VAR");
+    Assert(env_req.is_err);
+
+    set_res := Env.SetVar("DELSAFE_P80_VAR", "hello_80");
+    Assert(set_res.is_ok and set_res.value);
+    Assert(Env.Has("DELSAFE_P80_VAR"));
+    opt_env := Env.Get("DELSAFE_P80_VAR");
+    Assert(opt_env.is_some and (opt_env.value = "hello_80"));
+    Assert(Env.GetOr("DELSAFE_P80_VAR", "def") = "hello_80");
+    env_req := Env.GetRequired("DELSAFE_P80_VAR");
+    Assert(env_req.is_ok and (env_req.value = "hello_80"));
+
+    set_res := Env.SetVar("DELSAFE_P80_INT", " 42 ");
+    Assert(set_res.is_ok);
+    int_res := Env.GetInt("DELSAFE_P80_INT");
+    Assert(int_res.is_ok and (int_res.value = 42));
+    Assert(Env.GetIntOr("DELSAFE_P80_MISSING", 99) = 99);
+
+    set_res := Env.SetVar("DELSAFE_P80_BOOL", "YES");
+    Assert(set_res.is_ok);
+    bool_res := Env.GetBool("DELSAFE_P80_BOOL");
+    Assert(bool_res.is_ok and bool_res.value);
+    set_res := Env.SetVar("DELSAFE_P80_BOOL", "off");
+    Assert(set_res.is_ok);
+    bool_res := Env.GetBool("DELSAFE_P80_BOOL");
+    Assert(bool_res.is_ok and (not bool_res.value));
+    Assert(Env.GetBoolOr("DELSAFE_P80_MISSING", true) = true);
+
+    env_req := Env.GetRequired("BAD=NAME");
+    Assert(env_req.is_err);
+
+    unset_res := Env.UnsetVar("DELSAFE_P80_VAR");
+    Assert(unset_res.is_ok and (not Env.Has("DELSAFE_P80_VAR")));
+    unset_res := Env.UnsetVar("DELSAFE_P80_INT");
+    unset_res := Env.UnsetVar("DELSAFE_P80_BOOL");
+
+    sys_args := Env.Args();
+    Assert(Int32(Length(borrow sys_args)) >= 1, "Env.Args contains argv[0]");
+
+    // =====================================================
+    // 3. std/url
+    // =====================================================
+    enc := Url.PercentEncode("hello world/a?b=1&~_.-");
+    Assert(enc = "hello%20world%2Fa%3Fb%3D1%26~_.-", "PercentEncode RFC 3986");
+    dec_res := Url.PercentDecode(borrow enc);
+    Assert(dec_res.is_ok and (dec_res.value = "hello world/a?b=1&~_.-"));
+
+    dec_res := Url.PercentDecode("%ZZ");
+    Assert(dec_res.is_err, "Invalid hex escape rejected");
+
+    form_enc := Url.FormEncode("a b+c");
+    Assert(form_enc = "a+b%2Bc", "FormEncode space as +");
+    fdec_res := Url.FormDecode(borrow form_enc);
+    Assert(fdec_res.is_ok and (fdec_res.value = "a b+c"));
+
+    q_res := Url.ParseQuery("?name=Alice+Bob&tag=go&tag=rust&empty=");
+    Assert(q_res.is_ok, "ParseQuery succeeds");
+    qp := q_res.value;
+    q_opt := Url.QueryGet(borrow qp, "name");
+    Assert(q_opt.is_some and (q_opt.value = "Alice Bob"));
+    q_all := Url.QueryGetAll(borrow qp, "tag");
+    Assert((Int32(Length(borrow q_all)) = 2) and (q_all[0] = "go") and (q_all[1] = "rust"));
+
+    Url.QuerySet(mut borrow qp, "tag", "delsafe");
+    q_opt := Url.QueryGet(borrow qp, "tag");
+    Assert(q_opt.is_some and (q_opt.value = "delsafe"));
+    Url.QueryAppend(mut borrow qp, "page", "2");
+    Assert(Contains(Url.BuildQuery(borrow qp), "name=Alice+Bob"));
+    Assert(Contains(Url.BuildQuery(borrow qp), "page=2"));
+
+    url_res := Url.Parse("HTTPS://user:pass@api.example.com:8443/v1/items?limit=10#top");
+    Assert(url_res.is_ok, "Url.Parse full URL");
+    u := url_res.value;
+    Assert(u.scheme = "https");
+    Assert(u.userinfo = "user:pass");
+    Assert(u.host = "api.example.com");
+    Assert(u.port = 8443);
+    Assert(u.path = "/v1/items");
+    Assert(u.query = "limit=10");
+    Assert(u.fragment = "top");
+    Assert(Url.EffectivePort(borrow u) = 8443);
+    Assert(Url.Origin(borrow u) = "https://api.example.com:8443");
+    Assert(Url.FormatUrl(borrow u) = "https://user:pass@api.example.com:8443/v1/items?limit=10#top");
+
+    ipv6_res := Url.Parse("http://[::1]:8080/health");
+    Assert(ipv6_res.is_ok, "IPv6 URL parse");
+    Assert((ipv6_res.value.host = "[::1]") and (ipv6_res.value.port = 8080) and (ipv6_res.value.path = "/health"));
+
+    url_res := Url.Parse("http://example.com");
+    Assert(url_res.is_ok and (url_res.value.port = -1) and (Url.EffectivePort(borrow url_res.value) = 80));
+
+    bad_port_res := Url.Parse("http://example.com:99999/x");
+    Assert(bad_port_res.is_err, "Port out of range rejected");
+    bad_host_res := Url.Parse("http:///only-path");
+    Assert(bad_host_res.is_err, "Empty host rejected");
+
+    PrintLn("DIFF_URL=%s", Url.FormatUrl(borrow u));
+    PrintLn("DIFF_NORM=%s", Path.ToSlash(borrow norm1));
+    PrintLn("=== PHASE 80.1 + 80.2 TEST PASSED (PATH, ENV, URL) ===");
+end stdlib_path_env_url_test.

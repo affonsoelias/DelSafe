@@ -1,0 +1,442 @@
+module Path;
+
+interface
+
+function Separator() return String;
+function IsSeparator(borrow ch: String) return Bool;
+function IsAbsolute(borrow p: String) return Bool;
+function IsRelative(borrow p: String) return Bool;
+function ToSlash(borrow p: String) return String;
+function ToNative(borrow p: String) return String;
+function Normalize(borrow p: String) return String;
+function JoinPaths(borrow a, b: String) return String;
+function JoinAll(borrow parts: array of String) return String;
+function DirName(borrow p: String) return String;
+function BaseName(borrow p: String) return String;
+function Stem(borrow p: String) return String;
+function Extension(borrow p: String) return String;
+function WithExtension(borrow p, ext: String) return String;
+function HasExtension(borrow p, ext: String) return Bool;
+
+implementation
+
+@cfg(windows)
+function NativeSepImpl() return String is
+begin
+    return "\\";
+end NativeSepImpl;
+
+@cfg(not(windows))
+function NativeSepImpl() return String is
+begin
+    return "/";
+end NativeSepImpl;
+
+function Separator() return String is
+begin
+    return NativeSepImpl();
+end Separator;
+
+function IsSeparator(borrow ch: String) return Bool is
+begin
+    return (ch = "/") or (ch = "\\");
+end IsSeparator;
+
+function IsAsciiLetter(borrow ch: String) return Bool is
+begin
+    return ((ch >= "a") and (ch <= "z")) or ((ch >= "A") and (ch <= "Z"));
+end IsAsciiLetter;
+
+function HasDrivePrefix(borrow p: String) return Bool is
+begin
+    if Int32(Length(borrow p)) < 2 then
+        return false;
+    end if;
+    return IsAsciiLetter(CharAt(borrow p, 0)) and (CharAt(borrow p, 1) = ":");
+end HasDrivePrefix;
+
+function IsAbsolute(borrow p: String) return Bool is
+var
+    n: Int32;
+begin
+    n := Int32(Length(borrow p));
+    if n = 0 then
+        return false;
+    end if;
+    if CharAt(borrow p, 0) = "/" then
+        return true;
+    end if;
+    if (n >= 2) and IsSeparator(CharAt(borrow p, 0)) and IsSeparator(CharAt(borrow p, 1)) then
+        return true;
+    end if;
+    if HasDrivePrefix(borrow p) and (n >= 3) and IsSeparator(CharAt(borrow p, 2)) then
+        return true;
+    end if;
+    return false;
+end IsAbsolute;
+
+function IsRelative(borrow p: String) return Bool is
+begin
+    return not IsAbsolute(borrow p);
+end IsRelative;
+
+function ToSlash(borrow p: String) return String is
+begin
+    return Replace(borrow p, "\\", "/");
+end ToSlash;
+
+function ToNative(borrow p: String) return String is
+var
+    sep: String;
+begin
+    sep := Separator();
+    if sep = "/" then
+        return Replace(borrow p, "\\", "/");
+    end if;
+    return Replace(borrow p, "/", "\\");
+end ToNative;
+
+function Normalize(borrow p: String) return String is
+var
+    n, idx, seg_count, i: Int32;
+    sep, prefix, seg, ch, out_s: String;
+    is_abs, is_unc: Bool;
+    segs: array of String;
+begin
+    n := Int32(Length(borrow p));
+    if n = 0 then
+        return ".";
+    end if;
+
+    sep := Separator();
+    prefix := "";
+    idx := 0;
+    is_abs := false;
+    is_unc := false;
+
+    if (n >= 2) and IsSeparator(CharAt(borrow p, 0)) and IsSeparator(CharAt(borrow p, 1)) then
+        is_unc := true;
+        is_abs := true;
+        prefix := sep + sep;
+        idx := 2;
+        while (idx < n) and IsSeparator(CharAt(borrow p, UInt32(idx))) do
+            idx := idx + 1;
+        end while;
+    else if HasDrivePrefix(borrow p) then
+        prefix := Substring(borrow p, 0, 2);
+        idx := 2;
+        if (idx < n) and IsSeparator(CharAt(borrow p, UInt32(idx))) then
+            prefix := prefix + sep;
+            is_abs := true;
+            while (idx < n) and IsSeparator(CharAt(borrow p, UInt32(idx))) do
+                idx := idx + 1;
+            end while;
+        end if;
+    else if IsSeparator(CharAt(borrow p, 0)) then
+        prefix := sep;
+        is_abs := true;
+        while (idx < n) and IsSeparator(CharAt(borrow p, UInt32(idx))) do
+            idx := idx + 1;
+        end while;
+    end if;
+
+    SetLength(segs, 0);
+    while idx < n do
+        while (idx < n) and IsSeparator(CharAt(borrow p, UInt32(idx))) do
+            idx := idx + 1;
+        end while;
+        if idx >= n then
+            break;
+        end if;
+        seg := "";
+        while (idx < n) and (not IsSeparator(CharAt(borrow p, UInt32(idx)))) do
+            ch := CharAt(borrow p, UInt32(idx));
+            seg := seg + ch;
+            idx := idx + 1;
+        end while;
+
+        if seg = "." then
+            // skip current-dir marker
+        else if seg = ".." then
+            seg_count := Int32(Length(borrow segs));
+            if is_unc and (seg_count <= 2) then
+                // clamp above \\server\share
+            else if (seg_count > 0) and (segs[seg_count - 1] <> "..") then
+                SetLength(segs, seg_count - 1);
+            else if not is_abs then
+                segs.Push("..");
+            end if;
+        else if Length(borrow seg) > 0 then
+            segs.Push(seg);
+        end if;
+    end while;
+
+    seg_count := Int32(Length(borrow segs));
+    if seg_count = 0 then
+        if Length(borrow prefix) > 0 then
+            return prefix;
+        end if;
+        return ".";
+    end if;
+
+    out_s := prefix;
+    i := 0;
+    while i < seg_count do
+        if i > 0 then
+            out_s := out_s + sep;
+        end if;
+        out_s := out_s + segs[i];
+        i := i + 1;
+    end while;
+    return out_s;
+end Normalize;
+
+function JoinPaths(borrow a, b: String) return String is
+var
+    na, nb: Int32;
+    last_ch, sep: String;
+begin
+    na := Int32(Length(borrow a));
+    nb := Int32(Length(borrow b));
+    if nb = 0 then
+        return Normalize(borrow a);
+    end if;
+    if IsAbsolute(borrow b) then
+        return Normalize(borrow b);
+    end if;
+    if na = 0 then
+        return Normalize(borrow b);
+    end if;
+
+    sep := Separator();
+    last_ch := CharAt(borrow a, UInt32(na - 1));
+    if IsSeparator(borrow last_ch) or ((na = 2) and HasDrivePrefix(borrow a)) then
+        return Normalize(a + b);
+    end if;
+    return Normalize(a + sep + b);
+end JoinPaths;
+
+function JoinAll(borrow parts: array of String) return String is
+var
+    n, i: Int32;
+    acc: String;
+    has_any: Bool;
+begin
+    n := Int32(Length(borrow parts));
+    acc := "";
+    has_any := false;
+    i := 0;
+    while i < n do
+        if Length(borrow parts[i]) > 0 then
+            if not has_any then
+                acc := Normalize(borrow parts[i]);
+                has_any := true;
+            else
+                acc := JoinPaths(borrow acc, borrow parts[i]);
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    if not has_any then
+        return ".";
+    end if;
+    return acc;
+end JoinAll;
+
+function RootPrefixLen(borrow norm: String) return Int32 is
+var
+    n, idx, slash_count: Int32;
+begin
+    n := Int32(Length(borrow norm));
+    if n = 0 then
+        return 0;
+    end if;
+    if (n >= 2) and IsSeparator(CharAt(borrow norm, 0)) and IsSeparator(CharAt(borrow norm, 1)) then
+        // UNC \\server\share -> root is up to end of share
+        idx := 2;
+        slash_count := 0;
+        while idx < n do
+            if IsSeparator(CharAt(borrow norm, UInt32(idx))) then
+                slash_count := slash_count + 1;
+                if slash_count = 2 then
+                    return idx;
+                end if;
+            end if;
+            idx := idx + 1;
+        end while;
+        return n;
+    end if;
+    if HasDrivePrefix(borrow norm) then
+        if (n >= 3) and IsSeparator(CharAt(borrow norm, 2)) then
+            return 3;
+        end if;
+        return 2;
+    end if;
+    if IsSeparator(CharAt(borrow norm, 0)) then
+        return 1;
+    end if;
+    return 0;
+end RootPrefixLen;
+
+function LastSepIndex(borrow s: String) return Int32 is
+var
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow s));
+    i := n - 1;
+    while i >= 0 do
+        if IsSeparator(CharAt(borrow s, UInt32(i))) then
+            return i;
+        end if;
+        i := i - 1;
+    end while;
+    return -1;
+end LastSepIndex;
+
+function BaseName(borrow p: String) return String is
+var
+    norm: String;
+    n, rlen, sep_idx: Int32;
+begin
+    if Length(borrow p) = 0 then
+        return "";
+    end if;
+    norm := Normalize(borrow p);
+    n := Int32(Length(borrow norm));
+    rlen := RootPrefixLen(borrow norm);
+    if n <= rlen then
+        return norm;
+    end if;
+    sep_idx := LastSepIndex(borrow norm);
+    if sep_idx < rlen then
+        return Substring(borrow norm, UInt32(rlen), UInt32(n - rlen));
+    end if;
+    return Substring(borrow norm, UInt32(sep_idx + 1), UInt32(n - sep_idx - 1));
+end BaseName;
+
+function DirName(borrow p: String) return String is
+var
+    norm: String;
+    n, rlen, sep_idx: Int32;
+begin
+    if Length(borrow p) = 0 then
+        return ".";
+    end if;
+    norm := Normalize(borrow p);
+    n := Int32(Length(borrow norm));
+    rlen := RootPrefixLen(borrow norm);
+    if n <= rlen then
+        return norm;
+    end if;
+    sep_idx := LastSepIndex(borrow norm);
+    if sep_idx < 0 then
+        if rlen > 0 then
+            return Substring(borrow norm, 0, UInt32(rlen));
+        end if;
+        return ".";
+    end if;
+    if sep_idx < rlen then
+        return Substring(borrow norm, 0, UInt32(rlen));
+    end if;
+    return Substring(borrow norm, 0, UInt32(sep_idx));
+end DirName;
+
+function LastDotInBase(borrow base: String) return Int32 is
+var
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow base));
+    if (n = 0) or (base = ".") or (base = "..") then
+        return -1;
+    end if;
+    i := n - 1;
+    while i > 0 do
+        if CharAt(borrow base, UInt32(i)) = "." then
+            return i;
+        end if;
+        i := i - 1;
+    end while;
+    return -1;
+end LastDotInBase;
+
+function Extension(borrow p: String) return String is
+var
+    base: String;
+    dot_idx, n: Int32;
+begin
+    base := BaseName(borrow p);
+    dot_idx := LastDotInBase(borrow base);
+    if dot_idx < 0 then
+        return "";
+    end if;
+    n := Int32(Length(borrow base));
+    return Substring(borrow base, UInt32(dot_idx), UInt32(n - dot_idx));
+end Extension;
+
+function Stem(borrow p: String) return String is
+var
+    base: String;
+    dot_idx: Int32;
+begin
+    base := BaseName(borrow p);
+    dot_idx := LastDotInBase(borrow base);
+    if dot_idx < 0 then
+        return base;
+    end if;
+    return Substring(borrow base, 0, UInt32(dot_idx));
+end Stem;
+
+function WithExtension(borrow p, ext: String) return String is
+var
+    dir, base, stem_s, clean_ext, new_base: String;
+    dot_idx: Int32;
+begin
+    if Length(borrow p) = 0 then
+        return "";
+    end if;
+    base := BaseName(borrow p);
+    if (base = "/") or (base = "\\") or (base = ".") or (base = "..") then
+        return p;
+    end if;
+    dot_idx := LastDotInBase(borrow base);
+    if dot_idx < 0 then
+        stem_s := base;
+    else
+        stem_s := Substring(borrow base, 0, UInt32(dot_idx));
+    end if;
+
+    if Length(borrow ext) = 0 then
+        new_base := stem_s;
+    else
+        if CharAt(borrow ext, 0) = "." then
+            clean_ext := ext;
+        else
+            clean_ext := "." + ext;
+        end if;
+        new_base := stem_s + clean_ext;
+    end if;
+
+    dir := DirName(borrow p);
+    if (dir = ".") and (LastSepIndex(borrow p) < 0) then
+        return new_base;
+    end if;
+    return JoinPaths(borrow dir, borrow new_base);
+end WithExtension;
+
+function HasExtension(borrow p, ext: String) return Bool is
+var
+    cur, target: String;
+begin
+    cur := Extension(borrow p);
+    if Length(borrow ext) = 0 then
+        return Length(borrow cur) = 0;
+    end if;
+    if CharAt(borrow ext, 0) = "." then
+        target := ext;
+    else
+        target := "." + ext;
+    end if;
+    return LowerCase(borrow cur) = LowerCase(borrow target);
+end HasExtension;
+
+end Path.

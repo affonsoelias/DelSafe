@@ -1,0 +1,171 @@
+module stdlib_collections_random_audit_test;
+
+import Collections;
+import Random;
+import JSON;
+import Math;
+
+function DescInt(a, b: Int32) return Int32 is
+begin
+    if a > b then return -1; end if;
+    if a < b then return 1; end if;
+    return 0;
+end DescInt;
+
+program Main;
+var
+    nums, empty_arr, single_arr, shuffled: array of Int32;
+    words: array of String;
+    floats: array of Float64;
+    sp_nums: Span<Int32>;
+    idx_opt: Option<Int32>;
+
+    rng1, rng2, erng: Random.Rng;
+    r0, r1: UInt64;
+    r32: UInt32;
+    i, j: Int32;
+    ir: Int64;
+    fl, flr: Float64;
+    buf: array of UInt8;
+
+    jb: JSON.JsonBuilder;
+    json_s: String;
+    jparse_res, bad_jparse: Result<String, JSON.JsonError>;
+    j_str: Option<String>;
+    j_int: Option<Int32>;
+    j_flt: Option<Float64>;
+    j_bool: Option<Bool>;
+    m_div_ok, m_div_err: Result<Float64, Math.MathError>;
+begin
+    // =====================================================
+    // 1. Generic Collections Algorithms
+    // =====================================================
+    nums := [42, -5, 17, 42, 0, 99, 3, 17];
+    Assert(not Collections.IsSorted<Int32>(borrow nums), "Unsorted detected");
+
+    Collections.Sort<Int32>(mut borrow nums);
+    Assert(Collections.IsSorted(borrow nums), "Sorted detected via inferred <T>");
+    Assert((nums[0] = -5) and (nums[1] = 0) and (nums[2] = 3) and (nums[7] = 99));
+
+    idx_opt := Collections.BinarySearch<Int32>(borrow nums, 17);
+    Assert(idx_opt.is_some and (nums[idx_opt.value] = 17), "BinarySearch finds 17");
+    idx_opt := Collections.BinarySearch<Int32>(borrow nums, 123);
+    Assert(not idx_opt.is_some, "BinarySearch misses 123");
+
+    Collections.Reverse<Int32>(mut borrow nums);
+    Assert((nums[0] = 99) and (nums[7] = -5), "Reverse reverses slice");
+
+    // Custom comparator (SortBy / SortSpanBy) + Span sorting & binary search
+    Collections.SortBy<Int32>(mut borrow nums, DescInt);
+    Assert((nums[0] = 99) and (nums[1] = 42) and (nums[7] = -5), "SortBy descending");
+
+    sp_nums := nums.AsSpan();
+    Collections.SortSpan<Int32>(sp_nums);
+    Assert(Collections.IsSortedSpan<Int32>(sp_nums), "SortSpan ascending");
+    idx_opt := Collections.BinarySearchSpan<Int32>(sp_nums, 99);
+    Assert(idx_opt.is_some and (idx_opt.value = 7), "BinarySearchSpan finds 99 at end");
+    Collections.ReverseSpan<Int32>(sp_nums);
+    Assert(sp_nums[0] = 99, "ReverseSpan works in-place");
+    Collections.SortSpanBy<Int32>(sp_nums, DescInt);
+    Assert((nums[0] = 99) and (nums[7] = -5), "SortSpanBy mutates underlying array");
+
+    // Empty & singleton boundary cases
+    SetLength(empty_arr, 0);
+    Collections.Sort<Int32>(mut borrow empty_arr);
+    Assert(Collections.IsSorted<Int32>(borrow empty_arr));
+    Assert(not Collections.BinarySearch<Int32>(borrow empty_arr, 1).is_some);
+    single_arr := [7];
+    Collections.Sort<Int32>(mut borrow single_arr);
+    Assert(Collections.BinarySearch<Int32>(borrow single_arr, 7).is_some);
+
+    // String and Float64 generic sorting
+    words := ["zebra", "apple", "mango", "banana"];
+    Collections.Sort<String>(mut borrow words);
+    Assert((words[0] = "apple") and (words[1] = "banana") and (words[2] = "mango") and (words[3] = "zebra"));
+    idx_opt := Collections.BinarySearch<String>(borrow words, "mango");
+    Assert(idx_opt.is_some and (idx_opt.value = 2));
+
+    floats := [3.5, -1.25, 0.0, 2.5];
+    Collections.Sort<Float64>(mut borrow floats);
+    Assert((floats[0] = -1.25) and (floats[3] = 3.5));
+
+    // =====================================================
+    // 2. Deterministic PRNG (std/random)
+    // =====================================================
+    rng1 := Random.FromSeed(UInt64(123456789));
+    rng2 := Random.FromSeed(UInt64(123456789));
+    r0 := Random.NextUInt64(mut borrow rng1);
+    r1 := Random.NextUInt64(mut borrow rng1);
+    Assert(r0 = Random.NextUInt64(mut borrow rng2), "Seed reproducibility step 0");
+    Assert(r1 = Random.NextUInt64(mut borrow rng2), "Seed reproducibility step 1");
+
+    r32 := Random.NextUInt32(mut borrow rng1);
+    Assert(r32 = Random.NextUInt32(mut borrow rng2), "NextUInt32 deterministic");
+
+    i := 0;
+    while i < 50 do
+        ir := Random.NextIntRange(mut borrow rng1, -5, 10);
+        Assert((ir >= -5) and (ir <= 10), "NextIntRange bounds");
+        fl := Random.NextFloat(mut borrow rng1);
+        Assert((fl >= 0.0) and (fl < 1.0), "NextFloat [0,1)");
+        flr := Random.NextFloatRange(mut borrow rng1, 10.0, 20.0);
+        Assert((flr >= 10.0) and (flr < 20.0), "NextFloatRange [10,20)");
+        i := i + 1;
+    end while;
+
+    Assert(Random.NextChance(mut borrow rng1, 0.0) = false);
+    Assert(Random.NextChance(mut borrow rng1, 1.0) = true);
+
+    SetLength(buf, 16);
+    Random.FillBytes(mut borrow rng1, mut borrow buf);
+    Assert(Int32(Length(borrow buf)) = 16);
+
+    shuffled := [1, 2, 3, 4, 5, 6, 7, 8];
+    Random.Shuffle<Int32>(mut borrow rng1, mut borrow shuffled);
+    Assert(Int32(Length(borrow shuffled)) = 8);
+    // Sorting back recovers exact elements
+    Collections.Sort<Int32>(mut borrow shuffled);
+    j := 0;
+    while j < 8 do
+        Assert(shuffled[j] = (j + 1), "Shuffle preserves all elements");
+        j := j + 1;
+    end while;
+
+    erng := Random.FromSystemEntropy();
+    Assert((erng.s0 <> 0) or (erng.s1 <> 0) or (erng.s2 <> 0) or (erng.s3 <> 0), "Entropy Rng non-zero");
+
+    // =====================================================
+    // 3. Stdlib API Audit Additions (JSON + Math)
+    // =====================================================
+    jb := JSON.NewJsonBuilder();
+    JSON.AddString(mut borrow jb, "lang", "DelSafe");
+    JSON.AddInt(mut borrow jb, "phase", 80);
+    JSON.AddFloat(mut borrow jb, "ver", 0.6);
+    JSON.AddBool(mut borrow jb, "stable", true);
+    json_s := JSON.Build(borrow jb);
+
+    jparse_res := JSON.TryParse(borrow json_s);
+    Assert(jparse_res.is_ok, "JSON.TryParse valid");
+    bad_jparse := JSON.TryParse("{invalid");
+    Assert(bad_jparse.is_err, "JSON.TryParse invalid");
+
+    j_str := JSON.GetString(borrow json_s, "lang");
+    Assert(j_str.is_some and (j_str.value = "DelSafe"));
+    Assert(not JSON.GetString(borrow json_s, "missing").is_some);
+    j_int := JSON.GetInt(borrow json_s, "phase");
+    Assert(j_int.is_some and (j_int.value = 80));
+    j_flt := JSON.GetFloat(borrow json_s, "ver");
+    Assert(j_flt.is_some and (j_flt.value > 0.5));
+    j_bool := JSON.GetBool(borrow json_s, "stable");
+    Assert(j_bool.is_some and j_bool.value);
+
+    m_div_ok := Math.DivSafe(10.0, 2.0);
+    Assert(m_div_ok.is_ok and (m_div_ok.value = 5.0));
+    m_div_err := Math.DivSafe(10.0, 0.0);
+    Assert(m_div_err.is_err);
+
+    // Deterministic output verified byte-for-byte across FPC and C99 via --diff
+    PrintLn("DIFF_RNG=%u,%u,%u", UInt32(r0 shr 32), UInt32(r1 and UInt64($FFFFFFFF)), r32);
+    PrintLn("DIFF_SORT=%s,%s", words[0], words[3]);
+    PrintLn("=== PHASE 80.3 + 80.4 TEST PASSED (COLLECTIONS, RANDOM, AUDIT) ===");
+end stdlib_collections_random_audit_test.

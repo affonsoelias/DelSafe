@@ -1,0 +1,487 @@
+module Url;
+
+interface
+
+type
+    UrlError = enum
+        EmptyInput,
+        InvalidScheme,
+        InvalidPort,
+        InvalidPercentEncoding,
+        InvalidHost
+    end enum;
+
+    QueryParam = record
+        key: String;
+        param_val: String;
+    end record;
+
+    ParsedUrl = record
+        scheme: String;
+        userinfo: String;
+        host: String;
+        port: Int32;
+        path: String;
+        query: String;
+        fragment: String;
+    end record;
+
+function PercentEncode(borrow s: String) return String;
+function PercentDecode(borrow s: String) return Result<String, UrlError>;
+function FormEncode(borrow s: String) return String;
+function FormDecode(borrow s: String) return Result<String, UrlError>;
+
+function ParseQuery(borrow q: String) return Result<array of QueryParam, UrlError>;
+function BuildQuery(borrow params: array of QueryParam) return String;
+function QueryGet(borrow params: array of QueryParam; borrow key: String) return Option<String>;
+function QueryGetAll(borrow params: array of QueryParam; borrow key: String) return array of String;
+procedure QuerySet(mut borrow params: array of QueryParam; borrow key, value: String);
+procedure QueryAppend(mut borrow params: array of QueryParam; borrow key, value: String);
+
+function Parse(borrow raw: String) return Result<ParsedUrl, UrlError>;
+function FormatUrl(borrow u: ParsedUrl) return String;
+function EffectivePort(borrow u: ParsedUrl) return Int32;
+function Origin(borrow u: ParsedUrl) return String;
+
+implementation
+
+function IsUnreservedByte(b: Int32) return Bool is
+begin
+    if (b >= 65) and (b <= 90) then return true; end if;   // A-Z
+    if (b >= 97) and (b <= 122) then return true; end if;  // a-z
+    if (b >= 48) and (b <= 57) then return true; end if;   // 0-9
+    if (b = 45) or (b = 46) or (b = 95) or (b = 126) then return true; end if; // - . _ ~
+    return false;
+end IsUnreservedByte;
+
+function HexUpperDigit(n: Int32) return String is
+begin
+    return CharAt("0123456789ABCDEF", UInt32(n and 15));
+end HexUpperDigit;
+
+function HexValByte(b: Int32) return Int32 is
+begin
+    if (b >= 48) and (b <= 57) then return b - 48; end if;
+    if (b >= 65) and (b <= 70) then return (b - 65) + 10; end if;
+    if (b >= 97) and (b <= 102) then return (b - 97) + 10; end if;
+    return -1;
+end HexValByte;
+
+function PercentEncodeInternal(borrow s: String; space_as_plus: Bool) return String is
+var
+    n, i, b: Int32;
+    out_s: String;
+begin
+    n := Int32(Length(borrow s));
+    out_s := "";
+    i := 0;
+    while i < n do
+        b := ByteAt(s, i);
+        if space_as_plus and (b = 32) then
+            out_s := out_s + "+";
+        else if IsUnreservedByte(b) then
+            out_s := out_s + CharFromByte(b);
+        else
+            out_s := out_s + "%" + HexUpperDigit(b shr 4) + HexUpperDigit(b and 15);
+        end if;
+        i := i + 1;
+    end while;
+    return out_s;
+end PercentEncodeInternal;
+
+function PercentDecodeInternal(borrow s: String; plus_as_space: Bool) return Result<String, UrlError> is
+var
+    n, i, b, hi, lo: Int32;
+    out_s: String;
+begin
+    n := Int32(Length(borrow s));
+    out_s := "";
+    i := 0;
+    while i < n do
+        b := ByteAt(s, i);
+        if plus_as_space and (b = 43) then
+            out_s := out_s + " ";
+            i := i + 1;
+        else if b = 37 then
+            if (i + 2) >= n then
+                return Err(UrlError.InvalidPercentEncoding);
+            end if;
+            hi := HexValByte(ByteAt(s, i + 1));
+            lo := HexValByte(ByteAt(s, i + 2));
+            if (hi < 0) or (lo < 0) then
+                return Err(UrlError.InvalidPercentEncoding);
+            end if;
+            out_s := out_s + CharFromByte((hi shl 4) or lo);
+            i := i + 3;
+        else
+            out_s := out_s + CharFromByte(b);
+            i := i + 1;
+        end if;
+    end while;
+    return Ok(out_s);
+end PercentDecodeInternal;
+
+function PercentEncode(borrow s: String) return String is
+begin
+    return PercentEncodeInternal(borrow s, false);
+end PercentEncode;
+
+function PercentDecode(borrow s: String) return Result<String, UrlError> is
+begin
+    return PercentDecodeInternal(borrow s, false);
+end PercentDecode;
+
+function FormEncode(borrow s: String) return String is
+begin
+    return PercentEncodeInternal(borrow s, true);
+end FormEncode;
+
+function FormDecode(borrow s: String) return Result<String, UrlError> is
+begin
+    return PercentDecodeInternal(borrow s, true);
+end FormDecode;
+
+function ParseQuery(borrow q: String) return Result<array of QueryParam, UrlError> is
+var
+    body, part, raw_k, raw_v, k, v: String;
+    parts: array of String;
+    out_params: array of QueryParam;
+    n, i, eq_pos: Int32;
+    dec_k, dec_v: Result<String, UrlError>;
+begin
+    SetLength(out_params, 0);
+    body := q;
+    if StartsWith(borrow body, "?") then
+        body := Substring(borrow body, 1, UInt32(Int32(Length(borrow body)) - 1));
+    end if;
+    if Length(borrow body) = 0 then
+        return Ok(out_params);
+    end if;
+
+    parts := Split(body, "&");
+    n := Int32(Length(borrow parts));
+    i := 0;
+    while i < n do
+        part := parts[i];
+        if Length(borrow part) > 0 then
+            eq_pos := IndexOf(borrow part, "=");
+            if eq_pos >= 0 then
+                raw_k := Substring(borrow part, 0, UInt32(eq_pos));
+                raw_v := Substring(borrow part, UInt32(eq_pos + 1), UInt32(Int32(Length(borrow part)) - eq_pos - 1));
+            else
+                raw_k := part;
+                raw_v := "";
+            end if;
+            dec_k := FormDecode(borrow raw_k);
+            if dec_k.is_err then
+                return Err(dec_k.error);
+            end if;
+            dec_v := FormDecode(borrow raw_v);
+            if dec_v.is_err then
+                return Err(dec_v.error);
+            end if;
+            k := dec_k.value;
+            v := dec_v.value;
+            out_params.Push(QueryParam(key: k, param_val: v));
+        end if;
+        i := i + 1;
+    end while;
+    return Ok(out_params);
+end ParseQuery;
+
+function BuildQuery(borrow params: array of QueryParam) return String is
+var
+    n, i: Int32;
+    out_s: String;
+begin
+    n := Int32(Length(borrow params));
+    out_s := "";
+    i := 0;
+    while i < n do
+        if i > 0 then
+            out_s := out_s + "&";
+        end if;
+        out_s := out_s + FormEncode(borrow params[i].key) + "=" + FormEncode(borrow params[i].param_val);
+        i := i + 1;
+    end while;
+    return out_s;
+end BuildQuery;
+
+function QueryGet(borrow params: array of QueryParam; borrow key: String) return Option<String> is
+var
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow params));
+    i := 0;
+    while i < n do
+        if params[i].key = key then
+            return Some(params[i].param_val);
+        end if;
+        i := i + 1;
+    end while;
+    return None;
+end QueryGet;
+
+function QueryGetAll(borrow params: array of QueryParam; borrow key: String) return array of String is
+var
+    n, i: Int32;
+    res: array of String;
+begin
+    SetLength(res, 0);
+    n := Int32(Length(borrow params));
+    i := 0;
+    while i < n do
+        if params[i].key = key then
+            res.Push(params[i].param_val);
+        end if;
+        i := i + 1;
+    end while;
+    return res;
+end QueryGetAll;
+
+procedure QuerySet(mut borrow params: array of QueryParam; borrow key, value: String) is
+var
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow params));
+    i := 0;
+    while i < n do
+        if params[i].key = key then
+            params[i].param_val := value;
+            return;
+        end if;
+        i := i + 1;
+    end while;
+    params.Push(QueryParam(key: key, param_val: value));
+end QuerySet;
+
+procedure QueryAppend(mut borrow params: array of QueryParam; borrow key, value: String) is
+begin
+    params.Push(QueryParam(key: key, param_val: value));
+end QueryAppend;
+
+function IsValidSchemeStr(borrow s: String) return Bool is
+var
+    n, i, b: Int32;
+    is_alpha, is_digit, is_extra: Bool;
+begin
+    n := Int32(Length(borrow s));
+    if n = 0 then
+        return false;
+    end if;
+    b := ByteAt(s, 0);
+    is_alpha := ((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122));
+    if not is_alpha then
+        return false;
+    end if;
+    i := 1;
+    while i < n do
+        b := ByteAt(s, i);
+        is_alpha := ((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122));
+        is_digit := (b >= 48) and (b <= 57);
+        is_extra := (b = 43) or (b = 45) or (b = 46); // + - .
+        if (not is_alpha) and (not is_digit) and (not is_extra) then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end IsValidSchemeStr;
+
+function Parse(borrow raw: String) return Result<ParsedUrl, UrlError> is
+var
+    s, scheme, rest, frag, qry, auth_path, auth, path_s: String;
+    userinfo, hostport, host_s, port_s: String;
+    sep_pos, frag_pos, qry_pos, slash_pos, at_pos, colon_pos, close_br: Int32;
+    port_num: Int32;
+    parsed_port: Option<Int32>;
+begin
+    s := Trim(borrow raw);
+    if Length(borrow s) = 0 then
+        return Err(UrlError.EmptyInput);
+    end if;
+
+    sep_pos := IndexOf(borrow s, "://");
+    if sep_pos <= 0 then
+        return Err(UrlError.InvalidScheme);
+    end if;
+
+    scheme := Substring(borrow s, 0, UInt32(sep_pos));
+    if not IsValidSchemeStr(borrow scheme) then
+        return Err(UrlError.InvalidScheme);
+    end if;
+    scheme := LowerCase(borrow scheme);
+    rest := Substring(borrow s, UInt32(sep_pos + 3), UInt32(Int32(Length(borrow s)) - sep_pos - 3));
+
+    frag := "";
+    frag_pos := IndexOf(borrow rest, "#");
+    if frag_pos >= 0 then
+        frag := Substring(borrow rest, UInt32(frag_pos + 1), UInt32(Int32(Length(borrow rest)) - frag_pos - 1));
+        rest := Substring(borrow rest, 0, UInt32(frag_pos));
+    end if;
+
+    qry := "";
+    qry_pos := IndexOf(borrow rest, "?");
+    if qry_pos >= 0 then
+        qry := Substring(borrow rest, UInt32(qry_pos + 1), UInt32(Int32(Length(borrow rest)) - qry_pos - 1));
+        auth_path := Substring(borrow rest, 0, UInt32(qry_pos));
+    else
+        auth_path := rest;
+    end if;
+
+    slash_pos := IndexOf(borrow auth_path, "/");
+    if slash_pos >= 0 then
+        auth := Substring(borrow auth_path, 0, UInt32(slash_pos));
+        path_s := Substring(borrow auth_path, UInt32(slash_pos), UInt32(Int32(Length(borrow auth_path)) - slash_pos));
+    else
+        auth := auth_path;
+        path_s := "";
+    end if;
+
+    if Length(borrow auth) = 0 then
+        return Err(UrlError.InvalidHost);
+    end if;
+
+    userinfo := "";
+    at_pos := IndexOf(borrow auth, "@");
+    if at_pos >= 0 then
+        userinfo := Substring(borrow auth, 0, UInt32(at_pos));
+        hostport := Substring(borrow auth, UInt32(at_pos + 1), UInt32(Int32(Length(borrow auth)) - at_pos - 1));
+    else
+        hostport := auth;
+    end if;
+
+    if Length(borrow hostport) = 0 then
+        return Err(UrlError.InvalidHost);
+    end if;
+
+    port_num := -1;
+    if StartsWith(borrow hostport, "[") then
+        close_br := IndexOf(borrow hostport, "]");
+        if close_br <= 1 then
+            return Err(UrlError.InvalidHost);
+        end if;
+        host_s := Substring(borrow hostport, 0, UInt32(close_br + 1));
+        if close_br + 1 < Int32(Length(borrow hostport)) then
+            port_s := Substring(borrow hostport, UInt32(close_br + 1), UInt32(Int32(Length(borrow hostport)) - close_br - 1));
+            if not StartsWith(borrow port_s, ":") then
+                return Err(UrlError.InvalidHost);
+            end if;
+            port_s := Substring(borrow port_s, 1, UInt32(Int32(Length(borrow port_s)) - 1));
+            if Length(borrow port_s) = 0 then
+                return Err(UrlError.InvalidPort);
+            end if;
+            parsed_port := TryStrToInt(port_s);
+            if not parsed_port.is_some then
+                return Err(UrlError.InvalidPort);
+            end if;
+            port_num := parsed_port.value;
+            if (port_num <= 0) or (port_num > 65535) then
+                return Err(UrlError.InvalidPort);
+            end if;
+        end if;
+    else
+        colon_pos := IndexOf(borrow hostport, ":");
+        if colon_pos >= 0 then
+            host_s := Substring(borrow hostport, 0, UInt32(colon_pos));
+            port_s := Substring(borrow hostport, UInt32(colon_pos + 1), UInt32(Int32(Length(borrow hostport)) - colon_pos - 1));
+            if Length(borrow host_s) = 0 then
+                return Err(UrlError.InvalidHost);
+            end if;
+            if Length(borrow port_s) = 0 then
+                return Err(UrlError.InvalidPort);
+            end if;
+            parsed_port := TryStrToInt(port_s);
+            if not parsed_port.is_some then
+                return Err(UrlError.InvalidPort);
+            end if;
+            port_num := parsed_port.value;
+            if (port_num <= 0) or (port_num > 65535) then
+                return Err(UrlError.InvalidPort);
+            end if;
+        else
+            host_s := hostport;
+        end if;
+    end if;
+
+    if Length(borrow host_s) = 0 then
+        return Err(UrlError.InvalidHost);
+    end if;
+
+    return Ok(ParsedUrl(
+        scheme: scheme,
+        userinfo: userinfo,
+        host: host_s,
+        port: port_num,
+        path: path_s,
+        query: qry,
+        fragment: frag
+    ));
+end Parse;
+
+function FormatUrl(borrow u: ParsedUrl) return String is
+var
+    out_s: String;
+begin
+    out_s := u.scheme + "://";
+    if Length(borrow u.userinfo) > 0 then
+        out_s := out_s + u.userinfo + "@";
+    end if;
+    out_s := out_s + u.host;
+    if u.port > 0 then
+        out_s := out_s + ":" + IntToStr(u.port);
+    end if;
+    if Length(borrow u.path) > 0 then
+        if StartsWith(borrow u.path, "/") then
+            out_s := out_s + u.path;
+        else
+            out_s := out_s + "/" + u.path;
+        end if;
+    end if;
+    if Length(borrow u.query) > 0 then
+        out_s := out_s + "?" + u.query;
+    end if;
+    if Length(borrow u.fragment) > 0 then
+        out_s := out_s + "#" + u.fragment;
+    end if;
+    return out_s;
+end FormatUrl;
+
+function EffectivePort(borrow u: ParsedUrl) return Int32 is
+var
+    sch: String;
+begin
+    if u.port > 0 then
+        return u.port;
+    end if;
+    sch := LowerCase(borrow u.scheme);
+    if (sch = "http") or (sch = "ws") then
+        return 80;
+    end if;
+    if (sch = "https") or (sch = "wss") then
+        return 443;
+    end if;
+    if sch = "ftp" then
+        return 21;
+    end if;
+    if sch = "ssh" then
+        return 22;
+    end if;
+    return -1;
+end EffectivePort;
+
+function Origin(borrow u: ParsedUrl) return String is
+var
+    out_s: String;
+begin
+    if (Length(borrow u.scheme) = 0) or (Length(borrow u.host) = 0) then
+        return "";
+    end if;
+    out_s := u.scheme + "://" + u.host;
+    if u.port > 0 then
+        out_s := out_s + ":" + IntToStr(u.port);
+    end if;
+    return out_s;
+end Origin;
+
+end Url.

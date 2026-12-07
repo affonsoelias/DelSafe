@@ -650,18 +650,18 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 80: Standard Library Completion & API Consistency Audit (`v0.6.0` Target) (Planned)
+### ✅ Phase 80: Standard Library Completion & API Consistency Audit (`v0.6.0` Target) (Completed)
 
 > **Goal**: Close the remaining universal standard-library gaps and audit `std/` APIs for consistent ergonomics across the ecosystem ahead of `v0.6.0`.
 
-- [ ] **80.1 Portable Paths & Environment (`std/path.dels`, `std/env.dels`)**:
-  - Add cross-platform path manipulation (`Join`, `DirName`, `BaseName`, `Extension`, `Normalize`, `IsAbsolute` handling Windows `\` and POSIX `/`) and typed helpers for environment variables, CWD, and temporary directories.
-- [ ] **80.2 URL & Query Parsing (`std/url.dels`)**:
-  - Implement RFC-compliant URL parsing, percent-encoding/decoding, and query string builders/parsers for HTTP clients and web backends (BlaiseVue / Zephyr).
-- [ ] **80.3 Generic Algorithms & Deterministic PRNG (`std/collections.dels`, `std/random.dels`)**:
-  - Add generic `Sort<T>` and `BinarySearch<T>` over slices/dynamic arrays and a fast seedable PRNG (e.g., `Xoshiro256**`) separate from `std/crypto` CSPRNG for simulations, games, and reproducible tests.
-- [ ] **80.4 Standard Library API Consistency Audit**:
-  - Standardize `Result<T, E>` error conventions, `borrow` vs. value parameter passing, and naming consistency across all `std/` modules.
+- [x] **80.1 Portable Paths & Environment (`std/path.dels`, `std/env.dels`)**:
+  - Added cross-platform path manipulation (`JoinPaths`, `JoinAll`, `DirName`, `BaseName`, `Stem`, `Extension`, `WithExtension`, `HasExtension`, `Normalize`, `IsAbsolute`, `ToSlash`, `ToNative` handling Windows `\` and POSIX `/`) and typed environment/OS helpers (`Has`, `Get`, `GetOr`, `GetRequired`, `GetInt*`, `GetBool*`, `SetVar`, `UnsetVar`, `CurrentDir`, `SetCurrentDir`, `TempDir`, `HomeDir`, `Args`) backed by new `HasEnv`/`UnsetEnv`/`GetCwd`/`SetCwd`/`GetTempDir` builtins.
+- [x] **80.2 URL & Query Parsing (`std/url.dels`)**:
+  - Implemented RFC-compliant URL parsing (`ParsedUrl`, IPv6 support, port validation, `FormatUrl`, `EffectivePort`, `Origin`), `PercentEncode`/`PercentDecode`, `FormEncode`/`FormDecode`, and query string builders/parsers (`ParseQuery`, `BuildQuery`, `QueryGet*`, `QuerySet`, `QueryAppend`).
+- [x] **80.3 Generic Algorithms & Deterministic PRNG (`std/collections.dels`, `std/random.dels`)**:
+  - Added iterative generic `Sort<T>`, `SortBy<T>`, `SortSpan<T>`, `SortSpanBy<T>`, `BinarySearch<T>`, `BinarySearchSpan<T>`, `IsSorted*`, and `Reverse*` over arrays and `Span<T>`, plus deterministic `Xoshiro256**` PRNG (`FromSeed`, `FromSystemEntropy`, `NextUInt64`/`32`, `NextIntRange`, `NextFloat*`, `NextBool`/`Chance`, `FillBytes`, `Shuffle<T>`) separate from `std/crypto` CSPRNG (`tests/language/stdlib/stdlib_path_env_url_test.dels`, `tests/language/stdlib/stdlib_collections_random_audit_test.dels`).
+- [x] **80.4 Standard Library API Consistency Audit**:
+  - Standardized `Option<T>` / `Result<T, E>` wrappers across `std/json.dels` (`TryParse`, `Get*`) and `std/math.dels` (`DivSafe`), aligned `borrow` vs. value parameter conventions across `std/`, and documented Section 3 conventions in `docs/user-guide/STANDARD_LIBRARY.md`.
 
 ---
 
@@ -699,8 +699,7 @@ All remaining planned milestones (**Phases 78–82**) converge into the **`v0.6.
 
 | Scope | Phases | Focus |
 | :--- | :--- | :--- |
-| **Core, Stdlib, Tooling & Config** | Phases 75–77, 79 *(Done)* | Production stdlib (`bytes`, `crypto`, `process`, `cli`, `log`, `testing`), LSP & workspaces, branch-sensitive borrow flow, static contract/subrange proofs, shared `TDelSafeLowering`, configurable toolchain paths (`delsafec config`) |
+| **Core, Stdlib, Config & APIs** | Phases 75–77, 79–80 *(Done)* | Production stdlib (`path`, `env`, `url`, `random`, generic `collections`, `bytes`, `crypto`, `process`, `cli`, `log`, `testing`), LSP & workspaces, branch-sensitive borrow flow, static contract/subrange proofs, shared `TDelSafeLowering`, configurable toolchain paths (`delsafec config`) |
 | **Community Ecosystem** | Phase 78 *(Planned)* | Official `delsafe-ecosystem` reference packages (`delsafe-sqlite`, `delsafe-jwt`, `delsafe-raylib`) |
-| **Stdlib Completion & API Audit** | Phase 80 *(Planned)* | `std/path`, `std/env`, `std/url`, `Sort`/`BinarySearch`, `std/random` & `std/` API consistency |
 | **ABI Stability & Real-World Stress** | Phase 81 *(Planned)* | Unified typed monads, FFI boundary guards, ABI golden tests, compiler edge-case polish & **Kernel Safira** validation |
 | **Distribution & Release Readiness** | Phase 82 *(Planned)* | Installers (`winget`/PowerShell, `curl | sh`), VS Code Marketplace, multi-OS CI & `v0.6.0` readiness review |
