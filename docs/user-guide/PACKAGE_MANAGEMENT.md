@@ -20,7 +20,7 @@ It manages local dependencies, remote Git repositories, semantic versions, and l
 
 ## 2. Standard DelSafe Project Layout
 
-When you create a new project with `delsafec new my_app` (or `delsafec new .` inside an existing directory):
+When you create a new project with `delsafec new my_app` (or a reusable library unit package with `delsafec new --lib my_lib --author="..." --license=MIT`):
 
 ```text
 my_app/
@@ -75,22 +75,26 @@ Complete manifest example:
 
 ### 4.1 Add Dependencies (`delsafec pkg add`)
 
-You can add packages in three ways:
+You can add packages in four ways (pass `--registry=<url>` or set `DELSAFE_REGISTRY_URL` to override the default `delsafe-ecosystem` index):
 
 ```bash
-# 1. Via Git URL with a specific tag/version or branch:
+# 1. From the remote DelSafe Registry (git+subdir or SHA-256-verified tarball):
+delsafec pkg add my_pkg@^1.0.0
+delsafec pkg add my_pkg --registry=file:///path/to/index.json
+
+# 2. Via Git URL with a specific tag/version or branch:
 delsafec pkg add https://github.com/delsafe/delsafe-http.git --version=v1.2.0
 delsafec pkg add https://github.com/delsafe/delsafe-json.git --branch=main
 
-# 2. Shorthand package@version syntax:
+# 3. Shorthand package@version syntax:
 delsafec pkg add delsafe-sync@v2.0.0
 delsafec pkg add https://github.com/delsafe/delsafe-db.git#v1.0.0
 
-# 3. Local dependency from another folder in a monorepo:
+# 4. Local dependency from another folder in a monorepo:
 delsafec pkg add math_extra --path=libs/math_extra
 ```
 
-The command fetches the repository, resolves the commit SHA, recursively syncs nested dependencies, and records everything in `delsafe.lock`.
+The command resolves the registry origin or Git commit SHA, verifies SHA-256 checksums, recursively validates transitive SemVer constraints, and records real `sha256-...` digests in `delsafe.lock`.
 
 ### 4.2 List Dependencies (`delsafec pkg list` or `ls`)
 
@@ -112,7 +116,7 @@ Output:
 
 ### 4.3 Security & Integrity Audit (`delsafec pkg audit`)
 
-Verifies that local packages match the exact commit hashes pinned in `delsafe.lock` and validates network security policies:
+Verifies that local packages under `.delsafe/deps/` match the exact commit hashes and `sha256-...` digests pinned in `delsafe.lock`, checks TLS policy compliance, and detects incompatible transitive SemVer requirements across dependencies (exiting non-zero on tampering or conflicts):
 
 ```bash
 delsafec pkg audit

@@ -573,7 +573,8 @@ You can also specify these flags directly on the CLI:
 
 ### `delsafec pkg <subcommand>`
 Built-in DelSafe package manager:
-- `delsafec pkg add <package>`: Add a Registry, Git (`--git=...`), or local (`--path=...`) dependency to `delsafe.json` and `delsafe.lock`.
+- `delsafec new [name | .] [--lib] [--author=...] [--license=...] [--repo=...]`: Create a new application or structured library unit package (`--lib` sets `type: "lib"`, generates `LICENSE` and `Unit` module).
+- `delsafec pkg add <package> [--registry=<url>]`: Add a Registry, Git (`--git=...`), or local (`--path=...`) dependency to `delsafe.json` and record real commit + `sha256-...` digest in `delsafe.lock` (failing on transitive SemVer conflicts).
 - `delsafec pkg add-sys <lib> [--vcpkg] [--manifest] [--vcpkg-triplet=<t>]`: Install via MSYS2 `pacman` or `vcpkg` (creating/updating `vcpkg.json` with `--manifest`), verify via `pkg-config` / fallback probing, and register in `"system_libs"`.
 - `delsafec pkg add-fpc <pkg>`: Install via `fppkg` / locate FPC or Lazarus OPM units and register in `"pascal_packages"`.
 - `delsafec pkg remove <package>` (`rm`): Remove dependency and clean local caches.

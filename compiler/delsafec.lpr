@@ -89,13 +89,13 @@ Begin
   WriteLn('');
   WriteLn('Project and Package Management Commands:');
   WriteLn(
-      '  new [name | .]    Create a new project (in a new folder or the current directory)'
+      '  new [name | .] [--lib]  Create a new application or reusable library unit (--author, --license, --repo)'
   );
   WriteLn(
-      '  pkg <subcommand>  Package manager (add, remove, update, publish, search, audit, list, clean)'
+      '  pkg <subcommand>  Package manager (add, add-sys, add-fpc, remove, update, publish, search, audit, list, clean)'
   );
   WriteLn('  publish           Publish the current package to the official DelSafe Registry (--dry-run)');
-  WriteLn('  search <query>    Search community packages available in the Registry');
+  WriteLn('  search <query>    Search community packages available in the Registry (--registry=<url>)');
   WriteLn('  test [filter]     Run unit tests from the tests/ directory (--target=all, --sanitize=..., --diff)');
   WriteLn(
       '  build             Compile the current project based on the delsafe.json manifest'
@@ -108,7 +108,7 @@ Begin
   );
   WriteLn('');
   WriteLn('Subcommands of "delsafec pkg":');
-  WriteLn('  pkg add <package>    Add a dependency to the project (Git, Local, or Registry)');
+  WriteLn('  pkg add <package>    Add a dependency to the project (Git, Local, or Registry; --registry=<url>)');
   WriteLn('  pkg add-sys <lib>    Install via MSYS2/vcpkg / verify via pkg-config & register');
   WriteLn('  pkg add-fpc <pkg>    Install via fppkg / locate FPC/OPM units & register');
   WriteLn('  pkg remove <package> Remove a dependency from delsafe.json and clean caches (rm)');
@@ -4511,15 +4511,42 @@ Begin
       End;
     End;
 
-  // 1. Check project commands: init / new
+  // 1. Check project commands: init / new [--lib] [--author=...] [--license=...] [--repo=...]
   If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'init') Or (LowerCase(
      ParamStr(1)) = 'new')) Then
     Begin
       PrintBanner;
-      Arg := '';
-      If ParamCount >= 2 Then Arg := ParamStr(2);
+      PkgName := '';
+      IsDryRun := False; // AsLibrary flag
+      OptPath := '';     // Author
+      OptVer := '';      // License
+      OptGit := '';      // Repo URL
+      I := 2;
+      While I <= ParamCount Do
+      Begin
+        Arg := ParamStr(I);
+        If (Arg = '--lib') Or (Arg = '--library') Then
+          IsDryRun := True
+        Else If (Arg = '--author') And (I + 1 <= ParamCount) Then
+        Begin Inc(I); OptPath := ParamStr(I); End
+        Else If Pos('--author=', Arg) = 1 Then
+          OptPath := Copy(Arg, 10, Length(Arg))
+        Else If (Arg = '--license') And (I + 1 <= ParamCount) Then
+        Begin Inc(I); OptVer := ParamStr(I); End
+        Else If Pos('--license=', Arg) = 1 Then
+          OptVer := Copy(Arg, 11, Length(Arg))
+        Else If ((Arg = '--repo') Or (Arg = '--repository')) And (I + 1 <= ParamCount) Then
+        Begin Inc(I); OptGit := ParamStr(I); End
+        Else If Pos('--repo=', Arg) = 1 Then
+          OptGit := Copy(Arg, 8, Length(Arg))
+        Else If Pos('--repository=', Arg) = 1 Then
+          OptGit := Copy(Arg, 14, Length(Arg))
+        Else If (PkgName = '') And ((Arg = '.') Or ((Length(Arg) > 0) And (Arg[1] <> '-'))) Then
+          PkgName := Arg;
+        Inc(I);
+      End;
       Try
-        HandleProjectInit(Arg);
+        HandleProjectInit(PkgName, IsDryRun, OptPath, OptVer, OptGit);
         Halt(0);
       Except
         on E: Exception Do
@@ -4543,6 +4570,7 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'pkg') Then
       OptPath := '';
       OptGit := '';
       OptVer := '';
+      OptRegistry := '';
       I := 3;
       While I <= ParamCount Do
       Begin
@@ -4552,12 +4580,14 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'pkg') Then
         Else If Pos('--version=', Arg) = 1 Then OptVer := Copy(Arg, 11, Length(Arg))
         Else If Pos('--branch=', Arg) = 1 Then OptVer := Copy(Arg, 10, Length(Arg))
         Else If Pos('--tag=', Arg) = 1 Then OptVer := Copy(Arg, 7, Length(Arg))
+        Else If (Arg = '--registry') And (I + 1 <= ParamCount) Then Begin Inc(I); OptRegistry := ParamStr(I); End
+        Else If Pos('--registry=', Arg) = 1 Then OptRegistry := Copy(Arg, 12, Length(Arg))
         Else If PkgName = '' Then PkgName := Arg
         Else If (OptVer = '') And (Length(Arg) > 0) And (Arg[1] <> '-') Then OptVer := Arg;
         Inc(I);
       End;
       Try
-        HandleProjectAdd(PkgName, OptPath, OptGit, OptVer);
+        HandleProjectAdd(PkgName, OptPath, OptGit, OptVer, OptRegistry);
         Halt(0);
       Except
         on E: Exception Do
@@ -4762,6 +4792,7 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'add') Then
     OptPath := '';
     OptGit := '';
     OptVer := '';
+    OptRegistry := '';
     I := 2;
     While I <= ParamCount Do
       Begin
@@ -4776,6 +4807,10 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'add') Then
                OptVer := Copy(Arg, 10, Length(Arg))
         Else If Pos('--tag=', Arg) = 1 Then
                OptVer := Copy(Arg, 7, Length(Arg))
+        Else If (Arg = '--registry') And (I + 1 <= ParamCount) Then
+               Begin Inc(I); OptRegistry := ParamStr(I); End
+        Else If Pos('--registry=', Arg) = 1 Then
+               OptRegistry := Copy(Arg, 12, Length(Arg))
         Else If PkgName = '' Then
                PkgName := Arg
         Else If (OptVer = '') And (Length(Arg) > 0) And (Arg[1] <> '-') Then
@@ -4783,7 +4818,7 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'add') Then
         Inc(I);
       End;
     Try
-      HandleProjectAdd(PkgName, OptPath, OptGit, OptVer);
+      HandleProjectAdd(PkgName, OptPath, OptGit, OptVer, OptRegistry);
       Halt(0);
     Except
       on E: Exception Do
@@ -5371,7 +5406,7 @@ If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'build') Or (LowerCase(
     If (Not GlobalStaticExplicit) And ProjConfig.StaticLink Then
       GlobalStaticLink := True;
 
-    If (ProjConfig.ProjectType = 'cdylib') Or (ProjConfig.ProjectType = 'lib') Then
+    If (ProjConfig.ProjectType = 'cdylib') Or ((ProjConfig.ProjectType = 'lib') And (Not GlobalAsUnit)) Then
       OptionSharedLib := True;
 
     If (GlobalOutBinDir <> '') And (OutputExe = ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Output, '/', PathDelim, [rfReplaceAll])) Then

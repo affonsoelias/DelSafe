@@ -414,17 +414,18 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 63: Library Scaffolding (`--lib`) & Remote `delsafe-ecosystem` Registry Sync (Planned)
+### ✅ Phase 63: Library Scaffolding (`--lib`) & Remote `delsafe-ecosystem` Registry Sync (Completed)
 
 > **Goal**: Transition `delsafec search` and `delsafec pkg add <name>` from local-only `~/.delsafe/registry/` storage to live synchronization with `affonsoelias/delsafe-ecosystem` and real cryptographic lockfile tracking.
 
-- [ ] **63.1 Library Project Template (`delsafec new --lib <name>`)**:
-  - Scaffold library modules directly as structured Units (`interface ... implementation ... end <name>.`), pre-populate `delsafe.json` (`author`, `license`, `repository`, `paths.delsafe`), generate `LICENSE`, and emit `tests/<name>_test.dels` importing the library unit.
-- [ ] **63.2 Remote Registry Client (`uDelSafeRegistry.pas`)**:
-  - Fetch and cache `https://raw.githubusercontent.com/affonsoelias/delsafe-ecosystem/main/registry/index.json` (overridable via `--registry=` or `DELSAFE_REGISTRY_URL`) with offline cache fallback and removal of hardcoded mock registry entries.
-  - Extend `registry/index.json` entries with real package origins (`git` + `tag`/`commit` + optional monorepo `subdir`, or `tarball_url` + `sha256`).
-- [ ] **63.3 Real Lockfile Digests & SemVer Conflict Detection (`uDelSafeProject.pas`)**:
-  - Record actual Git commit SHAs and computed SHA-256 package checksums in `delsafe.lock` for registry packages (instead of placeholder `"verified"`), enforce checksum verification in `delsafec pkg audit`, and detect incompatible SemVer ranges across transitive dependencies.
+- [x] **63.1 Library Project Template (`delsafec new --lib <name>`)**:
+  - Added `--lib` (`--author=`, `--license=`, `--repo=`) to `delsafec new` / `init` (`HandleProjectInit` in `uDelSafeProject.pas`, `compiler/delsafec.lpr`), scaffolding structured Units (`interface ... implementation ... end <name>.`), `delsafe.json` (`type: "lib"`, `author`, `license`, `repository`, `paths.delsafe`, `outputs.as_unit: true`), `LICENSE`, and `tests/<name>_test.dels` importing and exercising the library unit across both FPC and C99 backends.
+- [x] **63.2 Remote Registry Client (`uDelSafeRegistry.pas`)**:
+  - Implemented `SyncRegistryIndex` and `GetEffectiveRegistryUrl` fetching and caching `affonsoelias/delsafe-ecosystem` `registry/index.json` (`--registry=` / `DELSAFE_REGISTRY_URL` / `file:///` override) with `remote_index_cache.json` offline fallback and empty initialization without hardcoded mock entries.
+  - Extended `FetchPackageFromRegistry` to materialize packages from `git`/`repository` (`tag`/`commit` + traversal-safe `subdir`), `tarball_url` (with pre-extract `sha256` verification and `tar` extraction), and local registry storage.
+- [x] **63.3 Real Lockfile Digests & SemVer Conflict Detection (`uDelSafeProject.pas`)**:
+  - Recorded real 40-char Git commit SHAs and computed `sha256-<hash>` content checksums (`ComputePackageChecksum`) in `delsafe.lock` (`UpdateLockfile`) across `add`, `restore`, and `update` flows.
+  - Enforced real disk `sha256-...` verification and implemented `CheckTransitiveSemVerConflicts` (`AreVersionRequirementsCompatible` supporting `^`, `~`, `>=`, `<=`, `>`, `<`, comma ranges) in `delsafec pkg audit`, failing with exit code 1 on tampering or incompatible transitive constraints.
 
 ---
 

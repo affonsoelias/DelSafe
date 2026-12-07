@@ -106,9 +106,13 @@ procedure CopySharedLibraries(const RootDir, OutExe: string; SharedLibsList: TSt
 function GetDelSafeCacheDir: string;
 function ExtractPackageNameFromGitUrl(const Url: string): string;
 function SyncGitPackage(const PkgName, GitUrl, Version: string; out CacheDir: string; Visited: TStringList = nil): Boolean;
-procedure RestoreProjectDependencies(const Config: TDelSafeProjectConfig);
-procedure HandleProjectInit(const ProjectName: string);
-procedure HandleProjectAdd(const PkgName: string; const OptPath, OptGit, OptVer: string);
+procedure RestoreProjectDependencies(const Config: TDelSafeProjectConfig; const OptRegistry: string = '');
+function CheckTransitiveSemVerConflicts(const Config: TDelSafeProjectConfig; Conflicts: TStrings): Boolean;
+procedure HandleProjectInit(const ProjectName: string; AsLibrary: Boolean = False;
+                            const Author: string = ''; const LicenseName: string = '';
+                            const RepoUrl: string = '');
+procedure HandleProjectAdd(const PkgName: string; const OptPath, OptGit, OptVer: string;
+                           const OptRegistry: string = '');
 procedure HandleProjectAddSys(const LibName: string; SkipInstall: Boolean = False;
                               UseVcpkg: Boolean = False; const VcpkgTriplet: string = '';
                               VcpkgManifest: Boolean = False);
@@ -328,11 +332,13 @@ begin
   WriteStringToFile(LockFile, LockObj.FormatJSON);
 end;
 
-procedure UpdateLockfile(const RootDir, PkgName, SourceType, SourceUrl, Version, CommitHash: string);
+procedure UpdateLockfile(const RootDir, PkgName, SourceType, SourceUrl, Version, CommitHash: string;
+                         const IntegritySha256: string = '');
 var
   LockObj, PkgsObj, ItemObj: TJSONObject;
   PkgsData, ItemData: TJSONData;
   IsTls: Boolean;
+  EffIntegrity: string;
 begin
   LockObj := LoadLockfile(RootDir);
   try
@@ -354,7 +360,15 @@ begin
       PkgsObj.Add(PkgName, ItemObj);
     end;
 
-    IsTls := (Pos('https://', SourceUrl) = 1) or (Pos('git@', SourceUrl) = 1) or (SourceType = 'path');
+    IsTls := (Pos('https://', LowerCase(SourceUrl)) = 1) or
+             (Pos('git@', LowerCase(SourceUrl)) = 1) or
+             (SourceType = 'path');
+
+    EffIntegrity := LowerCase(Trim(IntegritySha256));
+    if (EffIntegrity <> '') and (Pos('sha256-', EffIntegrity) <> 1) then
+      EffIntegrity := 'sha256-' + EffIntegrity;
+    if EffIntegrity = '' then
+      EffIntegrity := 'uncomputed';
 
     if ItemObj.IndexOfName('source') >= 0 then ItemObj.Delete(ItemObj.IndexOfName('source'));
     ItemObj.Add('source', SourceType);
@@ -372,7 +386,7 @@ begin
     ItemObj.Add('tls_secure', IsTls);
 
     if ItemObj.IndexOfName('integrity') >= 0 then ItemObj.Delete(ItemObj.IndexOfName('integrity'));
-    ItemObj.Add('integrity', 'verified');
+    ItemObj.Add('integrity', EffIntegrity);
 
     SaveLockfile(RootDir, LockObj);
   finally
@@ -512,16 +526,18 @@ begin
   end;
 end;
 
-procedure RestoreProjectDependencies(const Config: TDelSafeProjectConfig);
+procedure RestoreProjectDependencies(const Config: TDelSafeProjectConfig; const OptRegistry: string = '');
 var
   I: Integer;
-  CacheDir, LocalDepDir, ResolvedVer: string;
+  CacheDir, LocalDepDir, ResolvedVer, ResolvedUrl, ResolvedCommit, ResolvedSha: string;
+  Conflicts: TStringList;
 begin
   if Length(Config.Dependencies) = 0 then Exit;
 
   WriteLn('Restoring project dependencies ("delsafe.json")...');
   for I := 0 to High(Config.Dependencies) do
   begin
+    LocalDepDir := Config.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + Config.Dependencies[I].Name;
     if Config.Dependencies[I].GitUrl <> '' then
     begin
       if SyncGitPackage(Config.Dependencies[I].Name,
@@ -529,8 +545,6 @@ begin
                         Config.Dependencies[I].Version,
                         CacheDir) then
       begin
-        // Copy from cache to current project .delsafe/deps/
-        LocalDepDir := Config.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + Config.Dependencies[I].Name;
         if not DirectoryExists(LocalDepDir) then
         begin
           WriteLn(Format('   Installing "%s" into ".delsafe/deps/%s"...', [Config.Dependencies[I].Name, Config.Dependencies[I].Name]));
@@ -540,21 +554,31 @@ begin
     end
     else if Config.Dependencies[I].Path = '' then
     begin
-      // Dependency via Central Registry
-      if FetchPackageFromRegistry(Config.Dependencies[I].Name,
-                                 Config.Dependencies[I].Version,
-                                 CacheDir, ResolvedVer) then
+      if not DirectoryExists(LocalDepDir) then
       begin
-        LocalDepDir := Config.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + Config.Dependencies[I].Name;
-        if not DirectoryExists(LocalDepDir) then
+        if FetchPackageFromRegistry(Config.Dependencies[I].Name,
+                                    Config.Dependencies[I].Version,
+                                    CacheDir, ResolvedVer, ResolvedUrl, ResolvedCommit, ResolvedSha, OptRegistry) then
         begin
           WriteLn(Format('   Installing "%s@%s" from Registry into ".delsafe/deps/%s"...',
             [Config.Dependencies[I].Name, ResolvedVer, Config.Dependencies[I].Name]));
           CopyDirectoryTree(CacheDir, LocalDepDir);
+          if ResolvedSha = '' then
+            ResolvedSha := ComputePackageChecksum(LocalDepDir);
+          UpdateLockfile(Config.RootDir, Config.Dependencies[I].Name, 'registry', ResolvedUrl, ResolvedVer, ResolvedCommit, ResolvedSha);
         end;
       end;
     end;
   end;
+
+  Conflicts := TStringList.Create;
+  try
+    if CheckTransitiveSemVerConflicts(Config, Conflicts) then
+      raise Exception.Create('Dependency SemVer conflict detected:' + LineEnding + Conflicts.Text);
+  finally
+    Conflicts.Free;
+  end;
+
   WriteLn('All dependencies are synchronized and ready.');
 end;
 
@@ -1086,11 +1110,108 @@ begin
   ModName := UpCase(FileBase[1]) + Copy(FileBase, 2, Length(FileBase));
 end;
 
-procedure HandleProjectInit(const ProjectName: string);
+type
+  TSemVerConstraint = record
+    PkgName: string;
+    Requester: string;
+    Requirement: string;
+    InstalledVer: string;
+  end;
+
+function CheckTransitiveSemVerConflicts(const Config: TDelSafeProjectConfig; Conflicts: TStrings): Boolean;
 var
-  TargetDir, EffectiveName, FileBase, ModName: string;
+  Constraints: array of TSemVerConstraint;
+  Visited: TStringList;
+  I, J: Integer;
+
+  procedure AddConstraint(const Pkg, ReqBy, ReqVer, InstVer: string);
+  var
+    Idx: Integer;
+  begin
+    Idx := Length(Constraints);
+    SetLength(Constraints, Idx + 1);
+    Constraints[Idx].PkgName := LowerCase(Trim(Pkg));
+    Constraints[Idx].Requester := ReqBy;
+    Constraints[Idx].Requirement := Trim(ReqVer);
+    Constraints[Idx].InstalledVer := Trim(InstVer);
+  end;
+
+  procedure Traverse(const CurCfg: TDelSafeProjectConfig; const OwnerName: string);
+  var
+    K: Integer;
+    DepDir, SubManifest, ConcreteVer: string;
+    SubCfg: TDelSafeProjectConfig;
+  begin
+    for K := 0 to High(CurCfg.Dependencies) do
+    begin
+      if CurCfg.Dependencies[K].Path <> '' then
+        DepDir := ExpandFileName(CurCfg.RootDir + PathDelim +
+                    StringReplace(CurCfg.Dependencies[K].Path, '/', PathDelim, [rfReplaceAll]))
+      else
+        DepDir := ExpandFileName(Config.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' +
+                    PathDelim + CurCfg.Dependencies[K].Name);
+
+      ConcreteVer := '';
+      SubManifest := DepDir + PathDelim + 'delsafe.json';
+      if FileExists(SubManifest) and LoadProjectConfigFromFile(SubManifest, SubCfg) then
+        ConcreteVer := Trim(SubCfg.Version)
+      else
+        SubManifest := '';
+
+      AddConstraint(CurCfg.Dependencies[K].Name, OwnerName, CurCfg.Dependencies[K].Version, ConcreteVer);
+
+      if (SubManifest <> '') and (Visited.IndexOf(LowerCase(CurCfg.Dependencies[K].Name)) < 0) then
+      begin
+        Visited.Add(LowerCase(CurCfg.Dependencies[K].Name));
+        Traverse(SubCfg, CurCfg.Dependencies[K].Name);
+      end;
+    end;
+  end;
+
+begin
+  SetLength(Constraints, 0);
+  if Assigned(Conflicts) then Conflicts.Clear;
+  Visited := TStringList.Create;
+  try
+    Visited.Add(LowerCase(Config.Name));
+    Traverse(Config, Config.Name);
+  finally
+    Visited.Free;
+  end;
+
+  for I := 0 to High(Constraints) do
+  begin
+    if (Constraints[I].InstalledVer <> '') and
+       (not IsVersionCompatible(Constraints[I].Requirement, Constraints[I].InstalledVer)) then
+    begin
+      if Assigned(Conflicts) then
+        AddUniqueProjStr(Conflicts, Format('Package "%s" installed version "%s" does not satisfy "%s" required by "%s".',
+          [Constraints[I].PkgName, Constraints[I].InstalledVer, Constraints[I].Requirement, Constraints[I].Requester]));
+    end;
+
+    for J := I + 1 to High(Constraints) do
+    begin
+      if Constraints[I].PkgName <> Constraints[J].PkgName then Continue;
+      if not AreVersionRequirementsCompatible(Constraints[I].Requirement, Constraints[J].Requirement) then
+      begin
+        if Assigned(Conflicts) then
+          AddUniqueProjStr(Conflicts, Format('Incompatible SemVer requirements for "%s": "%s" requires "%s", while "%s" requires "%s".',
+            [Constraints[I].PkgName, Constraints[I].Requester, Constraints[I].Requirement,
+             Constraints[J].Requester, Constraints[J].Requirement]));
+      end;
+    end;
+  end;
+
+  Result := Assigned(Conflicts) and (Conflicts.Count > 0);
+end;
+
+procedure HandleProjectInit(const ProjectName: string; AsLibrary: Boolean = False;
+                            const Author: string = ''; const LicenseName: string = '';
+                            const RepoUrl: string = '');
+var
+  TargetDir, EffectiveName, FileBase, ModName, EffAuthor, EffLicense: string;
   SrcDir, TestsDir, BinDir: string;
-  ConfigFile, MainFile, TestFile, GitignoreFile, ReadmeFile, ChangelogFile: string;
+  ConfigFile, MainFile, TestFile, GitignoreFile, ReadmeFile, ChangelogFile, LicenseFile: string;
   ConfigObj, PathsObj, OutputsObj: TJSONObject;
   ArrDelSafe: TJSONArray;
 begin
@@ -1115,10 +1236,14 @@ begin
   end;
 
   SanitizeProjectIdent(EffectiveName, FileBase, ModName);
+  EffAuthor := Trim(Author);
+  if EffAuthor = '' then EffAuthor := 'DelSafe Developer';
+  EffLicense := Trim(LicenseName);
+  if EffLicense = '' then EffLicense := 'MIT';
 
   ConfigFile := TargetDir + PathDelim + 'delsafe.json';
   if FileExists(ConfigFile) then
-    raise Exception.CreateFmt('Directory "%s" already contains an DelSafe project ("delsafe.json").', [TargetDir]);
+    raise Exception.CreateFmt('Directory "%s" already contains a DelSafe project ("delsafe.json").', [TargetDir]);
 
   SrcDir := TargetDir + PathDelim + 'src';
   TestsDir := TargetDir + PathDelim + 'tests';
@@ -1131,12 +1256,22 @@ begin
   // 1. Generate delsafe.json
   ConfigObj := TJSONObject.Create;
   try
-    ConfigObj.Add('name', EffectiveName);
+    ConfigObj.Add('name', FileBase);
     ConfigObj.Add('version', '0.1.0');
-    ConfigObj.Add('description', 'Project developed in the DelSafe systems programming language');
+    if AsLibrary then
+    begin
+      ConfigObj.Add('description', 'Reusable DelSafe library package (' + FileBase + ')');
+      ConfigObj.Add('type', 'lib');
+      ConfigObj.Add('author', EffAuthor);
+      ConfigObj.Add('license', EffLicense);
+      ConfigObj.Add('repository', Trim(RepoUrl));
+    end
+    else
+      ConfigObj.Add('description', 'Project developed in the DelSafe systems programming language');
     ConfigObj.Add('backend', 'pascal');
     ConfigObj.Add('entry', 'src/' + FileBase + '.dels');
-    ConfigObj.Add('output', 'bin/' + EffectiveName + '.exe');
+    if not AsLibrary then
+      ConfigObj.Add('output', 'bin/' + EffectiveName + '.exe');
 
     // 'paths' section for code organization and C / Pascal / DLL interop
     PathsObj := TJSONObject.Create;
@@ -1159,7 +1294,7 @@ begin
     OutputsObj.Add('pascal_src_dir', 'build/pascal');
     OutputsObj.Add('pascal_unit_dir', 'build/units');
     OutputsObj.Add('c_src_dir', 'build/c');
-    OutputsObj.Add('as_unit', false);
+    OutputsObj.Add('as_unit', AsLibrary);
     ConfigObj.Add('outputs', OutputsObj);
 
     WriteStringToFile(ConfigFile, ConfigObj.FormatJSON);
@@ -1167,54 +1302,136 @@ begin
     ConfigObj.Free;
   end;
 
-  // 2. Generate src/<FileBase>.dels
+  // 2. Generate src/<FileBase>.dels (Library Unit vs. Program)
   MainFile := SrcDir + PathDelim + FileBase + '.dels';
-  WriteStringToFile(MainFile,
-    'module ' + ModName + ';' + LineEnding +
-    '' + LineEnding +
-    'import Math;' + LineEnding +
-    '' + LineEnding +
-    'program Main;' + LineEnding +
-    'var' + LineEnding +
-    '    val_max: Float64;' + LineEnding +
-    '    val_abs: Float64;' + LineEnding +
-    'begin' + LineEnding +
-    '    PrintLn("========================================");' + LineEnding +
-    '    PrintLn("  Welcome to Project: %s", "' + EffectiveName + '");' + LineEnding +
-    '    PrintLn("  DelSafe: Pascal Structure + Rust Safety  ");' + LineEnding +
-    '    PrintLn("========================================");' + LineEnding +
-    '    PrintLn("");' + LineEnding +
-    '    val_max := Max(borrow 10.5, borrow 42.0);' + LineEnding +
-    '    val_abs := Abs(borrow -99.0);' + LineEnding +
-    '    PrintLn("Testing safe math via std/math:");' + LineEnding +
-    '    PrintLn("  Max(10.5, 42.0) = %f", val_max);' + LineEnding +
-    '    PrintLn("  Abs(-99.0)      = %f", val_abs);' + LineEnding +
-    '    PrintLn("");' + LineEnding +
-    '    PrintLn("Project compiled and executed successfully!");' + LineEnding +
-    'end ' + ModName + '.' + LineEnding
-  );
+  if AsLibrary then
+  begin
+    WriteStringToFile(MainFile,
+      '/// Public DelSafe library module: ' + FileBase + LineEnding +
+      'module ' + FileBase + ';' + LineEnding +
+      '' + LineEnding +
+      'interface' + LineEnding +
+      '' + LineEnding +
+      'pub function Add(a, b: Int32) return Int32;' + LineEnding +
+      'pub function Version() return String;' + LineEnding +
+      '' + LineEnding +
+      'implementation' + LineEnding +
+      '' + LineEnding +
+      'pub function Add(a, b: Int32) return Int32 is' + LineEnding +
+      'begin' + LineEnding +
+      '    return a + b;' + LineEnding +
+      'end Add;' + LineEnding +
+      '' + LineEnding +
+      'pub function Version() return String is' + LineEnding +
+      'begin' + LineEnding +
+      '    return "0.1.0";' + LineEnding +
+      'end Version;' + LineEnding +
+      '' + LineEnding +
+      'end ' + FileBase + '.' + LineEnding
+    );
+  end
+  else
+  begin
+    WriteStringToFile(MainFile,
+      'module ' + ModName + ';' + LineEnding +
+      '' + LineEnding +
+      'import Math;' + LineEnding +
+      '' + LineEnding +
+      'program Main;' + LineEnding +
+      'var' + LineEnding +
+      '    val_max: Float64;' + LineEnding +
+      '    val_abs: Float64;' + LineEnding +
+      'begin' + LineEnding +
+      '    PrintLn("========================================");' + LineEnding +
+      '    PrintLn("  Welcome to Project: %s", "' + EffectiveName + '");' + LineEnding +
+      '    PrintLn("  DelSafe: Pascal Structure + Rust Safety  ");' + LineEnding +
+      '    PrintLn("========================================");' + LineEnding +
+      '    PrintLn("");' + LineEnding +
+      '    val_max := Max(borrow 10.5, borrow 42.0);' + LineEnding +
+      '    val_abs := Abs(borrow -99.0);' + LineEnding +
+      '    PrintLn("Testing safe math via std/math:");' + LineEnding +
+      '    PrintLn("  Max(10.5, 42.0) = %f", val_max);' + LineEnding +
+      '    PrintLn("  Abs(-99.0)      = %f", val_abs);' + LineEnding +
+      '    PrintLn("");' + LineEnding +
+      '    PrintLn("Project compiled and executed successfully!");' + LineEnding +
+      'end ' + ModName + '.' + LineEnding
+    );
+  end;
 
   // 3. Generate tests/<FileBase>_test.dels
   TestFile := TestsDir + PathDelim + FileBase + '_test.dels';
-  WriteStringToFile(TestFile,
-    'module ' + ModName + 'Test;' + LineEnding +
-    '' + LineEnding +
-    'import Math;' + LineEnding +
-    '' + LineEnding +
-    'program Main;' + LineEnding +
-    'var' + LineEnding +
-    '    res: Float64;' + LineEnding +
-    'begin' + LineEnding +
-    '    PrintLn("[TEST] Running test suite for ' + EffectiveName + '...");' + LineEnding +
-    '    res := Abs(borrow -50.0);' + LineEnding +
-    '    if res = 50.0 then' + LineEnding +
-    '        PrintLn("  [PASS] Abs test passed successfully!");' + LineEnding +
-    '    end if;' + LineEnding +
-    '    PrintLn("[SUCCESS] All tests passed!");' + LineEnding +
-    'end ' + ModName + 'Test.' + LineEnding
-  );
+  if AsLibrary then
+  begin
+    WriteStringToFile(TestFile,
+      'module ' + FileBase + '_test;' + LineEnding +
+      '' + LineEnding +
+      'import ' + FileBase + ';' + LineEnding +
+      '' + LineEnding +
+      'program Main;' + LineEnding +
+      'var' + LineEnding +
+      '    sum: Int32;' + LineEnding +
+      '    ver: String;' + LineEnding +
+      'begin' + LineEnding +
+      '    sum := Add(20, 22);' + LineEnding +
+      '    ver := Version();' + LineEnding +
+      '    Assert(sum = 42, "Expected Add(20, 22) = 42");' + LineEnding +
+      '    Assert(ver = "0.1.0", "Expected library version 0.1.0");' + LineEnding +
+      '    PrintLn("[PASS] ' + FileBase + ' library tests passed!");' + LineEnding +
+      'end ' + FileBase + '_test.' + LineEnding
+    );
+  end
+  else
+  begin
+    WriteStringToFile(TestFile,
+      'module ' + ModName + 'Test;' + LineEnding +
+      '' + LineEnding +
+      'import Math;' + LineEnding +
+      '' + LineEnding +
+      'program Main;' + LineEnding +
+      'var' + LineEnding +
+      '    res: Float64;' + LineEnding +
+      'begin' + LineEnding +
+      '    PrintLn("[TEST] Running test suite for ' + EffectiveName + '...");' + LineEnding +
+      '    res := Abs(borrow -50.0);' + LineEnding +
+      '    if res = 50.0 then' + LineEnding +
+      '        PrintLn("  [PASS] Abs test passed successfully!");' + LineEnding +
+      '    end if;' + LineEnding +
+      '    PrintLn("[SUCCESS] All tests passed!");' + LineEnding +
+      'end ' + ModName + 'Test.' + LineEnding
+    );
+  end;
 
-  // 4. Generate .gitignore
+  // 4. Generate LICENSE (for library packages)
+  if AsLibrary then
+  begin
+    LicenseFile := TargetDir + PathDelim + 'LICENSE';
+    if not FileExists(LicenseFile) then
+      WriteStringToFile(LicenseFile,
+        EffLicense + ' License' + LineEnding +
+        '' + LineEnding +
+        'Copyright (c) ' + FormatDateTime('yyyy', Now) + ' ' + EffAuthor + LineEnding +
+        '' + LineEnding +
+        'Permission is hereby granted, free of charge, to any person obtaining a copy' + LineEnding +
+        'of this software and associated documentation files (the "Software"), to deal' + LineEnding +
+        'in the Software without restriction, including without limitation the rights' + LineEnding +
+        'to use, copy, modify, merge, publish, distribute, sublicense, and/or sell' + LineEnding +
+        'copies of the Software, and to permit persons to whom the Software is' + LineEnding +
+        'furnished to do so, subject to the following conditions:' + LineEnding +
+        '' + LineEnding +
+        'The above copyright notice and this permission notice shall be included in all' + LineEnding +
+        'copies or substantial portions of the Software.' + LineEnding +
+        '' + LineEnding +
+        'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR' + LineEnding +
+        'IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,' + LineEnding +
+        'FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE' + LineEnding +
+        'AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER' + LineEnding +
+        'LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,' + LineEnding +
+        'OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE' + LineEnding +
+        'SOFTWARE.' + LineEnding
+      );
+  end;
+
+  // 5. Generate .gitignore
   GitignoreFile := TargetDir + PathDelim + '.gitignore';
   WriteStringToFile(GitignoreFile,
     'bin/' + LineEnding +
@@ -1227,35 +1444,56 @@ begin
     '*.vsix' + LineEnding
   );
 
-  // 5. Generate README.md
+  // 6. Generate README.md
   ReadmeFile := TargetDir + PathDelim + 'README.md';
-  WriteStringToFile(ReadmeFile,
-    '# ' + EffectiveName + LineEnding +
-    '' + LineEnding +
-    'Project built with the **DelSafe Programming Language**.' + LineEnding +
-    '' + LineEnding +
-    '## Project Structure' + LineEnding +
-    '- `delsafe.json`: Project configuration manifest.' + LineEnding +
-    '- `src/' + FileBase + '.dels`: Main application source code.' + LineEnding +
-    '- `tests/' + FileBase + '_test.dels`: Project unit tests.' + LineEnding +
-    '- `CHANGELOG.md`: Project release history.' + LineEnding +
-    '' + LineEnding +
-    '## Quick Commands' + LineEnding +
-    '- **Build the project:**' + LineEnding +
-    '  ```bash' + LineEnding +
-    '  delsafec build' + LineEnding +
-    '  ```' + LineEnding +
-    '- **Build and run immediately:**' + LineEnding +
-    '  ```bash' + LineEnding +
-    '  delsafec run' + LineEnding +
-    '  ```' + LineEnding +
-    '- **Build using the C99/GCC backend:**' + LineEnding +
-    '  ```bash' + LineEnding +
-    '  delsafec build --target=c' + LineEnding +
-    '  ```' + LineEnding
-  );
+  if AsLibrary then
+  begin
+    WriteStringToFile(ReadmeFile,
+      '# ' + FileBase + LineEnding +
+      '' + LineEnding +
+      'Reusable **DelSafe** library unit package.' + LineEnding +
+      '' + LineEnding +
+      '## Usage' + LineEnding +
+      '```delsafe' + LineEnding +
+      'import ' + FileBase + ';' + LineEnding +
+      '```' + LineEnding +
+      '' + LineEnding +
+      '## Testing' + LineEnding +
+      '```bash' + LineEnding +
+      'delsafec test --target=all' + LineEnding +
+      '```' + LineEnding
+    );
+  end
+  else
+  begin
+    WriteStringToFile(ReadmeFile,
+      '# ' + EffectiveName + LineEnding +
+      '' + LineEnding +
+      'Project built with the **DelSafe Programming Language**.' + LineEnding +
+      '' + LineEnding +
+      '## Project Structure' + LineEnding +
+      '- `delsafe.json`: Project configuration manifest.' + LineEnding +
+      '- `src/' + FileBase + '.dels`: Main application source code.' + LineEnding +
+      '- `tests/' + FileBase + '_test.dels`: Project unit tests.' + LineEnding +
+      '- `CHANGELOG.md`: Project release history.' + LineEnding +
+      '' + LineEnding +
+      '## Quick Commands' + LineEnding +
+      '- **Build the project:**' + LineEnding +
+      '  ```bash' + LineEnding +
+      '  delsafec build' + LineEnding +
+      '  ```' + LineEnding +
+      '- **Build and run immediately:**' + LineEnding +
+      '  ```bash' + LineEnding +
+      '  delsafec run' + LineEnding +
+      '  ```' + LineEnding +
+      '- **Build using the C99/GCC backend:**' + LineEnding +
+      '  ```bash' + LineEnding +
+      '  delsafec build --target=c' + LineEnding +
+      '  ```' + LineEnding
+    );
+  end;
 
-  // 6. Generate CHANGELOG.md
+  // 7. Generate CHANGELOG.md
   ChangelogFile := TargetDir + PathDelim + 'CHANGELOG.md';
   if not FileExists(ChangelogFile) then
     WriteStringToFile(ChangelogFile,
@@ -1271,17 +1509,25 @@ begin
       '## [0.1.0] - ' + FormatDateTime('yyyy-mm-dd', Now) + LineEnding +
       '' + LineEnding +
       '### Added' + LineEnding +
-      '- Initial project scaffold generated by DelSafe (`delsafec init`).' + LineEnding
+      '- Initial project scaffold generated by DelSafe (`delsafec new`).' + LineEnding
     );
 
   WriteLn('--------------------------------------------------------');
-  WriteLn(Format(' DelSafe project "%s" created successfully!', [EffectiveName]));
+  if AsLibrary then
+    WriteLn(Format(' DelSafe library "%s" created successfully!', [FileBase]))
+  else
+    WriteLn(Format(' DelSafe project "%s" created successfully!', [EffectiveName]));
   WriteLn('--------------------------------------------------------');
   WriteLn(' Directory: ' + TargetDir);
   WriteLn(' Initialized layout:');
   WriteLn('   ├── delsafe.json');
-  WriteLn('   ├── src/' + FileBase + '.dels');
+  if AsLibrary then
+    WriteLn('   ├── src/' + FileBase + '.dels (Unit)')
+  else
+    WriteLn('   ├── src/' + FileBase + '.dels');
   WriteLn('   ├── tests/' + FileBase + '_test.dels');
+  if AsLibrary then
+    WriteLn('   ├── LICENSE');
   WriteLn('   ├── .gitignore');
   WriteLn('   ├── README.md');
   WriteLn('   └── CHANGELOG.md');
@@ -1289,20 +1535,26 @@ begin
   WriteLn(' Next steps:');
   if (ProjectName <> '') and (ProjectName <> '.') then
     WriteLn(Format('   cd %s', [ProjectName]));
-  WriteLn('   delsafec run');
+  if AsLibrary then
+    WriteLn('   delsafec test --target=all')
+  else
+    WriteLn('   delsafec run');
   WriteLn('--------------------------------------------------------');
 end;
 
-procedure HandleProjectAdd(const PkgName: string; const OptPath, OptGit, OptVer: string);
+procedure HandleProjectAdd(const PkgName: string; const OptPath, OptGit, OptVer: string;
+                           const OptRegistry: string = '');
 var
   RootDir, ConfigFile, JsonStr: string;
   FileStream: TFileStream;
   StringStream: TStringStream;
   JSON, DepsData: TJSONData;
   Obj, DepsObj, SubObj: TJSONObject;
-  CachePkgDir, LocalDepDir, ResolvedVer: string;
+  CachePkgDir, LocalDepDir, ResolvedVer, ResolvedUrl, ResolvedCommit, ResolvedSha, CheckDir: string;
   EffectivePkg, EffectiveGit, EffectiveVer: string;
   Idx, AtPos, HashPos, StartIdx, P: Integer;
+  UpdatedCfg: TDelSafeProjectConfig;
+  Conflicts: TStringList;
 begin
   if PkgName = '' then
     raise Exception.Create('Package name not provided. Usage: delsafec pkg add <package_name[@version] | git_url[@tag]> [--version=version]');
@@ -1310,6 +1562,9 @@ begin
   EffectivePkg := PkgName;
   EffectiveGit := OptGit;
   EffectiveVer := OptVer;
+  ResolvedUrl := '';
+  ResolvedCommit := '';
+  ResolvedSha := '';
 
   // 1. Support inline version specification via "@version" or "#tag"
   // E.g.: "delsafe-horse@1.0.0", "https://github.com/org/repo@v2.0.0", "repo#v1.0"
@@ -1392,6 +1647,10 @@ begin
       SubObj.Add('path', StringReplace(OptPath, '\', '/', [rfReplaceAll]));
       if EffectiveVer <> '' then SubObj.Add('version', EffectiveVer);
       DepsObj.Add(EffectivePkg, SubObj);
+
+      CheckDir := ExpandFileName(RootDir + PathDelim + StringReplace(OptPath, '/', PathDelim, [rfReplaceAll]));
+      if DirectoryExists(CheckDir) then
+        ResolvedSha := ComputePackageChecksum(CheckDir);
     end
     else if EffectiveGit <> '' then
     begin
@@ -1407,17 +1666,26 @@ begin
       if SyncGitPackage(EffectivePkg, EffectiveGit, EffectiveVer, CachePkgDir) then
       begin
         LocalDepDir := RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + EffectivePkg;
+        if DirectoryExists(LocalDepDir) then
+          DeleteDirectoryTree(LocalDepDir);
         CopyDirectoryTree(CachePkgDir, LocalDepDir);
+        ResolvedCommit := GetGitCommitHash(CachePkgDir);
+        ResolvedSha := ComputePackageChecksum(LocalDepDir);
       end;
     end
     else
     begin
       ResolvedVer := EffectiveVer;
-      // Search and install from Central Registry
-      if FetchPackageFromRegistry(EffectivePkg, EffectiveVer, CachePkgDir, ResolvedVer) then
+      // Search and install from Central Registry (remote or local cache)
+      if FetchPackageFromRegistry(EffectivePkg, EffectiveVer, CachePkgDir, ResolvedVer,
+                                  ResolvedUrl, ResolvedCommit, ResolvedSha, OptRegistry) then
       begin
         LocalDepDir := RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + EffectivePkg;
+        if DirectoryExists(LocalDepDir) then
+          DeleteDirectoryTree(LocalDepDir);
         CopyDirectoryTree(CachePkgDir, LocalDepDir);
+        if ResolvedSha = '' then
+          ResolvedSha := ComputePackageChecksum(LocalDepDir);
         if EffectiveVer <> '' then
           DepsObj.Add(EffectivePkg, EffectiveVer)
         else
@@ -1435,15 +1703,27 @@ begin
 
     WriteStringToFile(ConfigFile, Obj.FormatJSON);
 
-    // Update security lockfile (delsafe.lock)
+    // Update security lockfile (delsafe.lock) with real digest & commit SHA
     if OptPath <> '' then
-      UpdateLockfile(RootDir, EffectivePkg, 'path', OptPath, EffectiveVer, 'local-link')
+      UpdateLockfile(RootDir, EffectivePkg, 'path', OptPath, EffectiveVer, 'local-link', ResolvedSha)
     else if EffectiveGit <> '' then
-      UpdateLockfile(RootDir, EffectivePkg, 'git', EffectiveGit, EffectiveVer, GetGitCommitHash(CachePkgDir))
+      UpdateLockfile(RootDir, EffectivePkg, 'git', EffectiveGit, EffectiveVer, ResolvedCommit, ResolvedSha)
     else
-      UpdateLockfile(RootDir, EffectivePkg, 'registry', ResolvedVer, ResolvedVer, 'verified');
+      UpdateLockfile(RootDir, EffectivePkg, 'registry', ResolvedUrl, ResolvedVer, ResolvedCommit, ResolvedSha);
   finally
     JSON.Free;
+  end;
+
+  if LoadProjectConfigFromFile(ConfigFile, UpdatedCfg) then
+  begin
+    Conflicts := TStringList.Create;
+    try
+      if CheckTransitiveSemVerConflicts(UpdatedCfg, Conflicts) then
+        raise Exception.Create('Transitive SemVer conflict detected after adding "' + EffectivePkg + '":' +
+                               LineEnding + Conflicts.Text);
+    finally
+      Conflicts.Free;
+    end;
   end;
 
   WriteLn('--------------------------------------------------------');
@@ -1454,10 +1734,10 @@ begin
   else if EffectiveGit <> '' then
     WriteLn(' Git Repository: ' + EffectiveGit)
   else
-    WriteLn(' Version: ' + EffectiveVer);
+    WriteLn(' Version: ' + ResolvedVer + ' (SHA-256: ' + Copy(ResolvedSha, 1, 16) + '...)');
   WriteLn(' [OK] Integrity recorded in "delsafe.lock"');
   WriteLn(' Ready to import in your project:');
-  WriteLn(Format('   import %s;', [UpCase(EffectivePkg[1]) + Copy(EffectivePkg, 2, Length(EffectivePkg))]));
+  WriteLn(Format('   import %s;', [EffectivePkg]));
   WriteLn('--------------------------------------------------------');
 end;
 
@@ -1730,7 +2010,7 @@ end;
 procedure HandleProjectUpdate(const PkgName: string);
 var
   Config: TDelSafeProjectConfig;
-  CacheDir, LocalDepDir, CommitHash, OutputLog: string;
+  CacheDir, LocalDepDir, CommitHash, Checksum, ResolvedVer, ResolvedUrl, OutputLog: string;
   I: Integer;
   Found: Boolean;
   Dep: TDelSafeDependency;
@@ -1771,15 +2051,35 @@ begin
       if DirectoryExists(LocalDepDir) then
         DeleteDirectoryTree(LocalDepDir);
       CopyDirectoryTree(CacheDir, LocalDepDir);
+      Checksum := ComputePackageChecksum(LocalDepDir);
 
-      UpdateLockfile(Config.RootDir, Dep.Name, 'git', Dep.GitUrl, Dep.Version, CommitHash);
-      WriteLn(Format('   [OK] Updated to commit: %s', [Copy(CommitHash, 1, 10)]));
+      UpdateLockfile(Config.RootDir, Dep.Name, 'git', Dep.GitUrl, Dep.Version, CommitHash, Checksum);
+      WriteLn(Format('   [OK] Updated to commit: %s (sha256-%s...)', [Copy(CommitHash, 1, 10), Copy(Checksum, 1, 12)]));
     end
     else if Dep.Path <> '' then
     begin
-      LocalDepDir := Config.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + Dep.Name;
-      UpdateLockfile(Config.RootDir, Dep.Name, 'path', Dep.Path, Dep.Version, 'local-link');
+      LocalDepDir := ExpandFileName(Config.RootDir + PathDelim + StringReplace(Dep.Path, '/', PathDelim, [rfReplaceAll]));
+      if DirectoryExists(LocalDepDir) then
+        Checksum := ComputePackageChecksum(LocalDepDir)
+      else
+        Checksum := '';
+      UpdateLockfile(Config.RootDir, Dep.Name, 'path', Dep.Path, Dep.Version, 'local-link', Checksum);
       WriteLn('   [OK] Local dependency re-synced.');
+    end
+    else
+    begin
+      if FetchPackageFromRegistry(Dep.Name, Dep.Version, CacheDir, ResolvedVer,
+                                  ResolvedUrl, CommitHash, Checksum, '') then
+      begin
+        LocalDepDir := Config.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + Dep.Name;
+        if DirectoryExists(LocalDepDir) then
+          DeleteDirectoryTree(LocalDepDir);
+        CopyDirectoryTree(CacheDir, LocalDepDir);
+        if Checksum = '' then
+          Checksum := ComputePackageChecksum(LocalDepDir);
+        UpdateLockfile(Config.RootDir, Dep.Name, 'registry', ResolvedUrl, ResolvedVer, CommitHash, Checksum);
+        WriteLn(Format('   [OK] Updated registry package to %s (sha256-%s...)', [ResolvedVer, Copy(Checksum, 1, 12)]));
+      end;
     end;
   end;
 
@@ -1800,7 +2100,8 @@ var
   Dep: TDelSafeDependency;
   I, WarningsCount, TamperCount: Integer;
   IsTls, HasLock: Boolean;
-  LockCommit, CurrentCommit, CacheDir: string;
+  LockCommit, LockIntegrity, ActualIntegrity, CurrentCommit, CacheDir, LocalDepDir: string;
+  Conflicts: TStringList;
 begin
   if not LoadProjectConfig(Config) then
     raise Exception.Create('No DelSafe project ("delsafe.json") found in the current directory.');
@@ -1829,6 +2130,7 @@ begin
       Dep := Config.Dependencies[I];
       HasLock := False;
       LockCommit := '';
+      LockIntegrity := '';
 
       if Assigned(PkgsObj) then
       begin
@@ -1837,15 +2139,18 @@ begin
         begin
           ItemObj := TJSONObject(ItemData);
           HasLock := True;
-          LockCommit := ItemObj.Get('commit', '');
+          LockCommit := Trim(ItemObj.Get('commit', ''));
+          LockIntegrity := LowerCase(Trim(ItemObj.Get('integrity', '')));
         end;
       end;
+
+      LocalDepDir := Config.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + Dep.Name;
 
       // 1. TLS Protocol Check
       IsTls := True;
       if Dep.GitUrl <> '' then
       begin
-        if Pos('http://', Dep.GitUrl) = 1 then
+        if Pos('http://', LowerCase(Dep.GitUrl)) = 1 then
         begin
           IsTls := False;
           Inc(WarningsCount);
@@ -1863,20 +2168,30 @@ begin
         if not HasLock then
         begin
           Inc(WarningsCount);
-          WriteLn(Format('  [WARNING] Package "%s" is not recorded in "delsafe.lock". Run "delsafec update" to generate it.', [Dep.Name]));
+          WriteLn(Format('  [WARNING] Package "%s" is not recorded in "delsafe.lock". Run "delsafec pkg update" to generate it.', [Dep.Name]));
         end
         else if (LockCommit <> '') and (CurrentCommit <> '') and (LockCommit <> CurrentCommit) then
         begin
           Inc(TamperCount);
-          WriteLn(Format('  [DANGER - TAMPERING DETECTED] Package "%s" has been modified!', [Dep.Name]));
+          WriteLn(Format('  [DANGER - TAMPERING DETECTED] Package "%s" commit has been modified!', [Dep.Name]));
           WriteLn(Format('    Commit recorded in lockfile: %s', [Copy(LockCommit, 1, 10)]));
           WriteLn(Format('    Commit found on disk:       %s', [Copy(CurrentCommit, 1, 10)]));
-          WriteLn('    Cached code may have been tampered with!');
+        end
+        else if (Pos('sha256-', LockIntegrity) = 1) and DirectoryExists(LocalDepDir) then
+        begin
+          ActualIntegrity := 'sha256-' + LowerCase(ComputePackageChecksum(LocalDepDir));
+          if ActualIntegrity <> LockIntegrity then
+          begin
+            Inc(TamperCount);
+            WriteLn(Format('  [DANGER - TAMPERING DETECTED] Package "%s" files modified on disk!', [Dep.Name]));
+            WriteLn(Format('    Expected: %s', [LockIntegrity]));
+            WriteLn(Format('    Got:      %s', [ActualIntegrity]));
+          end
+          else
+            WriteLn(Format('  [OK] %s: Commit %s + SHA-256 intact (Secure TLS: %s)', [Dep.Name, Copy(CurrentCommit, 1, 10), BoolToStr(IsTls, 'Yes', 'No')]));
         end
         else
-        begin
-          WriteLn(Format('  [OK] %s: Commit %s verified intact (Secure TLS: %s)', [Dep.Name, Copy(CurrentCommit, 1, 10), BoolToStr(IsTls, 'Sim', 'No')]));
-        end;
+          WriteLn(Format('  [OK] %s: Commit %s verified intact (Secure TLS: %s)', [Dep.Name, Copy(CurrentCommit, 1, 10), BoolToStr(IsTls, 'Yes', 'No')]));
       end
       else if Dep.Path <> '' then
       begin
@@ -1884,26 +2199,66 @@ begin
       end
       else
       begin
-        WriteLn(Format('  [OK] %s: Specified version "%s"', [Dep.Name, Dep.Version]));
+        if not HasLock then
+        begin
+          Inc(WarningsCount);
+          WriteLn(Format('  [WARNING] Registry package "%s" is not recorded in "delsafe.lock".', [Dep.Name]));
+        end
+        else if not DirectoryExists(LocalDepDir) then
+        begin
+          Inc(WarningsCount);
+          WriteLn(Format('  [WARNING] Registry package "%s" is not installed under ".delsafe/deps/%s". Run "delsafec build" to restore.', [Dep.Name, Dep.Name]));
+        end
+        else if (Pos('sha256-', LockIntegrity) <> 1) then
+        begin
+          Inc(WarningsCount);
+          WriteLn(Format('  [WARNING] Registry package "%s" has placeholder/missing integrity ("%s"). Run "delsafec pkg update".', [Dep.Name, LockIntegrity]));
+        end
+        else
+        begin
+          ActualIntegrity := 'sha256-' + LowerCase(ComputePackageChecksum(LocalDepDir));
+          if ActualIntegrity <> LockIntegrity then
+          begin
+            Inc(TamperCount);
+            WriteLn(Format('  [DANGER - TAMPERING DETECTED] Registry package "%s" files modified on disk!', [Dep.Name]));
+            WriteLn(Format('    Expected: %s', [LockIntegrity]));
+            WriteLn(Format('    Got:      %s', [ActualIntegrity]));
+          end
+          else
+            WriteLn(Format('  [OK] %s@%s: %s verified intact', [Dep.Name, LockCommit, Copy(LockIntegrity, 1, 23) + '...']));
+        end;
       end;
+    end;
+
+    // 3. Transitive SemVer conflict detection
+    Conflicts := TStringList.Create;
+    try
+      if CheckTransitiveSemVerConflicts(Config, Conflicts) then
+      begin
+        WriteLn('');
+        for I := 0 to Conflicts.Count - 1 do
+        begin
+          Inc(TamperCount);
+          WriteLn('  [SEMVER CONFLICT] ' + Conflicts[I]);
+        end;
+      end;
+    finally
+      Conflicts.Free;
     end;
 
     WriteLn('');
     WriteLn('--------------------------------------------------------');
-    WriteLn(Format(' Results: %d packages audited | %d tampering issues | %d warnings', [Length(Config.Dependencies), TamperCount, WarningsCount]));
+    WriteLn(Format(' Results: %d packages audited | %d security/conflict issues | %d warnings', [Length(Config.Dependencies), TamperCount, WarningsCount]));
     if (TamperCount = 0) and (WarningsCount = 0) then
-    begin
-      WriteLn(' Status: SECURE ENVIRONMENT (DelSafe Verified)');
-    end
+      WriteLn(' Status: SECURE ENVIRONMENT (DelSafe Verified)')
     else if TamperCount > 0 then
-    begin
-      WriteLn(' Status: CRITICAL SECURITY FAILURE - TAMPERING DETECTED!');
-    end
+      WriteLn(' Status: AUDIT FAILED - TAMPERING OR SEMVER CONFLICT DETECTED!')
     else
-    begin
       WriteLn(' Status: ATTENTION - WARNINGS DETECTED');
-    end;
     WriteLn('========================================================');
+
+    if TamperCount > 0 then
+      raise Exception.CreateFmt('Security/compatibility audit failed with %d issue(s).', [TamperCount]);
   finally
     LockObj.Free;
   end;

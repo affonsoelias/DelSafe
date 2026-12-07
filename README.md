@@ -149,6 +149,8 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the B
 | `delsafec --explain <E0xxx\|list>` | Print detailed compiler error explanations and fix guidance |
 | `delsafec channel [stable\|nightly]` | View or switch the active release channel (`~/.delsafe/config.json`) |
 | `delsafec upgrade` | Upgrade toolchain (`--check`, `--nightly`, `--from-source`, `--rollback`) |
+| `delsafec new <dir> [--lib]` | Scaffold a new application or structured library unit package (`--lib`, `--author`, `--license`, `--repo`) |
+| `delsafec pkg add <pkg>` | Install dependency from remote `delsafe-ecosystem` registry (`--registry=`), Git, or local path and lock `sha256` digest |
 | `delsafec pkg add-sys <lib>` | Resolve/install native C library (`pkg-config`, MSYS2 `pacman`, or `--vcpkg --manifest --vcpkg-triplet=<t>`) |
 | `delsafec --doctor` | Diagnose host and cross toolchains (`FPC`, `GCC`, `Clang`, `Pas2JS`, `vcpkg`, `zig cc`, `clang+lld`, `docker`) |
 
