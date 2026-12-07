@@ -14,6 +14,7 @@ type
     Path: string;
     GitUrl: string;
     Version: string;
+    IsWorkspace: Boolean;
   end;
 
   TStringArray = array of string;
@@ -92,11 +93,23 @@ type
     Outputs: TDelSafeProjectOutputs;
     Lint: TDelSafeLintConfig;
     Targets: TDelSafeTargetArray;
+    HasWorkspace: Boolean;
+    IsVirtualWorkspace: Boolean;
+    WorkspaceMembers: TStringArray;
+    WorkspaceDefaultMembers: TStringArray;
+    WorkspaceExclude: TStringArray;
+    WorkspaceRootDir: string;
   end;
 
 function FindProjectRoot(out RootDir, ConfigFile: string): Boolean;
 function LoadProjectConfig(out Config: TDelSafeProjectConfig): Boolean;
-function LoadProjectConfigFromFile(const ConfigFilePath: string; out Config: TDelSafeProjectConfig): Boolean;
+function LoadProjectConfigFromFile(const ConfigFilePath: string; out Config: TDelSafeProjectConfig; DetectWorkspace: Boolean = True): Boolean;
+function FindWorkspaceRoot(const StartDir: string; out WsRootDir, WsConfigFile: string): Boolean;
+function ResolveWorkspaceMembers(const WsConfig: TDelSafeProjectConfig; OutMemberDirs: TStrings; DefaultOnly: Boolean = False): Boolean;
+function ResolveWorkspaceMemberByName(const WsConfig: TDelSafeProjectConfig; const MemberQuery: string; out MemberDir: string): Boolean;
+function GetEffectiveLockRoot(const Config: TDelSafeProjectConfig): string;
+function GetEffectiveBuildCacheRoot(const Config: TDelSafeProjectConfig): string;
+function GetEffectiveDepsDir(const Config: TDelSafeProjectConfig; const PkgName: string): string;
 procedure CollectTransitiveNativeDeps(const Config: TDelSafeProjectConfig;
                                       OutSysLibs, OutPasPkgs, OutDelSafePaths, OutCIncludes,
                                       OutCSources, OutPasUnits, OutLibDirs, OutLibs,
@@ -529,15 +542,16 @@ end;
 procedure RestoreProjectDependencies(const Config: TDelSafeProjectConfig; const OptRegistry: string = '');
 var
   I: Integer;
-  CacheDir, LocalDepDir, ResolvedVer, ResolvedUrl, ResolvedCommit, ResolvedSha: string;
+  CacheDir, LocalDepDir, LockRoot, ResolvedVer, ResolvedUrl, ResolvedCommit, ResolvedSha: string;
   Conflicts: TStringList;
 begin
   if Length(Config.Dependencies) = 0 then Exit;
 
+  LockRoot := GetEffectiveLockRoot(Config);
   WriteLn('Restoring project dependencies ("delsafe.json")...');
   for I := 0 to High(Config.Dependencies) do
   begin
-    LocalDepDir := Config.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + Config.Dependencies[I].Name;
+    LocalDepDir := LockRoot + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + Config.Dependencies[I].Name;
     if Config.Dependencies[I].GitUrl <> '' then
     begin
       if SyncGitPackage(Config.Dependencies[I].Name,
@@ -552,7 +566,7 @@ begin
         end;
       end;
     end
-    else if Config.Dependencies[I].Path = '' then
+    else if (not Config.Dependencies[I].IsWorkspace) and (Config.Dependencies[I].Path = '') then
     begin
       if not DirectoryExists(LocalDepDir) then
       begin
@@ -565,7 +579,7 @@ begin
           CopyDirectoryTree(CacheDir, LocalDepDir);
           if ResolvedSha = '' then
             ResolvedSha := ComputePackageChecksum(LocalDepDir);
-          UpdateLockfile(Config.RootDir, Config.Dependencies[I].Name, 'registry', ResolvedUrl, ResolvedVer, ResolvedCommit, ResolvedSha);
+          UpdateLockfile(LockRoot, Config.Dependencies[I].Name, 'registry', ResolvedUrl, ResolvedVer, ResolvedCommit, ResolvedSha);
         end;
       end;
     end;
@@ -707,14 +721,359 @@ begin
   CopySharedLibraries(RootDir, OutExe, Arr);
 end;
 
-function LoadProjectConfigFromFile(const ConfigFilePath: string; out Config: TDelSafeProjectConfig): Boolean;
+function GetEffectiveLockRoot(const Config: TDelSafeProjectConfig): string;
+begin
+  if Trim(Config.WorkspaceRootDir) <> '' then
+    Result := ExcludeTrailingPathDelimiter(Config.WorkspaceRootDir)
+  else
+    Result := ExcludeTrailingPathDelimiter(Config.RootDir);
+end;
+
+function GetEffectiveBuildCacheRoot(const Config: TDelSafeProjectConfig): string;
+begin
+  Result := GetEffectiveLockRoot(Config);
+end;
+
+function GetEffectiveDepsDir(const Config: TDelSafeProjectConfig; const PkgName: string): string;
 var
-  RootDir, JsonStr: string;
+  LockRoot, WsDepDir, LocalDepDir: string;
+begin
+  LockRoot := GetEffectiveLockRoot(Config);
+  WsDepDir := ExpandFileName(LockRoot + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + PkgName);
+  LocalDepDir := ExpandFileName(ExcludeTrailingPathDelimiter(Config.RootDir) + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + PkgName);
+  if DirectoryExists(WsDepDir) or (LockRoot = ExcludeTrailingPathDelimiter(Config.RootDir)) then
+    Result := WsDepDir
+  else
+    Result := LocalDepDir;
+end;
+
+function IsWorkspacePathExcluded(const WsRoot, CandDir: string; const ExcludeList: TStringArray): Boolean;
+var
+  I: Integer;
+  Pat, NormPat, NormWs, NormCand, PrefixDir: string;
+begin
+  Result := False;
+  NormWs := ExcludeTrailingPathDelimiter(ExpandFileName(WsRoot));
+  NormCand := ExcludeTrailingPathDelimiter(ExpandFileName(CandDir));
+  for I := 0 to High(ExcludeList) do
+  begin
+    Pat := Trim(ExcludeList[I]);
+    if Pat = '' then Continue;
+    Pat := StringReplace(Pat, '/', PathDelim, [rfReplaceAll]);
+    if (Length(Pat) >= 1) and (Pat[Length(Pat)] = '*') then
+    begin
+      PrefixDir := Copy(Pat, 1, Length(Pat) - 1);
+      while (Length(PrefixDir) > 0) and (PrefixDir[Length(PrefixDir)] in ['/', '\']) do
+        Delete(PrefixDir, Length(PrefixDir), 1);
+      PrefixDir := ExcludeTrailingPathDelimiter(ExpandFileName(NormWs + PathDelim + PrefixDir));
+      if (Pos(LowerCase(IncludeTrailingPathDelimiter(PrefixDir)), LowerCase(NormCand)) = 1) or
+         SameText(PrefixDir, NormCand) then
+        Exit(True);
+    end
+    else
+    begin
+      NormPat := ExcludeTrailingPathDelimiter(ExpandFileName(NormWs + PathDelim + Pat));
+      if SameText(NormPat, NormCand) then
+        Exit(True);
+    end;
+  end;
+end;
+
+function ResolveWorkspaceMembers(const WsConfig: TDelSafeProjectConfig; OutMemberDirs: TStrings; DefaultOnly: Boolean = False): Boolean;
+var
+  RawList: TStringList;
+  Patterns: TStringArray;
+  Pat, WsRoot, ParentDir, Cand, SubPat: string;
+  SR: TSearchRec;
+  GlobMatches: TStringList;
+  Cfgs: array of TDelSafeProjectConfig;
+  N, I, J, K, Chosen, PlacedCount: Integer;
+  Adj: array of array of Boolean;
+  InDeg: array of Integer;
+  DoneFlag: array of Boolean;
+  DepPathAbs, RelDep: string;
+
+  procedure TryAddMemberDir(const DirPath: string);
+  var
+    NormDir: string;
+    M: Integer;
+  begin
+    NormDir := ExcludeTrailingPathDelimiter(ExpandFileName(DirPath));
+    if SameText(NormDir, WsRoot) then Exit;
+    if not FileExists(NormDir + PathDelim + 'delsafe.json') then Exit;
+    if IsWorkspacePathExcluded(WsRoot, NormDir, WsConfig.WorkspaceExclude) then Exit;
+    for M := 0 to RawList.Count - 1 do
+      if SameText(RawList[M], NormDir) then Exit;
+    RawList.Add(NormDir);
+  end;
+
+begin
+  OutMemberDirs.Clear;
+  Result := False;
+  if not WsConfig.HasWorkspace then Exit(False);
+
+  WsRoot := ExcludeTrailingPathDelimiter(ExpandFileName(WsConfig.RootDir));
+  if DefaultOnly and (Length(WsConfig.WorkspaceDefaultMembers) > 0) then
+    Patterns := WsConfig.WorkspaceDefaultMembers
+  else
+    Patterns := WsConfig.WorkspaceMembers;
+
+  RawList := TStringList.Create;
+  try
+    for I := 0 to High(Patterns) do
+    begin
+      Pat := Trim(Patterns[I]);
+      if Pat = '' then Continue;
+      Pat := StringReplace(Pat, '/', PathDelim, [rfReplaceAll]);
+      if (Length(Pat) >= 2) and (Pat[Length(Pat)] = '*') and (Pat[Length(Pat) - 1] = PathDelim) then
+      begin
+        SubPat := Copy(Pat, 1, Length(Pat) - 2);
+        if SubPat = '' then
+          ParentDir := WsRoot
+        else
+          ParentDir := ExcludeTrailingPathDelimiter(ExpandFileName(WsRoot + PathDelim + SubPat));
+        if DirectoryExists(ParentDir) then
+        begin
+          GlobMatches := TStringList.Create;
+          try
+            if FindFirst(ParentDir + PathDelim + '*', faDirectory, SR) = 0 then
+            begin
+              try
+                repeat
+                  if (SR.Name = '.') or (SR.Name = '..') then Continue;
+                  if (SR.Attr and faDirectory) = 0 then Continue;
+                  Cand := ParentDir + PathDelim + SR.Name;
+                  if FileExists(Cand + PathDelim + 'delsafe.json') then
+                    GlobMatches.Add(Cand);
+                until FindNext(SR) <> 0;
+              finally
+                FindClose(SR);
+              end;
+            end;
+            GlobMatches.Sort;
+            for J := 0 to GlobMatches.Count - 1 do
+              TryAddMemberDir(GlobMatches[J]);
+          finally
+            GlobMatches.Free;
+          end;
+        end;
+      end
+      else if Pat = '*' then
+      begin
+        GlobMatches := TStringList.Create;
+        try
+          if FindFirst(WsRoot + PathDelim + '*', faDirectory, SR) = 0 then
+          begin
+            try
+              repeat
+                if (SR.Name = '.') or (SR.Name = '..') then Continue;
+                if (SR.Attr and faDirectory) = 0 then Continue;
+                Cand := WsRoot + PathDelim + SR.Name;
+                if FileExists(Cand + PathDelim + 'delsafe.json') then
+                  GlobMatches.Add(Cand);
+              until FindNext(SR) <> 0;
+            finally
+              FindClose(SR);
+            end;
+          end;
+          GlobMatches.Sort;
+          for J := 0 to GlobMatches.Count - 1 do
+            TryAddMemberDir(GlobMatches[J]);
+        finally
+          GlobMatches.Free;
+        end;
+      end
+      else
+      begin
+        Cand := ExpandFileName(WsRoot + PathDelim + Pat);
+        TryAddMemberDir(Cand);
+      end;
+    end;
+
+    N := RawList.Count;
+    if N = 0 then Exit(False);
+
+    SetLength(Cfgs, N);
+    for I := 0 to N - 1 do
+      LoadProjectConfigFromFile(RawList[I] + PathDelim + 'delsafe.json', Cfgs[I], False);
+
+    SetLength(Adj, N, N);
+    SetLength(InDeg, N);
+    SetLength(DoneFlag, N);
+    for I := 0 to N - 1 do
+    begin
+      InDeg[I] := 0;
+      DoneFlag[I] := False;
+      for J := 0 to N - 1 do
+        Adj[I, J] := False;
+    end;
+
+    // Edge J -> I when member I depends on sibling member J
+    for I := 0 to N - 1 do
+    begin
+      for K := 0 to High(Cfgs[I].Dependencies) do
+      begin
+        for J := 0 to N - 1 do
+        begin
+          if I = J then Continue;
+          if Adj[J, I] then Continue;
+          if Cfgs[I].Dependencies[K].IsWorkspace and
+             SameText(Cfgs[I].Dependencies[K].Name, Cfgs[J].Name) then
+          begin
+            Adj[J, I] := True;
+            Inc(InDeg[I]);
+          end
+          else if Cfgs[I].Dependencies[K].Path <> '' then
+          begin
+            RelDep := StringReplace(Cfgs[I].Dependencies[K].Path, '/', PathDelim, [rfReplaceAll]);
+            DepPathAbs := ExcludeTrailingPathDelimiter(ExpandFileName(Cfgs[I].RootDir + PathDelim + RelDep));
+            if SameText(DepPathAbs, RawList[J]) then
+            begin
+              Adj[J, I] := True;
+              Inc(InDeg[I]);
+            end;
+          end;
+        end;
+      end;
+    end;
+
+    PlacedCount := 0;
+    while PlacedCount < N do
+    begin
+      Chosen := -1;
+      for I := 0 to N - 1 do
+      begin
+        if (not DoneFlag[I]) and (InDeg[I] = 0) then
+        begin
+          Chosen := I;
+          Break;
+        end;
+      end;
+      // Break dependency cycles gracefully in declaration order
+      if Chosen < 0 then
+      begin
+        for I := 0 to N - 1 do
+          if not DoneFlag[I] then
+          begin
+            Chosen := I;
+            Break;
+          end;
+      end;
+      if Chosen < 0 then Break;
+      DoneFlag[Chosen] := True;
+      OutMemberDirs.Add(RawList[Chosen]);
+      Inc(PlacedCount);
+      for I := 0 to N - 1 do
+        if Adj[Chosen, I] and (not DoneFlag[I]) and (InDeg[I] > 0) then
+          Dec(InDeg[I]);
+    end;
+
+    Result := OutMemberDirs.Count > 0;
+  finally
+    RawList.Free;
+  end;
+end;
+
+function ResolveWorkspaceMemberByName(const WsConfig: TDelSafeProjectConfig; const MemberQuery: string; out MemberDir: string): Boolean;
+var
+  MemberDirs: TStringList;
+  I: Integer;
+  QNorm, WsRoot, RelPath, BaseName: string;
+  MemberCfg: TDelSafeProjectConfig;
+begin
+  Result := False;
+  MemberDir := '';
+  QNorm := Trim(MemberQuery);
+  if (QNorm = '') or (not WsConfig.HasWorkspace) then Exit(False);
+
+  WsRoot := ExcludeTrailingPathDelimiter(ExpandFileName(WsConfig.RootDir));
+  MemberDirs := TStringList.Create;
+  try
+    if not ResolveWorkspaceMembers(WsConfig, MemberDirs, False) then Exit(False);
+    for I := 0 to MemberDirs.Count - 1 do
+    begin
+      if LoadProjectConfigFromFile(MemberDirs[I] + PathDelim + 'delsafe.json', MemberCfg, False) then
+      begin
+        if SameText(MemberCfg.Name, QNorm) then
+        begin
+          MemberDir := MemberDirs[I];
+          Exit(True);
+        end;
+      end;
+      BaseName := ExtractFileName(ExcludeTrailingPathDelimiter(MemberDirs[I]));
+      if SameText(BaseName, QNorm) then
+      begin
+        MemberDir := MemberDirs[I];
+        Exit(True);
+      end;
+      RelPath := StringReplace(ExtractRelativePath(IncludeTrailingPathDelimiter(WsRoot), MemberDirs[I]), '\', '/', [rfReplaceAll]);
+      if SameText(RelPath, StringReplace(QNorm, '\', '/', [rfReplaceAll])) then
+      begin
+        MemberDir := MemberDirs[I];
+        Exit(True);
+      end;
+    end;
+  finally
+    MemberDirs.Free;
+  end;
+end;
+
+function FindWorkspaceRoot(const StartDir: string; out WsRootDir, WsConfigFile: string): Boolean;
+var
+  CurDir, ParentDir, Cand, NormStart: string;
+  WsCfg: TDelSafeProjectConfig;
+  MemberDirs: TStringList;
+  I: Integer;
+begin
+  Result := False;
+  WsRootDir := '';
+  WsConfigFile := '';
+  NormStart := ExcludeTrailingPathDelimiter(ExpandFileName(StartDir));
+  CurDir := NormStart;
+  while CurDir <> '' do
+  begin
+    Cand := CurDir + PathDelim + 'delsafe.json';
+    if FileExists(Cand) and LoadProjectConfigFromFile(Cand, WsCfg, False) and WsCfg.HasWorkspace then
+    begin
+      if SameText(ExcludeTrailingPathDelimiter(WsCfg.RootDir), NormStart) then
+      begin
+        WsRootDir := ExcludeTrailingPathDelimiter(WsCfg.RootDir);
+        WsConfigFile := Cand;
+        Exit(True);
+      end;
+      MemberDirs := TStringList.Create;
+      try
+        if ResolveWorkspaceMembers(WsCfg, MemberDirs, False) then
+        begin
+          for I := 0 to MemberDirs.Count - 1 do
+          begin
+            if SameText(ExcludeTrailingPathDelimiter(MemberDirs[I]), NormStart) then
+            begin
+              WsRootDir := ExcludeTrailingPathDelimiter(WsCfg.RootDir);
+              WsConfigFile := Cand;
+              Exit(True);
+            end;
+          end;
+        end;
+      finally
+        MemberDirs.Free;
+      end;
+    end;
+    ParentDir := ExtractFileDir(CurDir);
+    if (ParentDir = '') or SameText(ParentDir, CurDir) then Break;
+    CurDir := ParentDir;
+  end;
+end;
+
+function LoadProjectConfigFromFile(const ConfigFilePath: string; out Config: TDelSafeProjectConfig; DetectWorkspace: Boolean = True): Boolean;
+var
+  RootDir, JsonStr, WsRoot, WsCfgFile, MemberDir, RelMemberPath: string;
   FileStream: TFileStream;
   StringStream: TStringStream;
-  JSON, DepsData, ItemData, PathsData, OutputsData, TargetsData, LintData, OverridesData, CrossData: TJSONData;
-  Obj, DepsObj, ItemObj, PathsObj, OutputsObj, LintObj, CrossObj: TJSONObject;
+  JSON, DepsData, ItemData, PathsData, OutputsData, TargetsData, LintData, OverridesData, CrossData, WsData: TJSONData;
+  Obj, DepsObj, ItemObj, PathsObj, OutputsObj, LintObj, CrossObj, WsObj: TJSONObject;
   TargetsArr, OverridesArr: TJSONArray;
+  WsCfg: TDelSafeProjectConfig;
   I: Integer;
 begin
   Result := False;
@@ -750,6 +1109,12 @@ begin
   Config.Lint.PtrFromAddrStyle := 'both';
   Config.Lint.PtrFromAddrSeverity := 'warning';
   SetLength(Config.Lint.Overrides, 0);
+  Config.HasWorkspace := False;
+  Config.IsVirtualWorkspace := False;
+  SetLength(Config.WorkspaceMembers, 0);
+  SetLength(Config.WorkspaceDefaultMembers, 0);
+  SetLength(Config.WorkspaceExclude, 0);
+  Config.WorkspaceRootDir := '';
   if not FileExists(ConfigFilePath) then
     Exit(False);
 
@@ -804,6 +1169,18 @@ begin
         Config.DockerImage := Trim(Obj.Get('docker_image', ''));
         Config.VcpkgTriplet := Trim(Obj.Get('vcpkg_triplet', ''));
 
+        WsData := Obj.Find('workspace');
+        if Assigned(WsData) and (WsData is TJSONObject) then
+        begin
+          WsObj := TJSONObject(WsData);
+          ReadJsonStringArray(WsObj, 'members', Config.WorkspaceMembers);
+          ReadJsonStringArray(WsObj, 'default_members', Config.WorkspaceDefaultMembers);
+          ReadJsonStringArray(WsObj, 'exclude', Config.WorkspaceExclude);
+          Config.HasWorkspace := Length(Config.WorkspaceMembers) > 0;
+          Config.IsVirtualWorkspace := Config.HasWorkspace and (not Assigned(Obj.Find('entry'))) and
+                                       (not FileExists(RootDir + PathDelim + 'src' + PathDelim + 'main.dels'));
+        end;
+
         CrossData := Obj.Find('cross');
         if Assigned(CrossData) and (CrossData is TJSONObject) then
         begin
@@ -841,6 +1218,7 @@ begin
             Config.Dependencies[I].Path := '';
             Config.Dependencies[I].GitUrl := '';
             Config.Dependencies[I].Version := '';
+            Config.Dependencies[I].IsWorkspace := False;
 
             ItemData := DepsObj.Items[I];
             if ItemData is TJSONObject then
@@ -849,6 +1227,7 @@ begin
               Config.Dependencies[I].Path := ItemObj.Get('path', '');
               Config.Dependencies[I].GitUrl := ItemObj.Get('git', '');
               Config.Dependencies[I].Version := ItemObj.Get('version', '');
+              Config.Dependencies[I].IsWorkspace := ItemObj.Get('workspace', False);
             end
             else if ItemData is TJSONString then
             begin
@@ -938,6 +1317,35 @@ begin
           end;
         end;
 
+        if DetectWorkspace then
+        begin
+          if Config.HasWorkspace then
+            Config.WorkspaceRootDir := ExcludeTrailingPathDelimiter(Config.RootDir)
+          else if FindWorkspaceRoot(Config.RootDir, WsRoot, WsCfgFile) then
+            Config.WorkspaceRootDir := ExcludeTrailingPathDelimiter(WsRoot);
+
+          if Config.WorkspaceRootDir <> '' then
+          begin
+            WsCfgFile := Config.WorkspaceRootDir + PathDelim + 'delsafe.json';
+            if LoadProjectConfigFromFile(WsCfgFile, WsCfg, False) then
+            begin
+              for I := 0 to High(Config.Dependencies) do
+              begin
+                if Config.Dependencies[I].IsWorkspace and (Config.Dependencies[I].Path = '') then
+                begin
+                  if ResolveWorkspaceMemberByName(WsCfg, Config.Dependencies[I].Name, MemberDir) then
+                  begin
+                    RelMemberPath := ExtractRelativePath(IncludeTrailingPathDelimiter(Config.RootDir),
+                                                         IncludeTrailingPathDelimiter(ExcludeTrailingPathDelimiter(MemberDir)));
+                    RelMemberPath := ExcludeTrailingPathDelimiter(RelMemberPath);
+                    Config.Dependencies[I].Path := StringReplace(RelMemberPath, '\', '/', [rfReplaceAll]);
+                  end;
+                end;
+              end;
+            end;
+          end;
+        end;
+
         Result := True;
       end;
     finally
@@ -998,8 +1406,7 @@ begin
                   StringReplace(Config.Dependencies[I].Path, '/', PathDelim, [rfReplaceAll]))
     else
     begin
-      DepDir := ExpandFileName(Config.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' +
-                  PathDelim + Config.Dependencies[I].Name);
+      DepDir := GetEffectiveDepsDir(Config, Config.Dependencies[I].Name);
       if not DirectoryExists(DepDir) then
         DepDir := GetDelSafeCacheDir + PathDelim + Config.Dependencies[I].Name;
     end;
@@ -1009,6 +1416,10 @@ begin
 
     if LoadProjectConfigFromFile(SubManifest, SubConfig) then
     begin
+      // Automatically expose transitive sibling workspace/dependency src/ & root dirs
+      AddUniqueProjStr(OutDelSafePaths, DepDir);
+      if DirectoryExists(DepDir + PathDelim + 'src') then
+        AddUniqueProjStr(OutDelSafePaths, DepDir + PathDelim + 'src');
       for J := 0 to High(SubConfig.SystemLibs) do
         AddUniqueProjStr(OutSysLibs, SubConfig.SystemLibs[J]);
       for J := 0 to High(SubConfig.PascalPackages) do
@@ -1148,8 +1559,7 @@ var
         DepDir := ExpandFileName(CurCfg.RootDir + PathDelim +
                     StringReplace(CurCfg.Dependencies[K].Path, '/', PathDelim, [rfReplaceAll]))
       else
-        DepDir := ExpandFileName(Config.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' +
-                    PathDelim + CurCfg.Dependencies[K].Name);
+        DepDir := GetEffectiveDepsDir(Config, CurCfg.Dependencies[K].Name);
 
       ConcreteVer := '';
       SubManifest := DepDir + PathDelim + 'delsafe.json';
@@ -1551,7 +1961,7 @@ var
   JSON, DepsData: TJSONData;
   Obj, DepsObj, SubObj: TJSONObject;
   CachePkgDir, LocalDepDir, ResolvedVer, ResolvedUrl, ResolvedCommit, ResolvedSha, CheckDir: string;
-  EffectivePkg, EffectiveGit, EffectiveVer: string;
+  EffectivePkg, EffectiveGit, EffectiveVer, LockRoot: string;
   Idx, AtPos, HashPos, StartIdx, P: Integer;
   UpdatedCfg: TDelSafeProjectConfig;
   Conflicts: TStringList;
@@ -1604,6 +2014,10 @@ begin
 
   if not FindProjectRoot(RootDir, ConfigFile) then
     raise Exception.Create('No DelSafe project ("delsafe.json") found in the current directory. Run "delsafec init" first.');
+
+  LockRoot := RootDir;
+  if LoadProjectConfigFromFile(ConfigFile, UpdatedCfg) then
+    LockRoot := GetEffectiveLockRoot(UpdatedCfg);
 
   FileStream := TFileStream.Create(ConfigFile, fmOpenRead or fmShareDenyWrite);
   StringStream := TStringStream.Create('');
@@ -1665,7 +2079,7 @@ begin
       // Clone/sync the repository immediately
       if SyncGitPackage(EffectivePkg, EffectiveGit, EffectiveVer, CachePkgDir) then
       begin
-        LocalDepDir := RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + EffectivePkg;
+        LocalDepDir := LockRoot + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + EffectivePkg;
         if DirectoryExists(LocalDepDir) then
           DeleteDirectoryTree(LocalDepDir);
         CopyDirectoryTree(CachePkgDir, LocalDepDir);
@@ -1680,7 +2094,7 @@ begin
       if FetchPackageFromRegistry(EffectivePkg, EffectiveVer, CachePkgDir, ResolvedVer,
                                   ResolvedUrl, ResolvedCommit, ResolvedSha, OptRegistry) then
       begin
-        LocalDepDir := RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + EffectivePkg;
+        LocalDepDir := LockRoot + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + EffectivePkg;
         if DirectoryExists(LocalDepDir) then
           DeleteDirectoryTree(LocalDepDir);
         CopyDirectoryTree(CachePkgDir, LocalDepDir);
@@ -1705,11 +2119,11 @@ begin
 
     // Update security lockfile (delsafe.lock) with real digest & commit SHA
     if OptPath <> '' then
-      UpdateLockfile(RootDir, EffectivePkg, 'path', OptPath, EffectiveVer, 'local-link', ResolvedSha)
+      UpdateLockfile(LockRoot, EffectivePkg, 'path', OptPath, EffectiveVer, 'local-link', ResolvedSha)
     else if EffectiveGit <> '' then
-      UpdateLockfile(RootDir, EffectivePkg, 'git', EffectiveGit, EffectiveVer, ResolvedCommit, ResolvedSha)
+      UpdateLockfile(LockRoot, EffectivePkg, 'git', EffectiveGit, EffectiveVer, ResolvedCommit, ResolvedSha)
     else
-      UpdateLockfile(RootDir, EffectivePkg, 'registry', ResolvedUrl, ResolvedVer, ResolvedCommit, ResolvedSha);
+      UpdateLockfile(LockRoot, EffectivePkg, 'registry', ResolvedUrl, ResolvedVer, ResolvedCommit, ResolvedSha);
   finally
     JSON.Free;
   end;
@@ -1943,12 +2357,13 @@ end;
 
 procedure HandleProjectRemove(const PkgName: string);
 var
-  RootDir, ConfigFile, JsonStr: string;
+  RootDir, ConfigFile, JsonStr, LockRoot: string;
   FileStream: TFileStream;
   StringStream: TStringStream;
   JSON, DepsData: TJSONData;
   Obj, DepsObj: TJSONObject;
   LocalDepDir: string;
+  UpdatedCfg: TDelSafeProjectConfig;
   Idx: Integer;
 begin
   if PkgName = '' then
@@ -1956,6 +2371,10 @@ begin
 
   if not FindProjectRoot(RootDir, ConfigFile) then
     raise Exception.Create('No DelSafe project ("delsafe.json") found in the current directory.');
+
+  LockRoot := RootDir;
+  if LoadProjectConfigFromFile(ConfigFile, UpdatedCfg) then
+    LockRoot := GetEffectiveLockRoot(UpdatedCfg);
 
   FileStream := TFileStream.Create(ConfigFile, fmOpenRead or fmShareDenyWrite);
   StringStream := TStringStream.Create('');
@@ -1992,12 +2411,18 @@ begin
   end;
 
   // Remove local folder under .delsafe/deps/<pkg>
-  LocalDepDir := RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + PkgName;
+  LocalDepDir := LockRoot + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + PkgName;
   if DirectoryExists(LocalDepDir) then
     DeleteDirectoryTree(LocalDepDir);
+  if LockRoot <> ExcludeTrailingPathDelimiter(RootDir) then
+  begin
+    LocalDepDir := RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + PkgName;
+    if DirectoryExists(LocalDepDir) then
+      DeleteDirectoryTree(LocalDepDir);
+  end;
 
   // Sync delsafe.lock
-  RemoveFromLockfile(RootDir, PkgName);
+  RemoveFromLockfile(LockRoot, PkgName);
 
   WriteLn('--------------------------------------------------------');
   WriteLn(Format(' Package "%s" removed from "delsafe.json" successfully!', [PkgName]));
@@ -2007,29 +2432,35 @@ begin
   WriteLn('--------------------------------------------------------');
 end;
 
-procedure HandleProjectUpdate(const PkgName: string);
+function UpdateSingleConfigDependencies(const Cfg: TDelSafeProjectConfig; const LockRoot, PkgNameFilter: string): Boolean;
 var
-  Config: TDelSafeProjectConfig;
-  CacheDir, LocalDepDir, CommitHash, Checksum, ResolvedVer, ResolvedUrl, OutputLog: string;
   I: Integer;
-  Found: Boolean;
   Dep: TDelSafeDependency;
+  CacheDir, LocalDepDir, CommitHash, Checksum, ResolvedVer, ResolvedUrl, OutputLog: string;
 begin
-  if not LoadProjectConfig(Config) then
-    raise Exception.Create('No DelSafe project ("delsafe.json") found in the current directory.');
-
-  WriteLn('========================================================');
-  WriteLn('  DelSafe Package Manager (delsafec update)               ');
-  WriteLn('========================================================');
-
-  Found := False;
-  for I := 0 to High(Config.Dependencies) do
+  Result := False;
+  for I := 0 to High(Cfg.Dependencies) do
   begin
-    Dep := Config.Dependencies[I];
-    if (PkgName <> '') and (Dep.Name <> PkgName) then
+    Dep := Cfg.Dependencies[I];
+    if (PkgNameFilter <> '') and (Dep.Name <> PkgNameFilter) then
       Continue;
 
-    Found := True;
+    Result := True;
+    if Dep.IsWorkspace then
+    begin
+      if Dep.Path <> '' then
+      begin
+        LocalDepDir := ExpandFileName(Cfg.RootDir + PathDelim + StringReplace(Dep.Path, '/', PathDelim, [rfReplaceAll]));
+        if DirectoryExists(LocalDepDir) then
+          Checksum := ComputePackageChecksum(LocalDepDir)
+        else
+          Checksum := '';
+        UpdateLockfile(LockRoot, Dep.Name, 'workspace', Dep.Path, Dep.Version, 'workspace-member', Checksum);
+      end;
+      WriteLn(Format('-> Workspace member "%s" -> [OK] Linked (%s).', [Dep.Name, Dep.Path]));
+      Continue;
+    end;
+
     WriteLn(Format('-> Updating package "%s"...', [Dep.Name]));
 
     if Dep.GitUrl <> '' then
@@ -2047,23 +2478,23 @@ begin
         SyncGitPackage(Dep.Name, Dep.GitUrl, Dep.Version, CacheDir);
 
       CommitHash := GetGitCommitHash(CacheDir);
-      LocalDepDir := Config.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + Dep.Name;
+      LocalDepDir := LockRoot + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + Dep.Name;
       if DirectoryExists(LocalDepDir) then
         DeleteDirectoryTree(LocalDepDir);
       CopyDirectoryTree(CacheDir, LocalDepDir);
       Checksum := ComputePackageChecksum(LocalDepDir);
 
-      UpdateLockfile(Config.RootDir, Dep.Name, 'git', Dep.GitUrl, Dep.Version, CommitHash, Checksum);
+      UpdateLockfile(LockRoot, Dep.Name, 'git', Dep.GitUrl, Dep.Version, CommitHash, Checksum);
       WriteLn(Format('   [OK] Updated to commit: %s (sha256-%s...)', [Copy(CommitHash, 1, 10), Copy(Checksum, 1, 12)]));
     end
     else if Dep.Path <> '' then
     begin
-      LocalDepDir := ExpandFileName(Config.RootDir + PathDelim + StringReplace(Dep.Path, '/', PathDelim, [rfReplaceAll]));
+      LocalDepDir := ExpandFileName(Cfg.RootDir + PathDelim + StringReplace(Dep.Path, '/', PathDelim, [rfReplaceAll]));
       if DirectoryExists(LocalDepDir) then
         Checksum := ComputePackageChecksum(LocalDepDir)
       else
         Checksum := '';
-      UpdateLockfile(Config.RootDir, Dep.Name, 'path', Dep.Path, Dep.Version, 'local-link', Checksum);
+      UpdateLockfile(LockRoot, Dep.Name, 'path', Dep.Path, Dep.Version, 'local-link', Checksum);
       WriteLn('   [OK] Local dependency re-synced.');
     end
     else
@@ -2071,17 +2502,62 @@ begin
       if FetchPackageFromRegistry(Dep.Name, Dep.Version, CacheDir, ResolvedVer,
                                   ResolvedUrl, CommitHash, Checksum, '') then
       begin
-        LocalDepDir := Config.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + Dep.Name;
+        LocalDepDir := LockRoot + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + Dep.Name;
         if DirectoryExists(LocalDepDir) then
           DeleteDirectoryTree(LocalDepDir);
         CopyDirectoryTree(CacheDir, LocalDepDir);
         if Checksum = '' then
           Checksum := ComputePackageChecksum(LocalDepDir);
-        UpdateLockfile(Config.RootDir, Dep.Name, 'registry', ResolvedUrl, ResolvedVer, CommitHash, Checksum);
+        UpdateLockfile(LockRoot, Dep.Name, 'registry', ResolvedUrl, ResolvedVer, CommitHash, Checksum);
         WriteLn(Format('   [OK] Updated registry package to %s (sha256-%s...)', [ResolvedVer, Copy(Checksum, 1, 12)]));
       end;
     end;
   end;
+end;
+
+procedure HandleProjectUpdate(const PkgName: string);
+var
+  Config, MemberCfg: TDelSafeProjectConfig;
+  MemberDirs: TStringList;
+  LockRoot: string;
+  I: Integer;
+  Found: Boolean;
+begin
+  if not LoadProjectConfig(Config) then
+    raise Exception.Create('No DelSafe project ("delsafe.json") found in the current directory.');
+
+  LockRoot := GetEffectiveLockRoot(Config);
+
+  WriteLn('========================================================');
+  WriteLn('  DelSafe Package Manager (delsafec update)               ');
+  WriteLn('========================================================');
+
+  Found := False;
+  if Config.HasWorkspace then
+  begin
+    MemberDirs := TStringList.Create;
+    try
+      ResolveWorkspaceMembers(Config, MemberDirs, False);
+      if not Config.IsVirtualWorkspace then
+      begin
+        if UpdateSingleConfigDependencies(Config, LockRoot, PkgName) then
+          Found := True;
+      end;
+      for I := 0 to MemberDirs.Count - 1 do
+      begin
+        if LoadProjectConfigFromFile(MemberDirs[I] + PathDelim + 'delsafe.json', MemberCfg) then
+        begin
+          WriteLn(Format('[workspace member: %s]', [MemberCfg.Name]));
+          if UpdateSingleConfigDependencies(MemberCfg, LockRoot, PkgName) then
+            Found := True;
+        end;
+      end;
+    finally
+      MemberDirs.Free;
+    end;
+  end
+  else
+    Found := UpdateSingleConfigDependencies(Config, LockRoot, PkgName);
 
   if (PkgName <> '') and not Found then
     raise Exception.CreateFmt('Package "%s" not found in manifest "delsafe.json".', [PkgName]);
@@ -2094,24 +2570,61 @@ end;
 
 procedure HandleProjectAudit();
 var
-  Config: TDelSafeProjectConfig;
+  Config, MemberCfg: TDelSafeProjectConfig;
+  AuditCfgs: array of TDelSafeProjectConfig;
+  MemberDirs: TStringList;
   LockObj, PkgsObj, ItemObj: TJSONObject;
   PkgsData, ItemData: TJSONData;
   Dep: TDelSafeDependency;
-  I, WarningsCount, TamperCount: Integer;
+  CIdx, I, WarningsCount, TamperCount, TotalDeps: Integer;
   IsTls, HasLock: Boolean;
-  LockCommit, LockIntegrity, ActualIntegrity, CurrentCommit, CacheDir, LocalDepDir: string;
+  LockRoot, LockCommit, LockIntegrity, ActualIntegrity, CurrentCommit, CacheDir, LocalDepDir: string;
   Conflicts: TStringList;
 begin
   if not LoadProjectConfig(Config) then
     raise Exception.Create('No DelSafe project ("delsafe.json") found in the current directory.');
+
+  LockRoot := GetEffectiveLockRoot(Config);
 
   WriteLn('========================================================');
   WriteLn('  DelSafe Security Audit (delsafec audit)                 ');
   WriteLn('  Integrity & Supply Chain Protection (DelSafe Guard)    ');
   WriteLn('========================================================');
 
-  LockObj := LoadLockfile(Config.RootDir);
+  SetLength(AuditCfgs, 0);
+  if Config.HasWorkspace then
+  begin
+    if not Config.IsVirtualWorkspace then
+    begin
+      SetLength(AuditCfgs, 1);
+      AuditCfgs[0] := Config;
+    end;
+    MemberDirs := TStringList.Create;
+    try
+      ResolveWorkspaceMembers(Config, MemberDirs, False);
+      for I := 0 to MemberDirs.Count - 1 do
+      begin
+        if LoadProjectConfigFromFile(MemberDirs[I] + PathDelim + 'delsafe.json', MemberCfg) then
+        begin
+          SetLength(AuditCfgs, Length(AuditCfgs) + 1);
+          AuditCfgs[High(AuditCfgs)] := MemberCfg;
+        end;
+      end;
+    finally
+      MemberDirs.Free;
+    end;
+  end
+  else
+  begin
+    SetLength(AuditCfgs, 1);
+    AuditCfgs[0] := Config;
+  end;
+
+  TotalDeps := 0;
+  for CIdx := 0 to High(AuditCfgs) do
+    Inc(TotalDeps, Length(AuditCfgs[CIdx].Dependencies));
+
+  LockObj := LoadLockfile(LockRoot);
   try
     PkgsData := LockObj.Find('packages');
     if Assigned(PkgsData) and (PkgsData is TJSONObject) then
@@ -2122,124 +2635,144 @@ begin
     WarningsCount := 0;
     TamperCount := 0;
 
-    WriteLn(Format('[AUDIT] Scanning %d dependencies of project "%s"...', [Length(Config.Dependencies), Config.Name]));
+    if Config.HasWorkspace then
+      WriteLn(Format('[AUDIT] Scanning %d dependencies across %d workspace member(s) (lockfile: "%s")...',
+        [TotalDeps, Length(AuditCfgs), LockRoot + PathDelim + 'delsafe.lock']))
+    else
+      WriteLn(Format('[AUDIT] Scanning %d dependencies of project "%s"...', [TotalDeps, Config.Name]));
     WriteLn('');
 
-    for I := 0 to High(Config.Dependencies) do
+    for CIdx := 0 to High(AuditCfgs) do
     begin
-      Dep := Config.Dependencies[I];
-      HasLock := False;
-      LockCommit := '';
-      LockIntegrity := '';
+      if Config.HasWorkspace and (Length(AuditCfgs[CIdx].Dependencies) > 0) then
+        WriteLn(Format('  [Member: %s]', [AuditCfgs[CIdx].Name]));
 
-      if Assigned(PkgsObj) then
+      for I := 0 to High(AuditCfgs[CIdx].Dependencies) do
       begin
-        ItemData := PkgsObj.Find(Dep.Name);
-        if Assigned(ItemData) and (ItemData is TJSONObject) then
+        Dep := AuditCfgs[CIdx].Dependencies[I];
+        HasLock := False;
+        LockCommit := '';
+        LockIntegrity := '';
+
+        if Assigned(PkgsObj) then
         begin
-          ItemObj := TJSONObject(ItemData);
-          HasLock := True;
-          LockCommit := Trim(ItemObj.Get('commit', ''));
-          LockIntegrity := LowerCase(Trim(ItemObj.Get('integrity', '')));
+          ItemData := PkgsObj.Find(Dep.Name);
+          if Assigned(ItemData) and (ItemData is TJSONObject) then
+          begin
+            ItemObj := TJSONObject(ItemData);
+            HasLock := True;
+            LockCommit := Trim(ItemObj.Get('commit', ''));
+            LockIntegrity := LowerCase(Trim(ItemObj.Get('integrity', '')));
+          end;
         end;
-      end;
 
-      LocalDepDir := Config.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + Dep.Name;
+        LocalDepDir := GetEffectiveDepsDir(AuditCfgs[CIdx], Dep.Name);
 
-      // 1. TLS Protocol Check
-      IsTls := True;
-      if Dep.GitUrl <> '' then
-      begin
-        if Pos('http://', LowerCase(Dep.GitUrl)) = 1 then
+        // 1. TLS Protocol Check
+        IsTls := True;
+        if Dep.GitUrl <> '' then
         begin
-          IsTls := False;
-          Inc(WarningsCount);
-          WriteLn(Format('  [SECURITY ALERT] Package "%s" uses an insecure non-TLS connection (http://): "%s"', [Dep.Name, Dep.GitUrl]));
-          WriteLn('                   Recommendation: Use "https://" or "git@" to prevent man-in-the-middle attacks.');
+          if Pos('http://', LowerCase(Dep.GitUrl)) = 1 then
+          begin
+            IsTls := False;
+            Inc(WarningsCount);
+            WriteLn(Format('  [SECURITY ALERT] Package "%s" uses an insecure non-TLS connection (http://): "%s"', [Dep.Name, Dep.GitUrl]));
+            WriteLn('                   Recommendation: Use "https://" or "git@" to prevent man-in-the-middle attacks.');
+          end;
         end;
-      end;
 
-      // 2. Lockfile Integrity & Anti-Tampering Check
-      if Dep.GitUrl <> '' then
-      begin
-        CacheDir := GetDelSafeCacheDir + PathDelim + Dep.Name;
-        CurrentCommit := GetGitCommitHash(CacheDir);
+        // 2. Lockfile Integrity & Anti-Tampering Check
+        if Dep.GitUrl <> '' then
+        begin
+          CacheDir := GetDelSafeCacheDir + PathDelim + Dep.Name;
+          CurrentCommit := GetGitCommitHash(CacheDir);
 
-        if not HasLock then
-        begin
-          Inc(WarningsCount);
-          WriteLn(Format('  [WARNING] Package "%s" is not recorded in "delsafe.lock". Run "delsafec pkg update" to generate it.', [Dep.Name]));
-        end
-        else if (LockCommit <> '') and (CurrentCommit <> '') and (LockCommit <> CurrentCommit) then
-        begin
-          Inc(TamperCount);
-          WriteLn(Format('  [DANGER - TAMPERING DETECTED] Package "%s" commit has been modified!', [Dep.Name]));
-          WriteLn(Format('    Commit recorded in lockfile: %s', [Copy(LockCommit, 1, 10)]));
-          WriteLn(Format('    Commit found on disk:       %s', [Copy(CurrentCommit, 1, 10)]));
-        end
-        else if (Pos('sha256-', LockIntegrity) = 1) and DirectoryExists(LocalDepDir) then
-        begin
-          ActualIntegrity := 'sha256-' + LowerCase(ComputePackageChecksum(LocalDepDir));
-          if ActualIntegrity <> LockIntegrity then
+          if not HasLock then
+          begin
+            Inc(WarningsCount);
+            WriteLn(Format('  [WARNING] Package "%s" is not recorded in "delsafe.lock". Run "delsafec pkg update" to generate it.', [Dep.Name]));
+          end
+          else if (LockCommit <> '') and (CurrentCommit <> '') and (LockCommit <> CurrentCommit) then
           begin
             Inc(TamperCount);
-            WriteLn(Format('  [DANGER - TAMPERING DETECTED] Package "%s" files modified on disk!', [Dep.Name]));
-            WriteLn(Format('    Expected: %s', [LockIntegrity]));
-            WriteLn(Format('    Got:      %s', [ActualIntegrity]));
+            WriteLn(Format('  [DANGER - TAMPERING DETECTED] Package "%s" commit has been modified!', [Dep.Name]));
+            WriteLn(Format('    Commit recorded in lockfile: %s', [Copy(LockCommit, 1, 10)]));
+            WriteLn(Format('    Commit found on disk:       %s', [Copy(CurrentCommit, 1, 10)]));
+          end
+          else if (Pos('sha256-', LockIntegrity) = 1) and DirectoryExists(LocalDepDir) then
+          begin
+            ActualIntegrity := 'sha256-' + LowerCase(ComputePackageChecksum(LocalDepDir));
+            if ActualIntegrity <> LockIntegrity then
+            begin
+              Inc(TamperCount);
+              WriteLn(Format('  [DANGER - TAMPERING DETECTED] Package "%s" files modified on disk!', [Dep.Name]));
+              WriteLn(Format('    Expected: %s', [LockIntegrity]));
+              WriteLn(Format('    Got:      %s', [ActualIntegrity]));
+            end
+            else
+              WriteLn(Format('  [OK] %s: Commit %s + SHA-256 intact (Secure TLS: %s)', [Dep.Name, Copy(CurrentCommit, 1, 10), BoolToStr(IsTls, 'Yes', 'No')]));
           end
           else
-            WriteLn(Format('  [OK] %s: Commit %s + SHA-256 intact (Secure TLS: %s)', [Dep.Name, Copy(CurrentCommit, 1, 10), BoolToStr(IsTls, 'Yes', 'No')]));
+            WriteLn(Format('  [OK] %s: Commit %s verified intact (Secure TLS: %s)', [Dep.Name, Copy(CurrentCommit, 1, 10), BoolToStr(IsTls, 'Yes', 'No')]));
         end
-        else
-          WriteLn(Format('  [OK] %s: Commit %s verified intact (Secure TLS: %s)', [Dep.Name, Copy(CurrentCommit, 1, 10), BoolToStr(IsTls, 'Yes', 'No')]));
-      end
-      else if Dep.Path <> '' then
-      begin
-        WriteLn(Format('  [OK] %s: Local dependency at "%s" (Trusted local source)', [Dep.Name, Dep.Path]));
-      end
-      else
-      begin
-        if not HasLock then
+        else if Dep.IsWorkspace then
         begin
-          Inc(WarningsCount);
-          WriteLn(Format('  [WARNING] Registry package "%s" is not recorded in "delsafe.lock".', [Dep.Name]));
+          if Dep.Path <> '' then
+            WriteLn(Format('  [OK] %s: Workspace member linked at "%s" (Trusted workspace source)', [Dep.Name, Dep.Path]))
+          else
+            WriteLn(Format('  [WARNING] %s: Workspace dependency could not resolve a matching workspace member.', [Dep.Name]));
         end
-        else if not DirectoryExists(LocalDepDir) then
+        else if Dep.Path <> '' then
         begin
-          Inc(WarningsCount);
-          WriteLn(Format('  [WARNING] Registry package "%s" is not installed under ".delsafe/deps/%s". Run "delsafec build" to restore.', [Dep.Name, Dep.Name]));
-        end
-        else if (Pos('sha256-', LockIntegrity) <> 1) then
-        begin
-          Inc(WarningsCount);
-          WriteLn(Format('  [WARNING] Registry package "%s" has placeholder/missing integrity ("%s"). Run "delsafec pkg update".', [Dep.Name, LockIntegrity]));
+          WriteLn(Format('  [OK] %s: Local dependency at "%s" (Trusted local source)', [Dep.Name, Dep.Path]));
         end
         else
         begin
-          ActualIntegrity := 'sha256-' + LowerCase(ComputePackageChecksum(LocalDepDir));
-          if ActualIntegrity <> LockIntegrity then
+          if not HasLock then
           begin
-            Inc(TamperCount);
-            WriteLn(Format('  [DANGER - TAMPERING DETECTED] Registry package "%s" files modified on disk!', [Dep.Name]));
-            WriteLn(Format('    Expected: %s', [LockIntegrity]));
-            WriteLn(Format('    Got:      %s', [ActualIntegrity]));
+            Inc(WarningsCount);
+            WriteLn(Format('  [WARNING] Registry package "%s" is not recorded in "delsafe.lock".', [Dep.Name]));
+          end
+          else if not DirectoryExists(LocalDepDir) then
+          begin
+            Inc(WarningsCount);
+            WriteLn(Format('  [WARNING] Registry package "%s" is not installed under ".delsafe/deps/%s". Run "delsafec build" to restore.', [Dep.Name, Dep.Name]));
+          end
+          else if (Pos('sha256-', LockIntegrity) <> 1) then
+          begin
+            Inc(WarningsCount);
+            WriteLn(Format('  [WARNING] Registry package "%s" has placeholder/missing integrity ("%s"). Run "delsafec pkg update".', [Dep.Name, LockIntegrity]));
           end
           else
-            WriteLn(Format('  [OK] %s@%s: %s verified intact', [Dep.Name, LockCommit, Copy(LockIntegrity, 1, 23) + '...']));
+          begin
+            ActualIntegrity := 'sha256-' + LowerCase(ComputePackageChecksum(LocalDepDir));
+            if ActualIntegrity <> LockIntegrity then
+            begin
+              Inc(TamperCount);
+              WriteLn(Format('  [DANGER - TAMPERING DETECTED] Registry package "%s" files modified on disk!', [Dep.Name]));
+              WriteLn(Format('    Expected: %s', [LockIntegrity]));
+              WriteLn(Format('    Got:      %s', [ActualIntegrity]));
+            end
+            else
+              WriteLn(Format('  [OK] %s@%s: %s verified intact', [Dep.Name, LockCommit, Copy(LockIntegrity, 1, 23) + '...']));
+          end;
         end;
       end;
     end;
 
-    // 3. Transitive SemVer conflict detection
+    // 3. Transitive SemVer conflict detection across all audited configs
     Conflicts := TStringList.Create;
     try
-      if CheckTransitiveSemVerConflicts(Config, Conflicts) then
+      for CIdx := 0 to High(AuditCfgs) do
       begin
-        WriteLn('');
-        for I := 0 to Conflicts.Count - 1 do
+        if CheckTransitiveSemVerConflicts(AuditCfgs[CIdx], Conflicts) then
         begin
-          Inc(TamperCount);
-          WriteLn('  [SEMVER CONFLICT] ' + Conflicts[I]);
+          WriteLn('');
+          for I := 0 to Conflicts.Count - 1 do
+          begin
+            Inc(TamperCount);
+            WriteLn('  [SEMVER CONFLICT] ' + Conflicts[I]);
+          end;
         end;
       end;
     finally
@@ -2248,7 +2781,7 @@ begin
 
     WriteLn('');
     WriteLn('--------------------------------------------------------');
-    WriteLn(Format(' Results: %d packages audited | %d security/conflict issues | %d warnings', [Length(Config.Dependencies), TamperCount, WarningsCount]));
+    WriteLn(Format(' Results: %d packages audited | %d security/conflict issues | %d warnings', [TotalDeps, TamperCount, WarningsCount]));
     if (TamperCount = 0) and (WarningsCount = 0) then
       WriteLn(' Status: SECURE ENVIRONMENT (DelSafe Verified)')
     else if TamperCount > 0 then
@@ -2264,30 +2797,24 @@ begin
   end;
 end;
 
-procedure HandleProjectList();
+procedure PrintSingleProjectDeps(const Cfg: TDelSafeProjectConfig; const HeaderLabel: string);
 var
-  Config: TDelSafeProjectConfig;
   I: Integer;
   Dep: TDelSafeDependency;
   Origem: string;
 begin
-  if not LoadProjectConfig(Config) then
-    raise Exception.Create('No DelSafe project ("delsafe.json") found in the current directory.');
-
-  WriteLn('========================================================');
-  WriteLn(Format('  Project Dependencies: "%s" (v%s)', [Config.Name, Config.Version]));
-  WriteLn('========================================================');
-  if Length(Config.Dependencies) = 0 then
-  begin
-    WriteLn('  No dependencies installed.');
-    WriteLn('  Tip: Use "delsafec pkg add <package>" to add one.');
-  end
+  if HeaderLabel <> '' then
+    WriteLn(HeaderLabel);
+  if Length(Cfg.Dependencies) = 0 then
+    WriteLn('  No dependencies declared.')
   else
   begin
-    for I := 0 to High(Config.Dependencies) do
+    for I := 0 to High(Cfg.Dependencies) do
     begin
-      Dep := Config.Dependencies[I];
-      if Dep.GitUrl <> '' then
+      Dep := Cfg.Dependencies[I];
+      if Dep.IsWorkspace then
+        Origem := 'Workspace: ' + Dep.Path
+      else if Dep.GitUrl <> '' then
         Origem := 'Git: ' + Dep.GitUrl + ' (' + Dep.Version + ')'
       else if Dep.Path <> '' then
         Origem := 'Local: ' + Dep.Path
@@ -2297,21 +2824,70 @@ begin
       WriteLn(Format('  • %-18s -> %s', [Dep.Name, Origem]));
     end;
   end;
-  if Length(Config.SystemLibs) > 0 then
+  if Length(Cfg.SystemLibs) > 0 then
   begin
     WriteLn('');
-    WriteLn('System C Libraries (pkg-config / MSYS2 / vcpkg):');
-    for I := 0 to High(Config.SystemLibs) do
-      WriteLn('  • ', Config.SystemLibs[I]);
-    if Config.VcpkgTriplet <> '' then
-      WriteLn('  vcpkg_triplet: ', Config.VcpkgTriplet);
+    WriteLn('  System C Libraries (pkg-config / MSYS2 / vcpkg):');
+    for I := 0 to High(Cfg.SystemLibs) do
+      WriteLn('    • ', Cfg.SystemLibs[I]);
+    if Cfg.VcpkgTriplet <> '' then
+      WriteLn('    vcpkg_triplet: ', Cfg.VcpkgTriplet);
   end;
-  if Length(Config.PascalPackages) > 0 then
+  if Length(Cfg.PascalPackages) > 0 then
   begin
     WriteLn('');
-    WriteLn('Free Pascal Packages (fppkg / Lazarus OPM):');
-    for I := 0 to High(Config.PascalPackages) do
-      WriteLn('  • ', Config.PascalPackages[I]);
+    WriteLn('  Free Pascal Packages (fppkg / Lazarus OPM):');
+    for I := 0 to High(Cfg.PascalPackages) do
+      WriteLn('    • ', Cfg.PascalPackages[I]);
+  end;
+end;
+
+procedure HandleProjectList();
+var
+  Config, MemberCfg: TDelSafeProjectConfig;
+  MemberDirs: TStringList;
+  I: Integer;
+  RelDir: string;
+begin
+  if not LoadProjectConfig(Config) then
+    raise Exception.Create('No DelSafe project ("delsafe.json") found in the current directory.');
+
+  WriteLn('========================================================');
+  if Config.HasWorkspace then
+  begin
+    MemberDirs := TStringList.Create;
+    try
+      ResolveWorkspaceMembers(Config, MemberDirs, False);
+      WriteLn(Format('  Workspace Members (%d) in "%s"', [MemberDirs.Count, Config.RootDir]));
+      WriteLn('========================================================');
+      if not Config.IsVirtualWorkspace then
+      begin
+        PrintSingleProjectDeps(Config, Format('[Root Package: %s (v%s)]', [Config.Name, Config.Version]));
+        WriteLn('');
+      end;
+      for I := 0 to MemberDirs.Count - 1 do
+      begin
+        RelDir := StringReplace(ExtractRelativePath(IncludeTrailingPathDelimiter(Config.RootDir), MemberDirs[I]), '\', '/', [rfReplaceAll]);
+        if LoadProjectConfigFromFile(MemberDirs[I] + PathDelim + 'delsafe.json', MemberCfg) then
+          PrintSingleProjectDeps(MemberCfg, Format('[Member %d/%d: %s v%s (%s, type=%s)]',
+            [I + 1, MemberDirs.Count, MemberCfg.Name, MemberCfg.Version, RelDir, MemberCfg.ProjectType]));
+        WriteLn('');
+      end;
+    finally
+      MemberDirs.Free;
+    end;
+  end
+  else
+  begin
+    WriteLn(Format('  Project Dependencies: "%s" (v%s)', [Config.Name, Config.Version]));
+    WriteLn('========================================================');
+    if (Length(Config.Dependencies) = 0) and (Length(Config.SystemLibs) = 0) and (Length(Config.PascalPackages) = 0) then
+    begin
+      WriteLn('  No dependencies installed.');
+      WriteLn('  Tip: Use "delsafec pkg add <package>" to add one.');
+    end
+    else
+      PrintSingleProjectDeps(Config, '');
   end;
   WriteLn('========================================================');
 end;
@@ -2336,12 +2912,79 @@ begin
   WriteLn('========================================================');
 end;
 
+procedure CleanSingleProjectDirs(const ProjDir: string; HasCfg: Boolean; const Cfg: TDelSafeProjectConfig);
+var
+  GenDir, BinDir, CustomDir: string;
+begin
+  GenDir := ProjDir + PathDelim + 'generated';
+  if DirectoryExists(GenDir) then
+  begin
+    DeleteDirectoryTree(GenDir);
+    WriteLn('  - generated/ ... [REMOVED]');
+  end
+  else
+    WriteLn('  - generated/ ... [ALREADY CLEAN]');
+
+  BinDir := ProjDir + PathDelim + 'bin';
+  if DirectoryExists(BinDir) then
+  begin
+    DeleteDirectoryTree(BinDir);
+    WriteLn('  - bin/       ... [REMOVED]');
+  end
+  else
+    WriteLn('  - bin/       ... [ALREADY CLEAN]');
+
+  if HasCfg then
+  begin
+    if (Cfg.Outputs.PascalSrcDir <> '') and (Pos('src', LowerCase(Cfg.Outputs.PascalSrcDir)) = 0) then
+    begin
+      CustomDir := ProjDir + PathDelim + Cfg.Outputs.PascalSrcDir;
+      if DirectoryExists(CustomDir) then
+      begin
+        DeleteDirectoryTree(CustomDir);
+        WriteLn('  • ' + Cfg.Outputs.PascalSrcDir + ' ... [REMOVED]');
+      end;
+    end;
+
+    if (Cfg.Outputs.PascalUnitDir <> '') and (Pos('src', LowerCase(Cfg.Outputs.PascalUnitDir)) = 0) then
+    begin
+      CustomDir := ProjDir + PathDelim + Cfg.Outputs.PascalUnitDir;
+      if DirectoryExists(CustomDir) then
+      begin
+        DeleteDirectoryTree(CustomDir);
+        WriteLn('  • ' + Cfg.Outputs.PascalUnitDir + ' ... [REMOVED]');
+      end;
+    end;
+
+    if (Cfg.Outputs.CSrcDir <> '') and (Pos('src', LowerCase(Cfg.Outputs.CSrcDir)) = 0) then
+    begin
+      CustomDir := ProjDir + PathDelim + Cfg.Outputs.CSrcDir;
+      if DirectoryExists(CustomDir) then
+      begin
+        DeleteDirectoryTree(CustomDir);
+        WriteLn('  • ' + Cfg.Outputs.CSrcDir + ' ... [REMOVED]');
+      end;
+    end;
+
+    if (Cfg.Outputs.BinDir <> '') and (Cfg.Outputs.BinDir <> 'bin') and (Pos('src', LowerCase(Cfg.Outputs.BinDir)) = 0) then
+    begin
+      CustomDir := ProjDir + PathDelim + Cfg.Outputs.BinDir;
+      if DirectoryExists(CustomDir) then
+      begin
+        DeleteDirectoryTree(CustomDir);
+        WriteLn('  • ' + Cfg.Outputs.BinDir + ' ... [REMOVED]');
+      end;
+    end;
+  end;
+end;
+
 procedure HandleProjectClean();
 var
-  RootDir, Dummy: string;
-  GenDir, BinDir, BuildCacheDir, CustomDir: string;
-  Config: TDelSafeProjectConfig;
-  HasConfig: Boolean;
+  RootDir, Dummy, BuildCacheDir, LockRoot: string;
+  Config, MemberCfg: TDelSafeProjectConfig;
+  MemberDirs: TStringList;
+  HasConfig, HasMemberCfg: Boolean;
+  I: Integer;
 begin
   if not FindProjectRoot(RootDir, Dummy) then
     RootDir := GetCurrentDir;
@@ -2353,68 +2996,35 @@ begin
   WriteLn('========================================================');
   WriteLn('Cleaning build artifacts in: ' + RootDir);
 
-  GenDir := RootDir + PathDelim + 'generated';
-  if DirectoryExists(GenDir) then
+  if HasConfig and Config.HasWorkspace then
   begin
-    DeleteDirectoryTree(GenDir);
-    WriteLn('  - generated/ ... [REMOVED]');
+    if not Config.IsVirtualWorkspace then
+      CleanSingleProjectDirs(Config.RootDir, True, Config);
+
+    MemberDirs := TStringList.Create;
+    try
+      ResolveWorkspaceMembers(Config, MemberDirs, False);
+      for I := 0 to MemberDirs.Count - 1 do
+      begin
+        HasMemberCfg := LoadProjectConfigFromFile(MemberDirs[I] + PathDelim + 'delsafe.json', MemberCfg);
+        WriteLn(Format('Cleaning workspace member "%s":', [MemberCfg.Name]));
+        CleanSingleProjectDirs(MemberDirs[I], HasMemberCfg, MemberCfg);
+      end;
+    finally
+      MemberDirs.Free;
+    end;
+    LockRoot := Config.RootDir;
   end
   else
-    WriteLn('  - generated/ ... [ALREADY CLEAN]');
-
-  BinDir := RootDir + PathDelim + 'bin';
-  if DirectoryExists(BinDir) then
   begin
-    DeleteDirectoryTree(BinDir);
-    WriteLn('  - bin/       ... [REMOVED]');
-  end
-  else
-    WriteLn('  - bin/       ... [ALREADY CLEAN]');
-
-  if HasConfig then
-  begin
-    if (Config.Outputs.PascalSrcDir <> '') and (Pos('src', LowerCase(Config.Outputs.PascalSrcDir)) = 0) then
-    begin
-      CustomDir := RootDir + PathDelim + Config.Outputs.PascalSrcDir;
-      if DirectoryExists(CustomDir) then
-      begin
-        DeleteDirectoryTree(CustomDir);
-        WriteLn('  • ' + Config.Outputs.PascalSrcDir + ' ... [REMOVED]');
-      end;
-    end;
-
-    if (Config.Outputs.PascalUnitDir <> '') and (Pos('src', LowerCase(Config.Outputs.PascalUnitDir)) = 0) then
-    begin
-      CustomDir := RootDir + PathDelim + Config.Outputs.PascalUnitDir;
-      if DirectoryExists(CustomDir) then
-      begin
-        DeleteDirectoryTree(CustomDir);
-        WriteLn('  • ' + Config.Outputs.PascalUnitDir + ' ... [REMOVED]');
-      end;
-    end;
-
-    if (Config.Outputs.CSrcDir <> '') and (Pos('src', LowerCase(Config.Outputs.CSrcDir)) = 0) then
-    begin
-      CustomDir := RootDir + PathDelim + Config.Outputs.CSrcDir;
-      if DirectoryExists(CustomDir) then
-      begin
-        DeleteDirectoryTree(CustomDir);
-        WriteLn('  • ' + Config.Outputs.CSrcDir + ' ... [REMOVED]');
-      end;
-    end;
-
-    if (Config.Outputs.BinDir <> '') and (Config.Outputs.BinDir <> 'bin') and (Pos('src', LowerCase(Config.Outputs.BinDir)) = 0) then
-    begin
-      CustomDir := RootDir + PathDelim + Config.Outputs.BinDir;
-      if DirectoryExists(CustomDir) then
-      begin
-        DeleteDirectoryTree(CustomDir);
-        WriteLn('  • ' + Config.Outputs.BinDir + ' ... [REMOVED]');
-      end;
-    end;
+    CleanSingleProjectDirs(RootDir, HasConfig, Config);
+    if HasConfig then
+      LockRoot := GetEffectiveBuildCacheRoot(Config)
+    else
+      LockRoot := RootDir;
   end;
 
-  BuildCacheDir := RootDir + PathDelim + '.delsafe' + PathDelim + 'cache' + PathDelim + 'build';
+  BuildCacheDir := LockRoot + PathDelim + '.delsafe' + PathDelim + 'cache' + PathDelim + 'build';
   if DirectoryExists(BuildCacheDir) then
   begin
     DeleteDirectoryTree(BuildCacheDir);

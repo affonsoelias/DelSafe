@@ -523,9 +523,11 @@ end;
 
 function GetBuildCachePath(const BaseDir, SourceFile, TargetBackend: string): string;
 var
-  SafeName: string;
+  SafeName, SrcKey: string;
 begin
-  SafeName := ChangeFileExt(ExtractFileName(SourceFile), '') + '_' + LowerCase(TargetBackend) + '.cache.json';
+  SrcKey := Copy(SHA256String(LowerCase(ExpandFileName(SourceFile))), 1, 8);
+  SafeName := ChangeFileExt(ExtractFileName(SourceFile), '') + '_' + SrcKey + '_' +
+              LowerCase(TargetBackend) + '.cache.json';
   Result := GetBuildCacheDir(BaseDir) + PathDelim + SafeName;
 end;
 

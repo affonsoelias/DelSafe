@@ -164,17 +164,36 @@ function startLSPServer(context) {
         });
 
         // Send 'initialize' request
+        const folders = (vscode.workspace.workspaceFolders || []).map(f => ({
+            uri: f.uri.toString(),
+            name: f.name
+        }));
         sendLSP({
             jsonrpc: '2.0',
             id: reqId++,
             method: 'initialize',
             params: {
                 processId: process.pid,
+                rootUri: folders.length > 0 ? folders[0].uri : null,
+                workspaceFolders: folders,
                 capabilities: {
+                    workspace: {
+                        symbol: { dynamicRegistration: false }
+                    },
                     textDocument: {
                         completion: {},
                         hover: {},
                         definition: {},
+                        references: {},
+                        inlayHint: {},
+                        signatureHelp: {
+                            signatureInformation: {
+                                parameterInformation: { labelOffsetSupport: false }
+                            }
+                        },
+                        semanticTokens: {
+                            requests: { full: true }
+                        },
                         documentSymbol: { hierarchicalDocumentSymbolSupport: true }
                     }
                 }
@@ -479,6 +498,127 @@ function activate(context) {
                         }
                     }
                     return action;
+                });
+            }
+        }),
+
+        // Find All References provider (Shift+F12)
+        vscode.languages.registerReferenceProvider('delsafe', {
+            async provideReferences(document, position, context) {
+                const res = await requestLSP('textDocument/references', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character },
+                    context: { includeDeclaration: context ? context.includeDeclaration : true }
+                });
+
+                if (!Array.isArray(res)) return [];
+                return res.map(loc => new vscode.Location(
+                    vscode.Uri.parse(loc.uri),
+                    new vscode.Range(
+                        loc.range.start.line,
+                        loc.range.start.character,
+                        loc.range.end.line,
+                        loc.range.end.character
+                    )
+                ));
+            }
+        }),
+
+        // Inlay Hints provider (inferred types and borrow/take parameter hints)
+        vscode.languages.registerInlayHintsProvider('delsafe', {
+            async provideInlayHints(document, range) {
+                const res = await requestLSP('textDocument/inlayHint', {
+                    textDocument: { uri: document.uri.toString() },
+                    range: {
+                        start: { line: range.start.line, character: range.start.character },
+                        end: { line: range.end.line, character: range.end.character }
+                    }
+                });
+
+                if (!Array.isArray(res)) return [];
+                return res.map(h => {
+                    const kind = h.kind === 1
+                        ? vscode.InlayHintKind.Type
+                        : vscode.InlayHintKind.Parameter;
+                    const ih = new vscode.InlayHint(
+                        new vscode.Position(h.position.line, h.position.character),
+                        typeof h.label === 'string' ? h.label : String(h.label || ''),
+                        kind
+                    );
+                    ih.paddingLeft = Boolean(h.paddingLeft);
+                    ih.paddingRight = Boolean(h.paddingRight);
+                    if (h.tooltip && h.tooltip.value) {
+                        ih.tooltip = new vscode.MarkdownString(h.tooltip.value);
+                    }
+                    return ih;
+                });
+            }
+        }),
+
+        // Signature Help provider (Ctrl+Shift+Space / parameter hints)
+        vscode.languages.registerSignatureHelpProvider('delsafe', {
+            async provideSignatureHelp(document, position) {
+                const res = await requestLSP('textDocument/signatureHelp', {
+                    textDocument: { uri: document.uri.toString() },
+                    position: { line: position.line, character: position.character }
+                });
+
+                if (!res || !Array.isArray(res.signatures) || res.signatures.length === 0) return null;
+                const sh = new vscode.SignatureHelp();
+                sh.activeSignature = res.activeSignature || 0;
+                sh.activeParameter = res.activeParameter || 0;
+                sh.signatures = res.signatures.map(s => {
+                    const si = new vscode.SignatureInformation(
+                        s.label,
+                        s.documentation && s.documentation.value
+                            ? new vscode.MarkdownString(s.documentation.value)
+                            : undefined
+                    );
+                    si.parameters = (s.parameters || []).map(p => new vscode.ParameterInformation(p.label));
+                    return si;
+                });
+                return sh;
+            }
+        }, '(', ','),
+
+        // Semantic Tokens provider (full-document compiler-backed highlighting)
+        vscode.languages.registerDocumentSemanticTokensProvider('delsafe', {
+            async provideDocumentSemanticTokens(document) {
+                const res = await requestLSP('textDocument/semanticTokens/full', {
+                    textDocument: { uri: document.uri.toString() }
+                });
+
+                if (!res || !Array.isArray(res.data)) return new vscode.SemanticTokens(new Uint32Array(0));
+                return new vscode.SemanticTokens(new Uint32Array(res.data));
+            }
+        }, new vscode.SemanticTokensLegend(
+            [
+                'keyword', 'type', 'struct', 'enum', 'enumMember', 'interface',
+                'function', 'method', 'parameter', 'variable', 'property',
+                'number', 'string', 'operator', 'namespace', 'modifier'
+            ],
+            ['declaration', 'readonly', 'defaultLibrary', 'modification']
+        )),
+
+        // Workspace Symbol provider (Ctrl+T)
+        vscode.languages.registerWorkspaceSymbolProvider({
+            async provideWorkspaceSymbols(query) {
+                const res = await requestLSP('workspace/symbol', { query: query || '' });
+                if (!Array.isArray(res)) return [];
+                return res.map(sym => {
+                    const kind = Math.max(0, Math.min(25, ((sym.kind || 13) - 1)));
+                    const loc = sym.location && sym.location.range
+                        ? new vscode.Location(
+                            vscode.Uri.parse(sym.location.uri),
+                            new vscode.Range(
+                                sym.location.range.start.line,
+                                sym.location.range.start.character,
+                                sym.location.range.end.line,
+                                sym.location.range.end.character
+                            )
+                        )
+                        : undefined;
+                    return new vscode.SymbolInformation(sym.name, kind, sym.containerName || '', loc);
                 });
             }
         })

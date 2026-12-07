@@ -12,7 +12,9 @@ This extension adds full first-class support for the **DelSafe** programming lan
    - **Quick-Fix Code Actions (`Ctrl + .`)**: Live compiler `TDiagEdit` fixes (`take` -> `borrow`, `.Clone()`, `let` -> `var`, `unsafe` wrapping, typed `end` closers, unused-import removal, and `std.*` auto-imports).
    - **Smart Autocompletion (`Ctrl + Space`)**: Keywords, ownership modifiers, primitive types, monads, and local symbols (`@cfg`-aware).
    - **Hover & Document Outline**: Function signatures, inferred types, ownership semantics tooltips, and `textDocument/documentSymbol` outline navigation.
-   - **Go to Definition (`F12`)**: Instant single-file and cross-module navigation via `TASTModule.ModuleFiles`.
+   - **Go to Definition (`F12`) & Find All References (`Shift + F12`)**: Cross-module navigation via `TASTModule.ModuleFiles`, workspace-wide reference search, and routine-scoped local variable reference lookup.
+   - **Inlay Hints, Signature Help & Semantic Tokens**: Inferred `: Type` variable hints, `borrow`/`take`/`mut borrow` parameter cues (UFCS-aware), live `(` / `,` parameter signature help, and compiler-backed semantic token highlighting (`16` token types / `4` modifiers).
+   - **Workspace Symbol Search (`Ctrl + T`)**: Fast project-wide symbol jump across both open and unopened `.dels` workspace files.
 2. **Full Syntax Highlighting (TextMate Grammar `v1.0.1`):**
    - Distinct block highlighting separating `begin` / outer `end` (yellow `#FFD700`) from inner typed `end` closers (red `#F44747`), with scoped `()`/`[]` bracket pair matching.
    - Dedicated highlighting for ownership modifiers (`borrow`, `take`, `mut`).

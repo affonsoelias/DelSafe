@@ -413,6 +413,7 @@ type
   public
     Name: string;
     TypeName: string;
+    HasExplicitType: Boolean;
     InitialExpr: TASTExpr;
     IsMutable: Boolean;
     ExpectedTupleArity: Integer;
@@ -1716,6 +1717,7 @@ begin
   inherited Create(ALine, ACol);
   Name := AName;
   TypeName := ATypeName;
+  HasExplicitType := ATypeName <> '';
   InitialExpr := AInit;
   IsMutable := AMut;
   ExpectedTupleArity := 0;
@@ -2607,6 +2609,7 @@ begin
     if Assigned(TASTVarDecl(Node).InitialExpr) then
       InitNode := TASTExpr(CloneASTNode(TASTVarDecl(Node).InitialExpr));
     Result := TASTVarDecl.Create(Node.Line, Node.Col, TASTVarDecl(Node).Name, TASTVarDecl(Node).TypeName, InitNode, TASTVarDecl(Node).IsMutable);
+    TASTVarDecl(Result).HasExplicitType := TASTVarDecl(Node).HasExplicitType;
     TASTVarDecl(Result).ExpectedTupleArity := TASTVarDecl(Node).ExpectedTupleArity;
     Exit;
   end;

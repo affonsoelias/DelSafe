@@ -570,6 +570,10 @@ You can also specify these flags directly on the CLI:
 - `--vcpkg-triplet=<triplet>`: Select the `vcpkg` triplet (`x64-mingw-dynamic`, `x64-windows`, `x64-linux`, `arm64-linux`, `arm64-osx`), overriding `delsafe.json` (`"vcpkg_triplet"`).
 - `--fpc-pkg=<pkg>`: Include Free Pascal package units (`fppkg` / Lazarus OPM / `.lpk` XML / Boss `boss.json`).
 - `--bundle-dlls` / `--no-bundle-dlls`: Control automatic transitive MSYS2/`vcpkg` DLL bundling next to Windows binaries (default: enabled).
+- `-p <member>` / `--package=<member>` & `--workspace` (`--all`): Scope `build`, `run`, or `test` to a single workspace member or build all workspace members instead of only `default_members`.
+
+### Multi-Package Workspaces (`workspace` in root `delsafe.json`)
+A root `delsafe.json` can define `"workspace": { "members": ["crates/*"], "default_members": [...], "exclude": [...] }` and members can depend on siblings via `{ "workspace": true }`. `delsafec build`, `run`, `test`, `clean`, and `pkg` commands automatically share the root `delsafe.lock`, `.delsafe/deps/`, and `.delsafe/cache/build/` cache while building members in topological dependency order.
 
 ### `delsafec pkg <subcommand>`
 Built-in DelSafe package manager:
@@ -616,7 +620,7 @@ delsafec fix src/main.dels
 - `--no-color`: Disables ANSI terminal colors in diagnostic snippets (also honors `NO_COLOR=1`).
 
 ### `delsafec lsp` (or `--lsp`)
-Starts the built-in **Language Server Protocol (LSP)** server, providing completions, hover docs, cross-module go-to-definition (`F12`), Document Outline (`textDocument/documentSymbol`), IDE quick-fixes (`textDocument/codeAction`), and real-time `@cfg`-aware diagnostics for VS Code and compatible editors.
+Starts the built-in **Language Server Protocol (LSP)** server, providing completions, hover docs, cross-module go-to-definition (`F12`), cross-file and local-scoped references (`Shift+F12`), inlay hints (inferred variable types and `borrow`/`take`/`mut borrow` parameter cues), signature help (`(`, `,`), full-document semantic tokens, workspace symbols (`Ctrl+T`), Document Outline (`textDocument/documentSymbol`), safe rename (`F2`), formatting (`Shift+Alt+F`), IDE quick-fixes (`textDocument/codeAction`), and real-time `@cfg`-aware diagnostics for VS Code and compatible editors.
 
 ### `delsafec --emit-json-diag`
 Runs the compiler emitting structured JSON diagnostics (`schema_version: "2.0"`) with multi-span annotations, notes, help text, and `MachineApplicable` edits designed for AI agents and IDE tooling (`--max-errors=N` supported):

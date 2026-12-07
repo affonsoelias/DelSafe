@@ -226,3 +226,37 @@ Before publishing, `delsafec pkg publish` validates:
 
 **Ecosystem CI Verification:**
 PRs submitted to `delsafe-ecosystem` are automatically verified on Linux and Windows using [`scripts/verify_registry_entry.py`](../../scripts/verify_registry_entry.py) and [`.github/workflows/verify-registry-pr.yml`](../ecosystem/verify-registry-pr.yml) (schema validation, tag clone / tarball extraction, bit-for-bit SHA-256 verification, `--check-only`, and `delsafec test --target=all`).
+
+---
+
+## 5. Multi-Package Workspaces
+
+Monorepos and multi-crate projects can declare a `"workspace"` block in the root `delsafe.json` (either as a virtual workspace without an `"entry"`, or alongside a root package):
+
+```json
+{
+  "workspace": {
+    "members": ["crates/*"],
+    "default_members": ["crates/cli_app"],
+    "exclude": ["crates/experimental"]
+  }
+}
+```
+
+Sibling crates reference each other with `{ "workspace": true }` inside `"dependencies"`:
+
+```json
+{
+  "name": "cli_app",
+  "version": "0.1.0",
+  "type": "bin",
+  "entry": "src/main.dels",
+  "dependencies": {
+    "mathlib": { "workspace": true }
+  }
+}
+```
+
+- **Topological Build & Shared Cache:** `delsafec build` resolves single-star globs (`crates/*`), filters `exclude` entries, sorts members in dependency order, and stores per-file hashed incremental caches under `<workspace_root>/.delsafe/cache/build/`.
+- **Unified Lockfile & Deps:** `delsafec pkg add`, `remove`, `update`, `audit`, and `list` synchronize a single `<workspace_root>/delsafe.lock` and `<workspace_root>/.delsafe/deps/`.
+- **Filtering & Testing:** Pass `-p <member>` / `--package=<member>` (or `--workspace` / `--all` to override `default_members`) to `delsafec build`, `delsafec run`, and `delsafec test` (including `--target=all` and `--diff`). Running `delsafec clean` removes artifacts across all members and the shared build cache.

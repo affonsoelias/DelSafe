@@ -57,9 +57,9 @@ Begin
   WriteLn('Usage: delsafec <command | file.dels> [options]');
   WriteLn('');
   WriteLn('Build and Execution Commands:');
-  WriteLn('  build             Compile the current project based on the delsafe.json manifest');
-  WriteLn('  run               Compile and immediately run the project binary');
-  WriteLn('  test [filter]     Run unit tests (--target=pascal|c|all, --both)');
+  WriteLn('  build             Compile the current project or workspace (-p <member>, --workspace)');
+  WriteLn('  run               Compile and immediately run the project binary (-p <member>)');
+  WriteLn('  test [filter]     Run unit tests (--target=pascal|c|all, --both, -p <member>, --workspace)');
   WriteLn('  bench [filter]    Run benchmark suite (--compare to compare backends)');
   WriteLn('  profile <file>    Run profiling and memory audit (--runs=N, --json)');
   WriteLn('  fuzz <file.dels>  Build and run C99 fuzz harness (--replay, --corpus=<dir>, --time=N)');
@@ -293,6 +293,8 @@ Var
   GlobalLastDiagnostics: TDiagnosticsBag = nil;
   GlobalLastSourceFile: string = '';
   GlobalLastSourceText: string = '';
+  GlobalBuildCacheRoot: string = '';
+  GlobalWorkspaceRoot: string = '';
 
 Function ShouldUseColor: Boolean;
 Begin
@@ -384,6 +386,45 @@ Begin
   If GlobalExtraCFlags = nil Then GlobalExtraCFlags := TStringList.Create;
   If GlobalSystemLibs = nil Then GlobalSystemLibs := TStringList.Create;
   If GlobalPascalPackages = nil Then GlobalPascalPackages := TStringList.Create;
+End;
+
+Procedure ResetGlobalPathsForProjectBuild;
+Begin
+  InitGlobalPaths;
+  GlobalIncludePaths.Clear;
+  GlobalPascalUnitPaths.Clear;
+  GlobalCSources.Clear;
+  GlobalLibDirs.Clear;
+  GlobalLibs.Clear;
+  GlobalSharedLibs.Clear;
+  GlobalExtraCFlags.Clear;
+  GlobalSystemLibs.Clear;
+  GlobalPascalPackages.Clear;
+  GlobalBundleDlls := True;
+  GlobalOutBinDir := '';
+  GlobalOutPascalSrcDir := '';
+  GlobalOutPascalUnitDir := '';
+  GlobalOutCSrcDir := '';
+  GlobalAsUnit := False;
+  GlobalCCompiler := 'gcc';
+  GlobalTargetKind := 'pascal';
+  GlobalTargetExplicit := False;
+  GlobalBackendOverride := '';
+  GlobalTargetOS := '';
+  GlobalTargetArch := '';
+  GlobalTargetTriple := '';
+  GlobalTargetLibc := '';
+  GlobalSysroot := '';
+  GlobalCrossTool := '';
+  GlobalDockerImage := '';
+  GlobalVcpkgTriplet := '';
+  GlobalStaticLink := False;
+  GlobalStaticExplicit := False;
+  GlobalEmitHtmlWrapper := False;
+  GlobalOptionSharedLib := False;
+  GlobalEmitHeader := False;
+  GlobalFreestanding := False;
+  GlobalFreestandingExplicit := False;
 End;
 
 Procedure FreeGlobalPaths;
@@ -800,9 +841,7 @@ Begin
             DepDir := ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig
                       .Dependencies[I].Path)
           Else
-            DepDir := ExpandFileName(ProjConfig.RootDir + PathDelim + '.delsafe'
-                      + PathDelim + 'deps' + PathDelim + ProjConfig.Dependencies
-                      [I].Name);
+            DepDir := GetEffectiveDepsDir(ProjConfig, ProjConfig.Dependencies[I].Name);
 
           Candidate := DepDir + PathDelim + RelPath + '.dels';
           If FileExists(Candidate) Then Exit(Candidate);
@@ -1399,7 +1438,8 @@ Var
   Optimizer: TDelSafeOptimizer;
   ModuleNode: TASTModule;
   GenDir, IntermediateFile, FinalExe: string;
-  BaseProjDir, Dummy, TargetBackendStr, CachePath: string;
+  BaseProjDir, EffCacheRoot, Dummy, TargetBackendStr, CachePath: string;
+  CacheProjCfg: TDelSafeProjectConfig;
   GeneratedCode: string;
   EmitterPas: TDelSafeEmitterPascal;
   EmitterC: TDelSafeEmitterC;
@@ -1466,6 +1506,13 @@ Begin
   If Not FindProjectRoot(BaseProjDir, Dummy) Then
     BaseProjDir := GetCurrentDir;
   BaseProjDir := ExcludeTrailingPathDelimiter(BaseProjDir);
+  If GlobalBuildCacheRoot <> '' Then
+    EffCacheRoot := ExcludeTrailingPathDelimiter(GlobalBuildCacheRoot)
+  Else If FileExists(BaseProjDir + PathDelim + 'delsafe.json') And
+          LoadProjectConfigFromFile(BaseProjDir + PathDelim + 'delsafe.json', CacheProjCfg) Then
+    EffCacheRoot := GetEffectiveBuildCacheRoot(CacheProjCfg)
+  Else
+    EffCacheRoot := BaseProjDir;
 
   If ReleaseMode Then
     TargetBackendStr := EffectiveTarget + '-release'
@@ -1515,7 +1562,7 @@ Begin
   // Early incremental cache check (0 ms rebuild)
   If Incremental And (Not ForceRebuild) And (Not CheckOnly) And (Not DumpASTOnly) And FileExists(FinalExe) Then
   Begin
-    CachePath := GetBuildCachePath(BaseProjDir, SourceFile, TargetBackendStr);
+    CachePath := GetBuildCachePath(EffCacheRoot, SourceFile, TargetBackendStr);
     If FileExists(CachePath) Then
     Begin
       BuildCache := TDelSafeBuildCache.Create;
@@ -1877,7 +1924,7 @@ Begin
   If Success Then
   Begin
     If Incremental Then
-      SaveBuildCache(BaseProjDir, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
+      SaveBuildCache(EffCacheRoot, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
     If GlobalEmitWasmManifest Then
       SaveWasmManifestToFile(ModuleNode, FinalExe, ChangeFileExt(FinalExe, '.wasm.json'));
     If Not SilentBanner Then
@@ -1934,7 +1981,7 @@ Begin
   If Success Then
   Begin
     If Incremental Then
-      SaveBuildCache(BaseProjDir, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
+      SaveBuildCache(EffCacheRoot, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
     If Not SilentBanner Then
     Begin
       WriteLn('');
@@ -2016,7 +2063,7 @@ Begin
     If GlobalBundleDlls And HasTCInfo And (CrossSpec.OS = 'windows') And (Not AsLibrary) And (Not GlobalOptionSharedLib) Then
       BundleMSYS2Dlls(FinalExe, TCInfo, SilentBanner, EffDllNames, ActiveVcpkgBinDir);
     If Incremental Then
-      SaveBuildCache(BaseProjDir, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
+      SaveBuildCache(EffCacheRoot, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
     If EmitHeader Or GlobalEmitHeader Or AsLibrary Or GlobalOptionSharedLib Then
     Begin
       SaveCHeaderToFile(ModuleNode, ChangeFileExt(FinalExe, '.h'));
@@ -2106,7 +2153,7 @@ Begin
       If GlobalBundleDlls And HasTCInfo And (CrossSpec.OS = 'windows') And (Not AsLibrary) And (Not GlobalOptionSharedLib) Then
         BundleMSYS2Dlls(FinalExe, TCInfo, SilentBanner, EffDllNames, ActiveVcpkgBinDir);
       If Incremental Then
-        SaveBuildCache(BaseProjDir, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
+        SaveBuildCache(EffCacheRoot, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
       If EmitHeader Or GlobalEmitHeader Or AsLibrary Or GlobalOptionSharedLib Then
       Begin
         SaveCHeaderToFile(ModuleNode, ChangeFileExt(FinalExe, '.h'));
@@ -2734,6 +2781,11 @@ Begin
   Begin
     RestoreProjectDependencies(ProjConfig);
     BaseDir := ProjConfig.RootDir;
+    If DirectoryExists(ProjConfig.RootDir + PathDelim + 'src') And
+       (GlobalIncludePaths.IndexOf(ExpandFileName(ProjConfig.RootDir + PathDelim + 'src')) < 0) Then
+      GlobalIncludePaths.Add(ExpandFileName(ProjConfig.RootDir + PathDelim + 'src'));
+    If GlobalIncludePaths.IndexOf(ExpandFileName(ProjConfig.RootDir)) < 0 Then
+      GlobalIncludePaths.Add(ExpandFileName(ProjConfig.RootDir));
     For I := 0 To High(ProjConfig.PathsDelSafe) Do
       If ProjConfig.PathsDelSafe[I] <> '' Then
         GlobalIncludePaths.Add(ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsDelSafe[I]));
@@ -4124,6 +4176,253 @@ Begin
     WriteLn('No machine-applicable fixes available.');
 End;
 
+Procedure ExecuteSingleProjectBuildOrRun(Const ProjConfig: TDelSafeProjectConfig;
+                                         IsRunCmd, PrintBannerNow: Boolean);
+Var
+  InputFile, OutputExe: string;
+  OptionCheckOnly, OptionTargetPascal, OptionJSONDiag, OptionIncremental: Boolean;
+  OptionForce, OptionRelease, OptionOptimize, OptionSharedLib, OptionEmitHeader: Boolean;
+  HasCliOutExe, SavedStatic, TargetIsLib: Boolean;
+  SavedOS, SavedArch, SavedTriple, SavedLibc, SavedSysroot, SavedCrossTool, SavedDockerImg, BuildCrossErr: string;
+  BuildCrossSpec: TCrossTargetSpec;
+  TargetEntry, TargetOut, TargetBackend, TargetCC, Arg: string;
+  I, J: Integer;
+Begin
+  If ProjConfig.IsVirtualWorkspace Then
+    raise Exception.CreateFmt('"%s" is a virtual workspace without an executable/library entry point. Use "delsafec build" or "delsafec build -p <member>".', [ProjConfig.ConfigFile]);
+
+  ResetGlobalPathsForProjectBuild;
+  GlobalBuildCacheRoot := GetEffectiveBuildCacheRoot(ProjConfig);
+
+  InputFile := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Entry, '/', PathDelim, [rfReplaceAll]);
+  OutputExe := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Output, '/', PathDelim, [rfReplaceAll]);
+  If ProjConfig.Backend <> '' Then
+    GlobalTargetKind := LowerCase(ProjConfig.Backend)
+  Else
+    GlobalTargetKind := 'pascal';
+  OptionTargetPascal := GlobalTargetKind <> 'c';
+  OptionCheckOnly := False;
+  OptionJSONDiag := False;
+  OptionIncremental := True; // Enabled by default for delsafe.json projects
+  OptionForce := False;
+  OptionRelease := False;
+  OptionOptimize := False;
+  OptionSharedLib := False;
+  OptionEmitHeader := False;
+  RestoreProjectDependencies(ProjConfig);
+
+  // Load paths declared in the 'paths' section of delsafe.json
+  For J := 0 To High(ProjConfig.PathsDelSafe) Do
+    If ProjConfig.PathsDelSafe[J] <> '' Then
+      GlobalIncludePaths.Add(ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsDelSafe[J]));
+  For J := 0 To High(ProjConfig.PathsCIncludes) Do
+    If ProjConfig.PathsCIncludes[J] <> '' Then
+      GlobalIncludePaths.Add(ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsCIncludes[J]));
+  For J := 0 To High(ProjConfig.PathsCSources) Do
+    If ProjConfig.PathsCSources[J] <> '' Then
+      GlobalCSources.Add(ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsCSources[J]));
+  For J := 0 To High(ProjConfig.PathsPascalUnits) Do
+    If ProjConfig.PathsPascalUnits[J] <> '' Then
+      GlobalPascalUnitPaths.Add(ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsPascalUnits[J]));
+  For J := 0 To High(ProjConfig.PathsLibDirs) Do
+    If ProjConfig.PathsLibDirs[J] <> '' Then
+      GlobalLibDirs.Add(ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsLibDirs[J]));
+  For J := 0 To High(ProjConfig.PathsLibs) Do
+    If ProjConfig.PathsLibs[J] <> '' Then
+      AddUniqueLprStr(GlobalLibs, ProjConfig.PathsLibs[J]);
+  For J := 0 To High(ProjConfig.PathsSharedLibs) Do
+    If ProjConfig.PathsSharedLibs[J] <> '' Then
+      AddUniqueLprStr(GlobalSharedLibs, ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsSharedLibs[J]));
+  For J := 0 To High(ProjConfig.SystemLibs) Do
+    AddUniqueLprStr(GlobalSystemLibs, ProjConfig.SystemLibs[J]);
+  For J := 0 To High(ProjConfig.PascalPackages) Do
+    AddUniqueLprStr(GlobalPascalPackages, ProjConfig.PascalPackages[J]);
+  If Not ProjConfig.BundleDlls Then
+    GlobalBundleDlls := False;
+  CollectTransitiveNativeDeps(ProjConfig, GlobalSystemLibs, GlobalPascalPackages,
+                              GlobalIncludePaths, GlobalIncludePaths, GlobalCSources,
+                              GlobalPascalUnitPaths, GlobalLibDirs, GlobalLibs, GlobalSharedLibs);
+
+  // Load output settings declared in the 'outputs' section of delsafe.json
+  If (GlobalOutBinDir = '') And (ProjConfig.Outputs.BinDir <> '') Then
+    GlobalOutBinDir := ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.Outputs.BinDir);
+  If (GlobalOutPascalSrcDir = '') And (ProjConfig.Outputs.PascalSrcDir <> '') Then
+    GlobalOutPascalSrcDir := ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.Outputs.PascalSrcDir);
+  If (GlobalOutPascalUnitDir = '') And (ProjConfig.Outputs.PascalUnitDir <> '') Then
+    GlobalOutPascalUnitDir := ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.Outputs.PascalUnitDir);
+  If (GlobalOutCSrcDir = '') And (ProjConfig.Outputs.CSrcDir <> '') Then
+    GlobalOutCSrcDir := ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.Outputs.CSrcDir);
+  If ProjConfig.Outputs.AsUnit Then
+    GlobalAsUnit := True;
+  If (Not GlobalFreestandingExplicit) And SameText(ProjConfig.Profile, 'freestanding') Then
+    GlobalFreestanding := True;
+
+  // Apply CLI overrides (--target=c, --os=linux, --arch=aarch64, -o, -I, -Fu, etc.)
+  HasCliOutExe := False;
+  I := 2;
+  While I <= ParamCount Do
+  Begin
+    Arg := ParamStr(I);
+    If (Arg = '-p') Or (Arg = '--package') Then
+      Inc(I) // Skip value consumed by workspace member selector
+    Else If (Pos('--package=', Arg) = 1) Or (Arg = '--workspace') Or (Arg = '--all') Then
+      // Consumed by workspace selector
+    Else If ParsePathFlag(Arg, I) Then
+      // Consumed by the path flag
+    Else If Arg = '--target=pascal' Then OptionTargetPascal := True
+    Else If Arg = '--target=c' Then OptionTargetPascal := False
+    Else If Arg = '--check-only' Then OptionCheckOnly := True
+    Else If Arg = '--incremental' Then OptionIncremental := True
+    Else If Arg = '--no-incremental' Then OptionIncremental := False
+    Else If Arg = '--force' Then OptionForce := True
+    Else If (Arg = '--lib') Or (Arg = '--shared') Then OptionSharedLib := True
+    Else If Arg = '--emit-header' Then OptionEmitHeader := True
+    Else If Arg = '--release' Then
+    Begin
+      OptionRelease := True;
+      OptionOptimize := True;
+    End
+    Else If (Arg = '--opt') Or (Arg = '-O') Then OptionOptimize := True
+    Else If (Arg = '--emit-json-diag') Or (Arg = '--emit-json-diagnostics') Then OptionJSONDiag := True
+    Else If Arg = '-o' Then
+    Begin
+      Inc(I);
+      If I <= ParamCount Then
+      Begin
+        OutputExe := ParamStr(I);
+        HasCliOutExe := True;
+      End;
+    End;
+    Inc(I);
+  End;
+
+  If (GlobalTargetTriple = '') And (ProjConfig.TargetTriple <> '') Then
+    GlobalTargetTriple := ProjConfig.TargetTriple;
+  If (GlobalTargetOS = '') And (ProjConfig.TargetOS <> '') Then
+    GlobalTargetOS := ProjConfig.TargetOS;
+  If (GlobalTargetArch = '') And (ProjConfig.TargetArch <> '') Then
+    GlobalTargetArch := ProjConfig.TargetArch;
+  If (GlobalTargetLibc = '') And (ProjConfig.TargetLibc <> '') Then
+    GlobalTargetLibc := ProjConfig.TargetLibc;
+  If (GlobalSysroot = '') And (ProjConfig.Sysroot <> '') Then
+    GlobalSysroot := ProjConfig.Sysroot;
+  If (GlobalCrossTool = '') And (ProjConfig.CrossTool <> '') Then
+    GlobalCrossTool := ProjConfig.CrossTool;
+  If (GlobalDockerImage = '') And (ProjConfig.DockerImage <> '') Then
+    GlobalDockerImage := ProjConfig.DockerImage;
+  If (GlobalVcpkgTriplet = '') And (ProjConfig.VcpkgTriplet <> '') Then
+    GlobalVcpkgTriplet := ProjConfig.VcpkgTriplet;
+  If (Not GlobalStaticExplicit) And ProjConfig.StaticLink Then
+    GlobalStaticLink := True;
+
+  If (ProjConfig.ProjectType = 'cdylib') Or ((ProjConfig.ProjectType = 'lib') And (Not GlobalAsUnit)) Then
+    OptionSharedLib := True;
+
+  If (GlobalOutBinDir <> '') And (OutputExe = ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Output, '/', PathDelim, [rfReplaceAll])) Then
+    OutputExe := IncludeTrailingPathDelimiter(GlobalOutBinDir) + ExtractFileName(OutputExe);
+
+  If Not ResolveCrossTargetSpec(GlobalTargetOS, GlobalTargetArch, GlobalTargetTriple,
+                                GlobalTargetLibc, GlobalSysroot, GlobalCrossTool,
+                                GlobalStaticLink, GlobalDockerImage, BuildCrossSpec, BuildCrossErr) Then
+  Begin
+    If PrintBannerNow And (Not OptionJSONDiag) Then PrintBanner;
+    WriteLn(ErrOutput, 'Error: ', BuildCrossErr);
+    Halt(1);
+  End;
+
+  If (Not HasCliOutExe) And (Not ProjConfig.HasExplicitOutput) Then
+    OutputExe := FormatCrossOutputPath(OutputExe, GlobalTargetKind, BuildCrossSpec, OptionSharedLib, GlobalFreestanding);
+
+  If PrintBannerNow And (Not OptionJSONDiag) Then
+    PrintBanner;
+
+  Try
+    If Length(ProjConfig.Targets) > 0 Then
+    Begin
+      For J := 0 To High(ProjConfig.Targets) Do
+      Begin
+        TargetEntry := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Targets[J].Entry, '/', PathDelim, [rfReplaceAll]);
+        TargetOut := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Targets[J].Output, '/', PathDelim, [rfReplaceAll]);
+        If Not OptionJSONDiag Then
+        Begin
+          WriteLn('');
+          WriteLn(Format('==> Compiling Target [%s] (%s): "%s"', [ProjConfig.Targets[J].Name, ProjConfig.Targets[J].Target, ProjConfig.Targets[J].Entry]));
+        End;
+        TargetBackend := LowerCase(ProjConfig.Targets[J].Backend);
+        If (TargetBackend = 'gcc') Or (TargetBackend = 'clang') Then
+          TargetCC := TargetBackend
+        Else
+          TargetCC := ProjConfig.CCompiler;
+
+        TargetIsLib := (ProjConfig.Targets[J].TargetType = 'cdylib') Or (ProjConfig.Targets[J].TargetType = 'lib') Or OptionSharedLib;
+
+        SavedOS := GlobalTargetOS; SavedArch := GlobalTargetArch; SavedTriple := GlobalTargetTriple;
+        SavedLibc := GlobalTargetLibc; SavedSysroot := GlobalSysroot;
+        SavedCrossTool := GlobalCrossTool; SavedDockerImg := GlobalDockerImage;
+        SavedStatic := GlobalStaticLink;
+        Try
+          If (SavedOS = '') And (ProjConfig.Targets[J].TargetOS <> '') Then GlobalTargetOS := ProjConfig.Targets[J].TargetOS;
+          If (SavedArch = '') And (ProjConfig.Targets[J].TargetArch <> '') Then GlobalTargetArch := ProjConfig.Targets[J].TargetArch;
+          If (SavedTriple = '') And (ProjConfig.Targets[J].TargetTriple <> '') Then GlobalTargetTriple := ProjConfig.Targets[J].TargetTriple;
+          If (SavedLibc = '') And (ProjConfig.Targets[J].TargetLibc <> '') Then GlobalTargetLibc := ProjConfig.Targets[J].TargetLibc;
+          If (SavedSysroot = '') And (ProjConfig.Targets[J].Sysroot <> '') Then GlobalSysroot := ProjConfig.Targets[J].Sysroot;
+          If (SavedCrossTool = '') And (ProjConfig.Targets[J].CrossTool <> '') Then GlobalCrossTool := ProjConfig.Targets[J].CrossTool;
+          If (SavedDockerImg = '') And (ProjConfig.Targets[J].DockerImage <> '') Then GlobalDockerImage := ProjConfig.Targets[J].DockerImage;
+          If (Not GlobalStaticExplicit) Then GlobalStaticLink := ProjConfig.Targets[J].StaticLink;
+
+          CompileFile(TargetEntry, ProjConfig.Targets[J].Target, OptionCheckOnly, False,
+                      TargetOut, OptionJSONDiag, OptionIncremental, OptionForce,
+                      OptionRelease, OptionOptimize, ProjConfig.Targets[J].Backend, TargetCC,
+                      TargetIsLib, OptionEmitHeader);
+        Finally
+          GlobalTargetOS := SavedOS; GlobalTargetArch := SavedArch; GlobalTargetTriple := SavedTriple;
+          GlobalTargetLibc := SavedLibc; GlobalSysroot := SavedSysroot;
+          GlobalCrossTool := SavedCrossTool; GlobalDockerImage := SavedDockerImg;
+          GlobalStaticLink := SavedStatic;
+        End;
+      End;
+    End
+    Else
+    Begin
+      CompileFile(InputFile, GlobalTargetKind, OptionCheckOnly, False,
+                  OutputExe, OptionJSONDiag, OptionIncremental, OptionForce,
+                  OptionRelease, OptionOptimize, GlobalBackendOverride, ProjConfig.CCompiler,
+                  OptionSharedLib, OptionEmitHeader);
+    End;
+
+    If IsRunCmd And Not OptionCheckOnly Then
+    Begin
+      If BuildCrossSpec.IsForeign Then
+      Begin
+        WriteLn('');
+        WriteLn(Format('Warning: Cannot execute cross-compiled "%s" binary directly on host "%s".',
+          [BuildCrossSpec.Triple, GetHostOSName + '/' + GetHostArchName]));
+        WriteLn('Deploy the binary to a matching target environment: ', OutputExe);
+      End
+      Else If OptionSharedLib Or (LowerCase(ExtractFileExt(OutputExe)) = '.dll') Or (LowerCase(ExtractFileExt(OutputExe)) = '.so') Or (LowerCase(ExtractFileExt(OutputExe)) = '.dylib') Or GlobalAsUnit Or (GlobalTargetKind = 'wasm') Or (GlobalTargetKind = 'js') Then
+      Begin
+        WriteLn('');
+        WriteLn('Warning: Project compiled as a shared library, unit, or Web module.');
+        WriteLn('Shared libraries do not have a direct native executable entry point for "run".');
+      End
+      Else
+      Begin
+        WriteLn('');
+        WriteLn('--------------------------------------------------------');
+        WriteLn(' Running: ' + ExtractFileName(OutputExe));
+        WriteLn('--------------------------------------------------------');
+        ExecuteProcess(OutputExe, '');
+      End;
+    End;
+  Except
+    on E: Exception Do
+    Begin
+      ReportCLIException(E, InputFile, OptionJSONDiag);
+      Halt(1);
+    End;
+  End;
+End;
+
 Var 
   InputFile: string;
   OutputExe: string;
@@ -4156,6 +4455,12 @@ Var
   PubOpts: TPublishOptions;
   OptionTargetAll, OptionDiff, HasExplicitTarget, OkPas, OkC, TestOk: Boolean;
   PasPass, PasFail, PasTotal, CPass, CFail, CTotal: Integer;
+  WsPkgFilter, WsMemberDir, WsOrigDir, WsRunnableList: string;
+  WsAllFlag, WsJsonDiagFlag, WsAllPassed: Boolean;
+  WsMemberDirs, WsTargetDirs: TStringList;
+  WsMemberCfg, WsRunCfg: TDelSafeProjectConfig;
+  WsPasPassSum, WsPasTotalSum, WsCPassSum, WsCTotalSum, WsDiffPassSum, WsDiffTotalSum, WsMembersTested: Integer;
+  WsRunnableCount: Integer;
 Begin
   InitGlobalPaths;
   InputFile := '';
@@ -5144,7 +5449,7 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'fuzz') Then
     Halt(0);
   End;
 
-// 3. Check test command: test [filter] [--target=pascal|c|all] [--both] [--diff] [--sanitize=...]
+// 3. Check test command: test [filter] [--target=pascal|c|all] [--both] [--diff] [--sanitize=...] [-p <pkg>] [--workspace]
 If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'test') Then
   Begin
     PrintBanner;
@@ -5153,11 +5458,22 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'test') Then
     OptionTargetAll := False;
     OptionDiff := False;
     HasExplicitTarget := False;
+    WsPkgFilter := '';
+    WsAllFlag := False;
     I := 2;
     While I <= ParamCount Do
       Begin
         Arg := ParamStr(I);
-        If Arg = '--target=pascal' Then
+        If (Arg = '-p') Or (Arg = '--package') Then
+          Begin
+            Inc(I);
+            If I <= ParamCount Then WsPkgFilter := ParamStr(I);
+          End
+        Else If Pos('--package=', Arg) = 1 Then
+          WsPkgFilter := Copy(Arg, 11, Length(Arg))
+        Else If (Arg = '--workspace') Or (Arg = '--all') Then
+          WsAllFlag := True
+        Else If Arg = '--target=pascal' Then
           Begin
             OptionTargetPascal := True;
             OptionTargetAll := False;
@@ -5190,7 +5506,128 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'test') Then
       WriteLn('Warning: --sanitize=', GlobalSanitizeMode, ' only applies to C99 compilation (--target=c).');
 
     Try
-      If OptionDiff Then
+      If LoadProjectConfig(ProjConfig) And ProjConfig.HasWorkspace And
+         (Not ((FilterName <> '') And FileExists(FilterName))) Then
+      Begin
+        GlobalWorkspaceRoot := ProjConfig.RootDir;
+        GlobalBuildCacheRoot := ProjConfig.RootDir;
+        WsTargetDirs := TStringList.Create;
+        Try
+          If WsPkgFilter <> '' Then
+          Begin
+            If Not ResolveWorkspaceMemberByName(ProjConfig, WsPkgFilter, WsMemberDir) Then
+              raise Exception.CreateFmt('Workspace member "%s" not found in "%s".', [WsPkgFilter, ProjConfig.ConfigFile]);
+            WsTargetDirs.Add(WsMemberDir);
+          End
+          Else
+          Begin
+            ResolveWorkspaceMembers(ProjConfig, WsTargetDirs, False);
+            If (Not ProjConfig.IsVirtualWorkspace) And DirectoryExists(ProjConfig.RootDir + PathDelim + 'tests') Then
+              WsTargetDirs.Add(ProjConfig.RootDir);
+          End;
+
+          If WsTargetDirs.Count = 0 Then
+            raise Exception.Create('No workspace members resolved for testing.');
+
+          WsPasPassSum := 0; WsPasTotalSum := 0;
+          WsCPassSum := 0; WsCTotalSum := 0;
+          WsDiffPassSum := 0; WsDiffTotalSum := 0;
+          WsMembersTested := 0;
+          WsAllPassed := True;
+          WsOrigDir := GetCurrentDir;
+
+          For I := 0 To WsTargetDirs.Count - 1 Do
+          Begin
+            If (WsPkgFilter = '') And (Not DirectoryExists(WsTargetDirs[I] + PathDelim + 'tests')) Then
+            Begin
+              LoadProjectConfigFromFile(WsTargetDirs[I] + PathDelim + 'delsafe.json', WsMemberCfg);
+              WriteLn(Format('[WORKSPACE TEST] Skipping member "%s" (no tests/ directory).', [WsMemberCfg.Name]));
+              Continue;
+            End;
+
+            LoadProjectConfigFromFile(WsTargetDirs[I] + PathDelim + 'delsafe.json', WsMemberCfg);
+            WriteLn('');
+            WriteLn(Format('==> [Workspace Test %d/%d] Member: "%s" (%s)',
+              [I + 1, WsTargetDirs.Count, WsMemberCfg.Name, WsTargetDirs[I]]));
+            Inc(WsMembersTested);
+
+            SetCurrentDir(WsTargetDirs[I]);
+            Try
+              ResetGlobalPathsForProjectBuild;
+              J := 2;
+              While J <= ParamCount Do
+              Begin
+                Arg := ParamStr(J);
+                If (Arg = '-p') Or (Arg = '--package') Then Inc(J)
+                Else If (Pos('--package=', Arg) = 1) Or (Arg = '--workspace') Or (Arg = '--all') Then
+                  // skip
+                Else
+                  ParsePathFlag(Arg, J);
+                Inc(J);
+              End;
+              GlobalBuildCacheRoot := ProjConfig.RootDir;
+
+              If OptionDiff Then
+              Begin
+                TestOk := HandleDifferentialTest(FilterName, PasPass, PasFail, PasTotal);
+                Inc(WsDiffPassSum, PasPass);
+                Inc(WsDiffTotalSum, PasTotal);
+                If Not TestOk Then WsAllPassed := False;
+              End
+              Else If OptionTargetAll Then
+              Begin
+                OkPas := HandleProjectTest(FilterName, True, PasPass, PasFail, PasTotal);
+                WriteLn('');
+                OkC := HandleProjectTest(FilterName, False, CPass, CFail, CTotal);
+                Inc(WsPasPassSum, PasPass); Inc(WsPasTotalSum, PasTotal);
+                Inc(WsCPassSum, CPass); Inc(WsCTotalSum, CTotal);
+                If Not (OkPas And OkC) Then WsAllPassed := False;
+              End
+              Else
+              Begin
+                TestOk := HandleProjectTest(FilterName, OptionTargetPascal, PasPass, PasFail, PasTotal);
+                If OptionTargetPascal Then
+                Begin
+                  Inc(WsPasPassSum, PasPass); Inc(WsPasTotalSum, PasTotal);
+                End
+                Else
+                Begin
+                  Inc(WsCPassSum, PasPass); Inc(WsCTotalSum, PasTotal);
+                End;
+                If Not TestOk Then WsAllPassed := False;
+              End;
+            Finally
+              SetCurrentDir(WsOrigDir);
+            End;
+          End;
+
+          If WsMembersTested = 0 Then
+          Begin
+            WriteLn(ErrOutput, 'Error: No tests found across workspace members.');
+            Halt(1);
+          End;
+
+          WriteLn('');
+          WriteLn('========================================================');
+          If OptionDiff Then
+            WriteLn(Format('  Workspace Diff Summary (%d member(s)): %d/%d identical',
+              [WsMembersTested, WsDiffPassSum, WsDiffTotalSum]))
+          Else If OptionTargetAll Then
+            WriteLn(Format('  Workspace Summary (%d member(s)): FPC %d/%d | C99 %d/%d',
+              [WsMembersTested, WsPasPassSum, WsPasTotalSum, WsCPassSum, WsCTotalSum]))
+          Else If OptionTargetPascal Then
+            WriteLn(Format('  Workspace Summary (%d member(s)): FPC %d/%d',
+              [WsMembersTested, WsPasPassSum, WsPasTotalSum]))
+          Else
+            WriteLn(Format('  Workspace Summary (%d member(s)): C99 %d/%d',
+              [WsMembersTested, WsCPassSum, WsCTotalSum]));
+          WriteLn('========================================================');
+          If WsAllPassed Then Halt(0) Else Halt(1);
+        Finally
+          WsTargetDirs.Free;
+        End;
+      End
+      Else If OptionDiff Then
         Begin
           TestOk := HandleDifferentialTest(FilterName, PasPass, PasFail, PasTotal);
           If TestOk Then Halt(0) Else Halt(1);
@@ -5301,242 +5738,163 @@ If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'build') Or (LowerCase(
    ParamStr(1)) = 'run')) Then
   Begin
     IsRunCommand := LowerCase(ParamStr(1)) = 'run';
+    WsPkgFilter := '';
+    WsAllFlag := False;
+    WsJsonDiagFlag := False;
+    I := 2;
+    While I <= ParamCount Do
+    Begin
+      Arg := ParamStr(I);
+      If (Arg = '-p') Or (Arg = '--package') Then
+      Begin
+        Inc(I);
+        If I <= ParamCount Then WsPkgFilter := ParamStr(I);
+      End
+      Else If Pos('--package=', Arg) = 1 Then
+        WsPkgFilter := Copy(Arg, 11, Length(Arg))
+      Else If (Arg = '--workspace') Or (Arg = '--all') Then
+        WsAllFlag := True
+      Else If (Arg = '--emit-json-diag') Or (Arg = '--emit-json-diagnostics') Then
+        WsJsonDiagFlag := True;
+      Inc(I);
+    End;
+
     If Not LoadProjectConfig(ProjConfig) Then
       Begin
         PrintBanner;
         WriteLn(ErrOutput,
-
 'Error: No "delsafe.json" file found in the current directory or parent folders.'
         );
         WriteLn(ErrOutput,
-
          'Hint: Run "delsafec init" to initialize a new DelSafe project.'
         );
         Halt(1);
       End;
 
-    InputFile := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Entry
-                 , '/', PathDelim, [rfReplaceAll]);
-    OutputExe := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.
-                 Output, '/', PathDelim, [rfReplaceAll]);
-    If ProjConfig.Backend <> '' Then
-      GlobalTargetKind := LowerCase(ProjConfig.Backend)
-    Else
-      GlobalTargetKind := 'pascal';
-    OptionTargetPascal := GlobalTargetKind <> 'c';
-    OptionIncremental := True; // Enabled by default for delsafe.json projects
-    InitGlobalPaths;
-    RestoreProjectDependencies(ProjConfig);
-
-    // Load paths declared in the 'paths' section of delsafe.json
-    For J := 0 To High(ProjConfig.PathsDelSafe) Do
-      If ProjConfig.PathsDelSafe[J] <> '' Then
-        GlobalIncludePaths.Add(ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsDelSafe[J]));
-    For J := 0 To High(ProjConfig.PathsCIncludes) Do
-      If ProjConfig.PathsCIncludes[J] <> '' Then
-        GlobalIncludePaths.Add(ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsCIncludes[J]));
-    For J := 0 To High(ProjConfig.PathsCSources) Do
-      If ProjConfig.PathsCSources[J] <> '' Then
-        GlobalCSources.Add(ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsCSources[J]));
-    For J := 0 To High(ProjConfig.PathsPascalUnits) Do
-      If ProjConfig.PathsPascalUnits[J] <> '' Then
-        GlobalPascalUnitPaths.Add(ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsPascalUnits[J]));
-    For J := 0 To High(ProjConfig.PathsLibDirs) Do
-      If ProjConfig.PathsLibDirs[J] <> '' Then
-        GlobalLibDirs.Add(ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsLibDirs[J]));
-    For J := 0 To High(ProjConfig.PathsLibs) Do
-      If ProjConfig.PathsLibs[J] <> '' Then
-        AddUniqueLprStr(GlobalLibs, ProjConfig.PathsLibs[J]);
-    For J := 0 To High(ProjConfig.PathsSharedLibs) Do
-      If ProjConfig.PathsSharedLibs[J] <> '' Then
-        AddUniqueLprStr(GlobalSharedLibs, ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.PathsSharedLibs[J]));
-    For J := 0 To High(ProjConfig.SystemLibs) Do
-      AddUniqueLprStr(GlobalSystemLibs, ProjConfig.SystemLibs[J]);
-    For J := 0 To High(ProjConfig.PascalPackages) Do
-      AddUniqueLprStr(GlobalPascalPackages, ProjConfig.PascalPackages[J]);
-    If Not ProjConfig.BundleDlls Then
-      GlobalBundleDlls := False;
-    CollectTransitiveNativeDeps(ProjConfig, GlobalSystemLibs, GlobalPascalPackages,
-                                GlobalIncludePaths, GlobalIncludePaths, GlobalCSources,
-                                GlobalPascalUnitPaths, GlobalLibDirs, GlobalLibs, GlobalSharedLibs);
-
-    // Load output settings declared in the 'outputs' section of delsafe.json
-    If (GlobalOutBinDir = '') And (ProjConfig.Outputs.BinDir <> '') Then
-      GlobalOutBinDir := ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.Outputs.BinDir);
-    If (GlobalOutPascalSrcDir = '') And (ProjConfig.Outputs.PascalSrcDir <> '') Then
-      GlobalOutPascalSrcDir := ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.Outputs.PascalSrcDir);
-    If (GlobalOutPascalUnitDir = '') And (ProjConfig.Outputs.PascalUnitDir <> '') Then
-      GlobalOutPascalUnitDir := ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.Outputs.PascalUnitDir);
-    If (GlobalOutCSrcDir = '') And (ProjConfig.Outputs.CSrcDir <> '') Then
-      GlobalOutCSrcDir := ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.Outputs.CSrcDir);
-    If ProjConfig.Outputs.AsUnit Then
-      GlobalAsUnit := True;
-    If (Not GlobalFreestandingExplicit) And SameText(ProjConfig.Profile, 'freestanding') Then
-      GlobalFreestanding := True;
-
-    // Allow overriding flags such as --target=c, --os=linux, --arch=aarch64, -o, -I, -Fu, etc. on the command line
-    HasCliOutExe := False;
-    I := 2;
-    While I <= ParamCount Do
-      Begin
-        Arg := ParamStr(I);
-        If ParsePathFlag(Arg, I) Then
-          // Consumed by the path flag
-        Else If Arg = '--target=pascal' Then OptionTargetPascal := True
-        Else If Arg = '--target=c' Then OptionTargetPascal := False
-        Else If Arg = '--check-only' Then OptionCheckOnly := True
-        Else If Arg = '--incremental' Then OptionIncremental := True
-        Else If Arg = '--no-incremental' Then OptionIncremental := False
-        Else If Arg = '--force' Then OptionForce := True
-        Else If (Arg = '--lib') Or (Arg = '--shared') Then OptionSharedLib := True
-        Else If Arg = '--emit-header' Then OptionEmitHeader := True
-        Else If Arg = '--release' Then
-        Begin
-          OptionRelease := True;
-          OptionOptimize := True;
-        End
-        Else If (Arg = '--opt') Or (Arg = '-O') Then OptionOptimize := True
-        Else If (Arg = '--emit-json-diag') Or (Arg = '--emit-json-diagnostics')
-               Then OptionJSONDiag := True
-        Else If Arg = '-o' Then
-               Begin
-                 Inc(I);
-                 If I <= ParamCount Then
-                 Begin
-                   OutputExe := ParamStr(I);
-                   HasCliOutExe := True;
-                 End;
-               End;
-        Inc(I);
-      End;
-
-    If (GlobalTargetTriple = '') And (ProjConfig.TargetTriple <> '') Then
-      GlobalTargetTriple := ProjConfig.TargetTriple;
-    If (GlobalTargetOS = '') And (ProjConfig.TargetOS <> '') Then
-      GlobalTargetOS := ProjConfig.TargetOS;
-    If (GlobalTargetArch = '') And (ProjConfig.TargetArch <> '') Then
-      GlobalTargetArch := ProjConfig.TargetArch;
-    If (GlobalTargetLibc = '') And (ProjConfig.TargetLibc <> '') Then
-      GlobalTargetLibc := ProjConfig.TargetLibc;
-    If (GlobalSysroot = '') And (ProjConfig.Sysroot <> '') Then
-      GlobalSysroot := ProjConfig.Sysroot;
-    If (GlobalCrossTool = '') And (ProjConfig.CrossTool <> '') Then
-      GlobalCrossTool := ProjConfig.CrossTool;
-    If (GlobalDockerImage = '') And (ProjConfig.DockerImage <> '') Then
-      GlobalDockerImage := ProjConfig.DockerImage;
-    If (GlobalVcpkgTriplet = '') And (ProjConfig.VcpkgTriplet <> '') Then
-      GlobalVcpkgTriplet := ProjConfig.VcpkgTriplet;
-    If (Not GlobalStaticExplicit) And ProjConfig.StaticLink Then
-      GlobalStaticLink := True;
-
-    If (ProjConfig.ProjectType = 'cdylib') Or ((ProjConfig.ProjectType = 'lib') And (Not GlobalAsUnit)) Then
-      OptionSharedLib := True;
-
-    If (GlobalOutBinDir <> '') And (OutputExe = ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Output, '/', PathDelim, [rfReplaceAll])) Then
-      OutputExe := IncludeTrailingPathDelimiter(GlobalOutBinDir) + ExtractFileName(OutputExe);
-
-    If Not ResolveCrossTargetSpec(GlobalTargetOS, GlobalTargetArch, GlobalTargetTriple,
-                                  GlobalTargetLibc, GlobalSysroot, GlobalCrossTool,
-                                  GlobalStaticLink, GlobalDockerImage, BuildCrossSpec, BuildCrossErr) Then
+    If ProjConfig.HasWorkspace Then
     Begin
-      PrintBanner;
-      WriteLn(ErrOutput, 'Error: ', BuildCrossErr);
-      Halt(1);
+      GlobalWorkspaceRoot := ProjConfig.RootDir;
+      GlobalBuildCacheRoot := ProjConfig.RootDir;
+      If Not WsJsonDiagFlag Then PrintBanner;
+      WsOrigDir := GetCurrentDir;
+      WsMemberDirs := TStringList.Create;
+      Try
+        Try
+          If WsPkgFilter <> '' Then
+          Begin
+            If Not ResolveWorkspaceMemberByName(ProjConfig, WsPkgFilter, WsMemberDir) Then
+              raise Exception.CreateFmt('Workspace member "%s" not found in "%s".', [WsPkgFilter, ProjConfig.ConfigFile]);
+            If Not LoadProjectConfigFromFile(WsMemberDir + PathDelim + 'delsafe.json', WsMemberCfg) Then
+              raise Exception.CreateFmt('Could not load manifest for workspace member "%s".', [WsPkgFilter]);
+            If Not WsJsonDiagFlag Then
+              WriteLn(Format('==> [Workspace] Building member "%s" (%s)...', [WsMemberCfg.Name, WsMemberDir]));
+            SetCurrentDir(WsMemberDir);
+            Try
+              ExecuteSingleProjectBuildOrRun(WsMemberCfg, IsRunCommand, False);
+            Finally
+              SetCurrentDir(WsOrigDir);
+            End;
+          End
+          Else If IsRunCommand Then
+          Begin
+            If Not ProjConfig.IsVirtualWorkspace Then
+              ExecuteSingleProjectBuildOrRun(ProjConfig, True, False)
+            Else
+            Begin
+              ResolveWorkspaceMembers(ProjConfig, WsMemberDirs, False);
+              WsRunnableCount := 0;
+              WsRunnableList := '';
+              WsMemberDir := '';
+              For I := 0 To WsMemberDirs.Count - 1 Do
+              Begin
+                If LoadProjectConfigFromFile(WsMemberDirs[I] + PathDelim + 'delsafe.json', WsMemberCfg) And
+                   (WsMemberCfg.ProjectType = 'bin') Then
+                Begin
+                  Inc(WsRunnableCount);
+                  If WsRunnableList <> '' Then WsRunnableList := WsRunnableList + ', ';
+                  WsRunnableList := WsRunnableList + WsMemberCfg.Name;
+                  If WsRunnableCount = 1 Then
+                  Begin
+                    WsMemberDir := WsMemberDirs[I];
+                    WsRunCfg := WsMemberCfg;
+                  End;
+                End;
+              End;
+              If WsRunnableCount = 1 Then
+              Begin
+                If Not WsJsonDiagFlag Then
+                  WriteLn(Format('==> [Workspace] Running binary member "%s"...', [WsRunCfg.Name]));
+                SetCurrentDir(WsMemberDir);
+                Try
+                  ExecuteSingleProjectBuildOrRun(WsRunCfg, True, False);
+                Finally
+                  SetCurrentDir(WsOrigDir);
+                End;
+              End
+              Else If WsRunnableCount = 0 Then
+                raise Exception.Create('No binary workspace members found to run in this workspace.')
+              Else
+                raise Exception.CreateFmt('Multiple runnable binary members found (%s). Specify one with "delsafec run -p <member>".', [WsRunnableList]);
+            End;
+          End
+          Else
+          Begin
+            ResolveWorkspaceMembers(ProjConfig, WsMemberDirs,
+              (Not WsAllFlag) And (Length(ProjConfig.WorkspaceDefaultMembers) > 0));
+            If WsMemberDirs.Count = 0 Then
+              raise Exception.Create('No workspace members resolved in "delsafe.json".');
+            For I := 0 To WsMemberDirs.Count - 1 Do
+            Begin
+              If Not LoadProjectConfigFromFile(WsMemberDirs[I] + PathDelim + 'delsafe.json', WsMemberCfg) Then
+                Continue;
+              If Not WsJsonDiagFlag Then
+              Begin
+                WriteLn('');
+                WriteLn(Format('==> [Workspace %d/%d] Building "%s" (%s)...',
+                  [I + 1, WsMemberDirs.Count, WsMemberCfg.Name, WsMemberDirs[I]]));
+              End;
+              SetCurrentDir(WsMemberDirs[I]);
+              Try
+                ExecuteSingleProjectBuildOrRun(WsMemberCfg, False, False);
+              Finally
+                SetCurrentDir(WsOrigDir);
+              End;
+            End;
+            If Not ProjConfig.IsVirtualWorkspace Then
+            Begin
+              If Not WsJsonDiagFlag Then
+              Begin
+                WriteLn('');
+                WriteLn(Format('==> [Workspace Root] Building "%s"...', [ProjConfig.Name]));
+              End;
+              ExecuteSingleProjectBuildOrRun(ProjConfig, False, False);
+            End;
+            If Not WsJsonDiagFlag Then
+            Begin
+              WriteLn('');
+              WriteLn('========================================================');
+              WriteLn(Format('  Workspace Build Succeeded (%d member(s))!', [WsMemberDirs.Count]));
+              WriteLn('========================================================');
+            End;
+          End;
+          Halt(0);
+        Except
+          on E: Exception Do
+          Begin
+            WriteLn(ErrOutput, 'Workspace Error: ', E.Message);
+            Halt(1);
+          End;
+        End;
+      Finally
+        WsMemberDirs.Free;
+      End;
     End;
 
-    If (Not HasCliOutExe) And (Not ProjConfig.HasExplicitOutput) Then
-      OutputExe := FormatCrossOutputPath(OutputExe, GlobalTargetKind, BuildCrossSpec, OptionSharedLib, GlobalFreestanding);
-
-    If Not OptionJSONDiag Then
-      PrintBanner;
-
-    Try
-      If Length(ProjConfig.Targets) > 0 Then
-      Begin
-        For J := 0 To High(ProjConfig.Targets) Do
-        Begin
-          TargetEntry := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Targets[J].Entry, '/', PathDelim, [rfReplaceAll]);
-          TargetOut := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Targets[J].Output, '/', PathDelim, [rfReplaceAll]);
-          If Not OptionJSONDiag Then
-          Begin
-            WriteLn('');
-            WriteLn(Format('==> Compiling Target [%s] (%s): "%s"', [ProjConfig.Targets[J].Name, ProjConfig.Targets[J].Target, ProjConfig.Targets[J].Entry]));
-          End;
-          TargetBackend := LowerCase(ProjConfig.Targets[J].Backend);
-          If (TargetBackend = 'gcc') Or (TargetBackend = 'clang') Then
-            TargetCC := TargetBackend
-          Else
-            TargetCC := ProjConfig.CCompiler;
-
-          TargetIsLib := (ProjConfig.Targets[J].TargetType = 'cdylib') Or (ProjConfig.Targets[J].TargetType = 'lib') Or OptionSharedLib;
-
-          SavedOS := GlobalTargetOS; SavedArch := GlobalTargetArch; SavedTriple := GlobalTargetTriple;
-          SavedLibc := GlobalTargetLibc; SavedSysroot := GlobalSysroot;
-          SavedCrossTool := GlobalCrossTool; SavedDockerImg := GlobalDockerImage;
-          SavedStatic := GlobalStaticLink;
-          Try
-            If (SavedOS = '') And (ProjConfig.Targets[J].TargetOS <> '') Then GlobalTargetOS := ProjConfig.Targets[J].TargetOS;
-            If (SavedArch = '') And (ProjConfig.Targets[J].TargetArch <> '') Then GlobalTargetArch := ProjConfig.Targets[J].TargetArch;
-            If (SavedTriple = '') And (ProjConfig.Targets[J].TargetTriple <> '') Then GlobalTargetTriple := ProjConfig.Targets[J].TargetTriple;
-            If (SavedLibc = '') And (ProjConfig.Targets[J].TargetLibc <> '') Then GlobalTargetLibc := ProjConfig.Targets[J].TargetLibc;
-            If (SavedSysroot = '') And (ProjConfig.Targets[J].Sysroot <> '') Then GlobalSysroot := ProjConfig.Targets[J].Sysroot;
-            If (SavedCrossTool = '') And (ProjConfig.Targets[J].CrossTool <> '') Then GlobalCrossTool := ProjConfig.Targets[J].CrossTool;
-            If (SavedDockerImg = '') And (ProjConfig.Targets[J].DockerImage <> '') Then GlobalDockerImage := ProjConfig.Targets[J].DockerImage;
-            If (Not GlobalStaticExplicit) Then GlobalStaticLink := ProjConfig.Targets[J].StaticLink;
-
-            CompileFile(TargetEntry, ProjConfig.Targets[J].Target, OptionCheckOnly, False,
-                        TargetOut, OptionJSONDiag, OptionIncremental, OptionForce,
-                        OptionRelease, OptionOptimize, ProjConfig.Targets[J].Backend, TargetCC,
-                        TargetIsLib, OptionEmitHeader);
-          Finally
-            GlobalTargetOS := SavedOS; GlobalTargetArch := SavedArch; GlobalTargetTriple := SavedTriple;
-            GlobalTargetLibc := SavedLibc; GlobalSysroot := SavedSysroot;
-            GlobalCrossTool := SavedCrossTool; GlobalDockerImage := SavedDockerImg;
-            GlobalStaticLink := SavedStatic;
-          End;
-        End;
-      End
-      Else
-      Begin
-        CompileFile(InputFile, GlobalTargetKind, OptionCheckOnly, False,
-                    OutputExe, OptionJSONDiag, OptionIncremental, OptionForce,
-                    OptionRelease, OptionOptimize, GlobalBackendOverride, ProjConfig.CCompiler,
-                    OptionSharedLib, OptionEmitHeader);
-      End;
-
-      If IsRunCommand And Not OptionCheckOnly Then
-        Begin
-          If BuildCrossSpec.IsForeign Then
-            Begin
-              WriteLn('');
-              WriteLn(Format('Warning: Cannot execute cross-compiled "%s" binary directly on host "%s".',
-                [BuildCrossSpec.Triple, GetHostOSName + '/' + GetHostArchName]));
-              WriteLn('Deploy the binary to a matching target environment: ', OutputExe);
-            End
-          Else If OptionSharedLib Or (LowerCase(ExtractFileExt(OutputExe)) = '.dll') Or (LowerCase(ExtractFileExt(OutputExe)) = '.so') Or (LowerCase(ExtractFileExt(OutputExe)) = '.dylib') Or GlobalAsUnit Or (GlobalTargetKind = 'wasm') Or (GlobalTargetKind = 'js') Then
-            Begin
-              WriteLn('');
-              WriteLn('Warning: Project compiled as a shared library, unit, or Web module.');
-              WriteLn('Shared libraries do not have a direct native executable entry point for "run".');
-            End
-          Else
-            Begin
-              WriteLn('');
-              WriteLn('--------------------------------------------------------');
-              WriteLn(' Running: ' + ExtractFileName(OutputExe));
-              WriteLn('--------------------------------------------------------');
-              ExecuteProcess(OutputExe, '');
-            End;
-        End;
-      Halt(0);
-    Except
-      on E: Exception Do
-            Begin
-              ReportCLIException(E, InputFile, OptionJSONDiag);
-              Halt(1);
-            End;
+    GlobalBuildCacheRoot := GetEffectiveBuildCacheRoot(ProjConfig);
+    GlobalWorkspaceRoot := ProjConfig.WorkspaceRootDir;
+    ExecuteSingleProjectBuildOrRun(ProjConfig, IsRunCommand, True);
+    Halt(0);
   End;
-End;
 
 I := 1;
 While I <= ParamCount Do

@@ -17,7 +17,7 @@
 - **Native OS Sockets & HTTP**: Kernel-level socket abstractions with zero-copy request handling (`std/net.dels`).
 - **BlaiseVue Ready**: Seamless unit generation (`--unit`) and home to **Zephyr**, BlaiseVue's native high-performance backend.
 - **Verification & Native Debugging**: Built-in dual-backend differential testing (`delsafec test --diff`), C99 sanitizers (`--sanitize=address|undefined|all`), `libFuzzer` / `--replay` fuzz harnesses (`delsafec fuzz`), and source-level `.dels` DWARF debugging (`--debug` / `-g` emitting C99 `#line` maps and `-gw -gl` for GDB/LLDB/VS Code).
-- **Built-in Developer Tooling**: Embedded Language Server (`delsafec lsp`), automated C/Pascal binding generator (`delsafec bindgen`), static linter (`delsafec lint`), formatter (`delsafec fmt`), heap leak profiler (`delsafec profile`), benchmark runner (`delsafec bench`), documentation generator (`delsafec doc`), and package management via **[delsafe-ecosystem](https://github.com/affonsoelias/delsafe-ecosystem)**.
+- **Built-in Developer Tooling & Multi-Package Workspaces**: Embedded Language Server (`delsafec lsp` with references, inlay hints, signature help, semantic tokens, and workspace symbols), multi-crate `"workspace"` manifests sharing a unified `delsafe.lock` and incremental build cache (`-p <member>`, `--workspace`), automated C/Pascal binding generator (`delsafec bindgen`), static linter (`delsafec lint`), formatter (`delsafec fmt`), heap leak profiler (`delsafec profile`), benchmark runner (`delsafec bench`), documentation generator (`delsafec doc`), and package management via **[delsafe-ecosystem](https://github.com/affonsoelias/delsafe-ecosystem)**.
 
 ---
 
@@ -145,7 +145,7 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the B
 | `delsafec emit c --unit --freestanding` | Emit zero-libc bare-metal C99 `.h`/`.c` unit pair (Clang/GCC `-masm=intel`) |
 | `delsafec emit-header <file>` | Generate C header (`.h`) for C/C++ FFI |
 | `delsafec bindgen <file>` | Auto-generate DelSafe FFI bindings (`.dels`) from a C `.h` header (`clang` AST) or Pascal `.pas` unit (`--pascal`) |
-| `delsafec lsp` | Launch Language Server Protocol engine (diagnostics, code actions, document outline, go-to-definition) |
+| `delsafec lsp` | Launch Language Server Protocol engine (diagnostics, code actions, references, inlay hints, signature help, semantic tokens, workspace/document symbols, go-to-definition) |
 | `delsafec --explain <E0xxx\|list>` | Print detailed compiler error explanations and fix guidance |
 | `delsafec channel [stable\|nightly]` | View or switch the active release channel (`~/.delsafe/config.json`) |
 | `delsafec upgrade` | Upgrade toolchain (`--check`, `--nightly`, `--from-source`, `--rollback`) |

@@ -535,15 +535,15 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 🔄 Phase 72: Canonical Compiler Architecture & `v1.0` Stabilization (In Progress)
+### 🔄 Phase 72: Canonical Compiler Architecture & `v0.6.0` Stabilization (In Progress)
 
-> **Goal**: Designate the Free Pascal `delsafec` compiler as the single canonical compiler and stabilize language semantics, compatibility guarantees, and release verification ahead of `v1.0.0`.
+> **Goal**: Designate the Free Pascal `delsafec` compiler as the single canonical compiler and stabilize language semantics, compatibility guarantees, and release verification ahead of `v0.6.0`.
 
 - [x] **72.1 Architectural Decision (Canonical Free Pascal Compiler)**:
   - Designated the Free Pascal `delsafec` compiler (`compiler/delsafec.lpr` + `compiler/src/`) as the single official compiler for DelSafe, avoiding dual-compiler maintenance overhead while keeping full focus on C99/Free Pascal interoperability, stdlib coverage, and production tooling.
   - Removed the legacy `compiler/dels/` self-hosting prototype and `uDelSafeBootstrap.pas` (`delsafec bootstrap`).
-- [ ] **72.2 Pre-`v1.0.0` Specification Freeze & CI Matrix**:
-  - Formal language specification freeze (`docs/spec/` EBNF grammar, ownership/ABI semantics, and post-1.0 SemVer compatibility guarantees).
+- [ ] **72.2 Pre-`v0.6.0` Specification Freeze & CI Matrix**:
+  - Formal language specification freeze (`docs/spec/` EBNF grammar, ownership/ABI semantics, and SemVer compatibility guarantees for `v0.6.0`).
   - Full GitHub Actions CI matrix (`ubuntu-latest`, `windows-latest`, `macos-latest`) running `delsafec test --target=all`, `delsafec test --diff`, C99 `--sanitize=address,undefined`, and an official automated CLI integration test suite (`tests/cli/` covering `new --lib`, `pkg add`/`publish`/`audit`, `vcpkg`, `cross`, `emit --lpk`, `bindgen`, `fix`, and `lsp`).
 
 ---
@@ -602,14 +602,15 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 76: Modern LSP Ergonomics & Multi-Package Workspaces (Planned)
+### ✅ Phase 76: Modern LSP Ergonomics & Multi-Package Workspaces (Completed)
 
-> **Goal**: Elevate day-to-day IDE productivity and multi-crate project organization ahead of `v1.0.0`.
+> **Goal**: Elevate day-to-day IDE productivity and multi-crate project organization ahead of `v0.6.0`.
 
-- [ ] **76.1 LSP Productivity Features (`uDelSafeLSP.pas`)**:
-  - Expand `uDelSafeLSP.pas` (building on existing `formatting`, `rename`, `codeAction`, `definition`, and `documentSymbol`) with `textDocument/references` (`Shift+F12`), `textDocument/inlayHint` (inferred variable types and visual `borrow` vs. `take` parameter hints), `textDocument/signatureHelp`, `textDocument/semanticTokens/full`, and `workspace/symbol` (`Ctrl+T`).
-- [ ] **76.2 Multi-Package Workspaces**:
-  - Support `"workspace": { "members": [...] }` in root `delsafe.json` sharing a unified `delsafe.lock`, incremental build cache, and workspace-wide `build` / `test` commands.
+- [x] **76.1 LSP Productivity Features (`uDelSafeLSP.pas`, `uDelSafeAST.pas`, `editors/vscode/extension.js`)**:
+  - Added workspace folder indexing (`FWorkspaceRoots` + `CollectWorkspaceDelsFiles`), fixed `RunDelSafeLSP` exception-path JSON lifetime handling, and implemented `textDocument/references` (`Shift+F12` with local routine scoping and `includeDeclaration` filtering), `textDocument/inlayHint` (inferred `: Type` hints via `TASTVarDecl.HasExplicitType` plus ownership `borrow`/`take`/`mut borrow`/`out` & parameter-name hints with UFCS receiver guard), `textDocument/signatureHelp` (`(`, `,` with UFCS receiver parameter shift), `textDocument/semanticTokens/full` (16 token types / 4 modifiers delta-encoded), and `workspace/symbol` (`Ctrl+T` across open and unopened workspace files), all wired into the VS Code extension client.
+- [x] **76.2 Multi-Package Workspaces (`uDelSafeProject.pas`, `uDelSafeIncremental.pas`, `compiler/delsafec.lpr`)**:
+  - Supported `"workspace": { "members": [...], "default_members": [...], "exclude": [...] }` and `{ "workspace": true }` sibling dependencies in `delsafe.json`, with single-star glob expansion, exclude filtering, and topological dependency ordering (`ResolveWorkspaceMembers`, `FindWorkspaceRoot`).
+  - Added collision-free shared incremental build caching at workspace root (`.delsafe/cache/build/<src>_<hash8>_<target>.cache.json`), unified root `delsafe.lock` & `.delsafe/deps/`, automatic `src/` inclusion in project test environments, and `-p <member>` / `--workspace` support across `build`, `run`, `test`, `clean`, and `pkg` (`list`, `update`, `audit`, `add`, `remove`).
 
 ---
 
@@ -626,7 +627,7 @@ This document tracks the official development status of the compiler toolchain a
 
 ### 📋 Phase 78: Real-World Ecosystem Dogfooding (`delsafe-ecosystem`) (Planned)
 
-> **Goal**: Validate the complete library authoring, publishing, and verification pipeline with real community packages before `v1.0.0`.
+> **Goal**: Validate the complete library authoring, publishing, and verification pipeline with real community packages before `v0.6.0`.
 
 - [ ] **78.1 Official Reference Community Packages**:
-  - Scaffold, verify, and publish 2–3 real production packages (e.g., `delsafe-sqlite`, `delsafe-jwt`, `delsafe-raylib`) to `affonsoelias/delsafe-ecosystem` via `delsafec new --lib` -> `delsafec pkg publish` -> `verify-registry-pr.yml`, feeding any ergonomic friction back into the toolchain before freezing `v1.0.0`.
+  - Scaffold, verify, and publish 2–3 real production packages (e.g., `delsafe-sqlite`, `delsafe-jwt`, `delsafe-raylib`) to `affonsoelias/delsafe-ecosystem` via `delsafec new --lib` -> `delsafec pkg publish` -> `verify-registry-pr.yml`, feeding any ergonomic friction back into the toolchain before freezing `v0.6.0`.

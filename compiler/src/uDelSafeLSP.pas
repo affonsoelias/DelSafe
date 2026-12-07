@@ -26,6 +26,7 @@ type
 
 var
   FDocuments: array of TDocumentRecord;
+  FWorkspaceRoots: TStringList = nil;
 
 function FindDocIndex(const AURI: string): Integer;
 var
@@ -259,6 +260,7 @@ end;
 function FindLSPProjectConfig(const StartDir: string; out ProjConfig: TDelSafeProjectConfig): Boolean;
 var
   Cur, Parent, Cand: string;
+  I: Integer;
 begin
   Result := False;
   Cur := ExcludeTrailingPathDelimiter(StartDir);
@@ -271,7 +273,111 @@ begin
     if (Parent = '') or SameText(Parent, Cur) then Break;
     Cur := Parent;
   end;
+  if Assigned(FWorkspaceRoots) then
+  begin
+    for I := 0 to FWorkspaceRoots.Count - 1 do
+    begin
+      Cand := ExcludeTrailingPathDelimiter(FWorkspaceRoots[I]) + PathDelim + 'delsafe.json';
+      if FileExists(Cand) then
+        Exit(LoadProjectConfigFromFile(Cand, ProjConfig));
+    end;
+  end;
   Result := LoadProjectConfig(ProjConfig);
+end;
+
+procedure AddWorkspaceRootPath(const DirPath: string);
+var
+  NormDir: string;
+  I: Integer;
+begin
+  if not Assigned(FWorkspaceRoots) then Exit;
+  if Trim(DirPath) = '' then Exit;
+  NormDir := ExcludeTrailingPathDelimiter(ExpandFileName(DirPath));
+  if not DirectoryExists(NormDir) then Exit;
+  for I := 0 to FWorkspaceRoots.Count - 1 do
+    if SameText(FWorkspaceRoots[I], NormDir) then Exit;
+  FWorkspaceRoots.Add(NormDir);
+end;
+
+procedure CollectWorkspaceDelsFiles(OutFiles: TStringList);
+const
+  MaxFiles = 500;
+var
+  SeenDirs: TStringList;
+  I: Integer;
+  DocPath, NormFile: string;
+
+  function HasFile(const P: string): Boolean;
+  var
+    K: Integer;
+  begin
+    Result := False;
+    for K := 0 to OutFiles.Count - 1 do
+      if SameText(OutFiles[K], P) then Exit(True);
+  end;
+
+  procedure ScanDir(const Dir: string);
+  var
+    SR: TSearchRec;
+    SubDir, FilePath: string;
+  begin
+    if OutFiles.Count >= MaxFiles then Exit;
+    if not DirectoryExists(Dir) then Exit;
+    if FindFirst(IncludeTrailingPathDelimiter(Dir) + '*', faAnyFile, SR) = 0 then
+    begin
+      try
+        repeat
+          if OutFiles.Count >= MaxFiles then Break;
+          if (SR.Name = '.') or (SR.Name = '..') then Continue;
+          if (SR.Attr and faDirectory) <> 0 then
+          begin
+            if SameText(SR.Name, '.git') or SameText(SR.Name, '.delsafe') or
+               SameText(SR.Name, 'bin') or SameText(SR.Name, 'generated') or
+               SameText(SR.Name, 'node_modules') or SameText(SR.Name, 'vcpkg_installed') or
+               SameText(SR.Name, 'build') or SameText(SR.Name, 'target') then
+              Continue;
+            SubDir := IncludeTrailingPathDelimiter(Dir) + SR.Name;
+            ScanDir(SubDir);
+          end
+          else if SameText(ExtractFileExt(SR.Name), '.dels') then
+          begin
+            FilePath := ExpandFileName(IncludeTrailingPathDelimiter(Dir) + SR.Name);
+            if not HasFile(FilePath) then
+              OutFiles.Add(FilePath);
+          end;
+        until FindNext(SR) <> 0;
+      finally
+        FindClose(SR);
+      end;
+    end;
+  end;
+begin
+  OutFiles.Clear;
+  SeenDirs := TStringList.Create;
+  try
+    for I := 0 to High(FDocuments) do
+    begin
+      DocPath := URIToFilePath(FDocuments[I].URI);
+      if (DocPath <> '') and FileExists(DocPath) then
+      begin
+        NormFile := ExpandFileName(DocPath);
+        if not HasFile(NormFile) then
+          OutFiles.Add(NormFile);
+      end;
+    end;
+
+    if Assigned(FWorkspaceRoots) then
+    begin
+      for I := 0 to FWorkspaceRoots.Count - 1 do
+        ScanDir(FWorkspaceRoots[I]);
+    end;
+
+    if (OutFiles.Count = 0) and (DirectoryExists(GetCurrentDir)) then
+      ScanDir(GetCurrentDir);
+  finally
+    SeenDirs.Free;
+  end;
+  OutFiles.Sort;
 end;
 
 function FindLSPModuleFile(const ModName, BaseDir: string): string;
@@ -279,6 +385,8 @@ var
   Candidate, ExeDir, StdDir, DepDir, CacheDir, NormBase: string;
   RelPath, RelPathLower, RelPathSnake: string;
   CleanRelPath, CleanRelPathLower, CleanRelPathSnake: string;
+  MemberDirs: TStringList;
+  WsCfg: TDelSafeProjectConfig;
   ProjConfig: TDelSafeProjectConfig;
   I: Integer;
 
@@ -368,7 +476,7 @@ begin
       if ProjConfig.Dependencies[I].Path <> '' then
         DepDir := ExpandFileName(ProjConfig.RootDir + PathDelim + ProjConfig.Dependencies[I].Path)
       else
-        DepDir := ExpandFileName(ProjConfig.RootDir + PathDelim + '.delsafe' + PathDelim + 'deps' + PathDelim + ProjConfig.Dependencies[I].Name);
+        DepDir := GetEffectiveDepsDir(ProjConfig, ProjConfig.Dependencies[I].Name);
 
       Result := TryDirVariants(DepDir, False);
       if Result <> '' then Exit;
@@ -380,6 +488,33 @@ begin
       if Result <> '' then Exit;
       Result := TryDirVariants(CacheDir + PathDelim + 'src', False);
       if Result <> '' then Exit;
+    end;
+
+    if ProjConfig.HasWorkspace or (ProjConfig.WorkspaceRootDir <> '') then
+    begin
+      if ProjConfig.HasWorkspace then
+        WsCfg := ProjConfig
+      else if not LoadProjectConfigFromFile(ProjConfig.WorkspaceRootDir + PathDelim + 'delsafe.json', WsCfg, False) then
+        WsCfg.HasWorkspace := False;
+
+      if WsCfg.HasWorkspace then
+      begin
+        MemberDirs := TStringList.Create;
+        try
+          if ResolveWorkspaceMembers(WsCfg, MemberDirs, False) then
+          begin
+            for I := 0 to MemberDirs.Count - 1 do
+            begin
+              Result := TryDirVariants(MemberDirs[I], False);
+              if Result <> '' then Exit;
+              Result := TryDirVariants(MemberDirs[I] + PathDelim + 'src', False);
+              if Result <> '' then Exit;
+            end;
+          end;
+        finally
+          MemberDirs.Free;
+        end;
+      end;
     end;
   end;
 end;
@@ -1996,6 +2131,1609 @@ begin
   end;
 end;
 
+function MakeLSPRange(StartLine0, StartCol0, EndLine0, EndCol0: Integer): TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('start', TJSONObject.Create(['line', Math.Max(0, StartLine0), 'character', Math.Max(0, StartCol0)]));
+  Result.Add('end', TJSONObject.Create(['line', Math.Max(0, EndLine0), 'character', Math.Max(0, EndCol0)]));
+end;
+
+function MakeLSPLocation(const TargetURI: string; StartLine0, StartCol0, EndLine0, EndCol0: Integer): TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('uri', TargetURI);
+  Result.Add('range', MakeLSPRange(StartLine0, StartCol0, EndLine0, EndCol0));
+end;
+
+function OffsetForLSPPosition(const Text: string; TargetLine0, TargetCol0: Integer): Integer;
+var
+  I, CurLine, CurCol, Len: Integer;
+begin
+  Len := Length(Text);
+  CurLine := 0;
+  CurCol := 0;
+  I := 1;
+  while I <= Len do
+  begin
+    if (CurLine = TargetLine0) and (CurCol >= TargetCol0) then
+      Exit(I);
+    if Text[I] = #10 then
+    begin
+      if CurLine = TargetLine0 then
+        Exit(I);
+      Inc(CurLine);
+      CurCol := 0;
+    end
+    else if Text[I] <> #13 then
+      Inc(CurCol);
+    Inc(I);
+  end;
+  Result := Len + 1;
+end;
+
+function FindLocalDeclInStmts(Stmts: TASTNodeList; const Word: string; out DeclLine1: Integer): Boolean;
+var
+  I, J: Integer;
+  Node: TASTNode;
+  VDS: TASTVarDeclStmt;
+  VD: TASTVarDecl;
+  IfS: TASTIfStmt;
+  MS: TASTMatchStmt;
+  MC: TASTMatchCase;
+  TS: TASTTryStmt;
+begin
+  Result := False;
+  DeclLine1 := -1;
+  if not Assigned(Stmts) then Exit;
+  for I := 0 to Stmts.Count - 1 do
+  begin
+    Node := Stmts[I];
+    if Node is TASTVarDeclStmt then
+    begin
+      VDS := TASTVarDeclStmt(Node);
+      for J := 0 to VDS.Decls.Count - 1 do
+      begin
+        VD := TASTVarDecl(VDS.Decls[J]);
+        if SameText(VD.Name, Word) then
+        begin
+          DeclLine1 := VD.Line;
+          Exit(True);
+        end;
+      end;
+    end
+    else if Node is TASTIfStmt then
+    begin
+      IfS := TASTIfStmt(Node);
+      if FindLocalDeclInStmts(IfS.ThenBranch, Word, DeclLine1) then Exit(True);
+      if FindLocalDeclInStmts(IfS.ElseBranch, Word, DeclLine1) then Exit(True);
+    end
+    else if Node is TASTWhileStmt then
+    begin
+      if FindLocalDeclInStmts(TASTWhileStmt(Node).Body, Word, DeclLine1) then Exit(True);
+    end
+    else if Node is TASTForStmt then
+    begin
+      if SameText(TASTForStmt(Node).VarName, Word) or
+         ((TASTForStmt(Node).ValVarName <> '') and SameText(TASTForStmt(Node).ValVarName, Word)) then
+      begin
+        DeclLine1 := TASTForStmt(Node).Line;
+        Exit(True);
+      end;
+      if FindLocalDeclInStmts(TASTForStmt(Node).Body, Word, DeclLine1) then Exit(True);
+    end
+    else if Node is TASTRepeatStmt then
+    begin
+      if FindLocalDeclInStmts(TASTRepeatStmt(Node).Body, Word, DeclLine1) then Exit(True);
+    end
+    else if Node is TASTMatchStmt then
+    begin
+      MS := TASTMatchStmt(Node);
+      for J := 0 to MS.Cases.Count - 1 do
+      begin
+        MC := TASTMatchCase(MS.Cases[J]);
+        if FindLocalDeclInStmts(MC.Body, Word, DeclLine1) then Exit(True);
+      end;
+    end
+    else if Node is TASTTryStmt then
+    begin
+      TS := TASTTryStmt(Node);
+      if FindLocalDeclInStmts(TS.TryBody, Word, DeclLine1) then Exit(True);
+      if FindLocalDeclInStmts(TS.ExceptBody, Word, DeclLine1) then Exit(True);
+    end
+    else if Node is TASTUnsafeStmt then
+    begin
+      if FindLocalDeclInStmts(TASTUnsafeStmt(Node).Body, Word, DeclLine1) then Exit(True);
+    end;
+  end;
+end;
+
+function HandleReferences(Params: TJSONObject): TJSONArray;
+var
+  URI, DocPath, Word, FilePath, FileText, FileURI, DeclFile: string;
+  Line0, Col0, Line1, Idx, I, J: Integer;
+  PosObj, CtxObj: TJSONObject;
+  IncludeDecl, IsLocal, SkippedDecl: Boolean;
+  ScopeStartLine, ScopeEndLine, DeclLine1: Integer;
+  ModNode: TASTModule;
+  Func: TASTFunction;
+  ImplDecl: TASTImplDecl;
+  TraitDecl: TASTTraitDecl;
+  Rec: TASTRecordDecl;
+  Enm: TASTEnumDecl;
+  ConstDecl: TASTConstDecl;
+  VarDecl: TASTVarDecl;
+  ParamNode: TASTParam;
+  ProgBlock: TASTProgramBlock;
+  WsFiles: TStringList;
+  Lexer: TDelSafeLexer;
+  Tok: TToken;
+
+  function CheckRoutineLocal(F: TASTFunction): Boolean;
+  var
+    K: Integer;
+  begin
+    Result := False;
+    if (F.SourceModule <> '') or (Line1 < F.Line) or ((F.EndLine > 0) and (Line1 > F.EndLine)) then Exit;
+    for K := 0 to F.Params.Count - 1 do
+    begin
+      ParamNode := TASTParam(F.Params[K]);
+      if SameText(ParamNode.Name, Word) then
+      begin
+        IsLocal := True;
+        ScopeStartLine := F.Line;
+        if F.EndLine > 0 then ScopeEndLine := F.EndLine else ScopeEndLine := MaxInt;
+        DeclLine1 := ParamNode.Line;
+        Exit(True);
+      end;
+    end;
+    for K := 0 to F.LocalVars.Count - 1 do
+    begin
+      VarDecl := TASTVarDecl(F.LocalVars[K]);
+      if SameText(VarDecl.Name, Word) then
+      begin
+        IsLocal := True;
+        ScopeStartLine := F.Line;
+        if F.EndLine > 0 then ScopeEndLine := F.EndLine else ScopeEndLine := MaxInt;
+        DeclLine1 := VarDecl.Line;
+        Exit(True);
+      end;
+    end;
+    if FindLocalDeclInStmts(F.Body, Word, DeclLine1) then
+    begin
+      IsLocal := True;
+      ScopeStartLine := F.Line;
+      if F.EndLine > 0 then ScopeEndLine := F.EndLine else ScopeEndLine := MaxInt;
+      Exit(True);
+    end;
+  end;
+
+  function ResolveDeclFile(const SrcMod: string): string;
+  var
+    MP: string;
+  begin
+    Result := ExpandFileName(DocPath);
+    if (SrcMod <> '') and Assigned(ModNode) and Assigned(ModNode.ModuleFiles) then
+    begin
+      MP := ModNode.ModuleFiles.Values[SrcMod];
+      if MP <> '' then Result := ExpandFileName(MP);
+    end;
+  end;
+begin
+  Result := TJSONArray.Create;
+  if not Assigned(Params) or not Assigned(Params.Find('textDocument')) or not Assigned(Params.Find('position')) then Exit;
+  URI := (Params.Find('textDocument') as TJSONObject).Get('uri', '');
+  PosObj := Params.Find('position') as TJSONObject;
+  if not Assigned(PosObj) then Exit;
+  Line0 := PosObj.Get('line', 0);
+  Col0 := PosObj.Get('character', 0);
+  Line1 := Line0 + 1;
+
+  IncludeDecl := True;
+  CtxObj := Params.Find('context') as TJSONObject;
+  if Assigned(CtxObj) then
+    IncludeDecl := CtxObj.Get('includeDeclaration', True);
+
+  Idx := FindDocIndex(URI);
+  if Idx < 0 then Exit;
+  DocPath := URIToFilePath(URI);
+
+  Word := GetWordAt(FDocuments[Idx].Text, Line0, Col0);
+  if Word = '' then Exit;
+
+  ModNode := FDocuments[Idx].AST;
+  IsLocal := False;
+  ScopeStartLine := 1;
+  ScopeEndLine := MaxInt;
+  DeclFile := '';
+  DeclLine1 := -1;
+
+  if Assigned(ModNode) then
+  begin
+    for I := 0 to ModNode.Functions.Count - 1 do
+      if CheckRoutineLocal(TASTFunction(ModNode.Functions[I])) then Break;
+
+    if not IsLocal then
+    begin
+      for I := 0 to ModNode.Impls.Count - 1 do
+      begin
+        ImplDecl := TASTImplDecl(ModNode.Impls[I]);
+        if ImplDecl.SourceModule <> '' then Continue;
+        for J := 0 to ImplDecl.Methods.Count - 1 do
+          if CheckRoutineLocal(TASTFunction(ImplDecl.Methods[J])) then Break;
+        if IsLocal then Break;
+      end;
+    end;
+
+    if (not IsLocal) and Assigned(ModNode.ProgramBlock) then
+    begin
+      ProgBlock := ModNode.ProgramBlock;
+      if (Line1 >= ProgBlock.Line) and ((ProgBlock.EndLine <= 0) or (Line1 <= ProgBlock.EndLine)) then
+      begin
+        for I := 0 to ProgBlock.LocalVars.Count - 1 do
+        begin
+          VarDecl := TASTVarDecl(ProgBlock.LocalVars[I]);
+          if SameText(VarDecl.Name, Word) then
+          begin
+            IsLocal := True;
+            ScopeStartLine := ProgBlock.Line;
+            if ProgBlock.EndLine > 0 then ScopeEndLine := ProgBlock.EndLine else ScopeEndLine := MaxInt;
+            DeclLine1 := VarDecl.Line;
+            Break;
+          end;
+        end;
+        if (not IsLocal) and FindLocalDeclInStmts(ProgBlock.Body, Word, DeclLine1) then
+        begin
+          IsLocal := True;
+          ScopeStartLine := ProgBlock.Line;
+          if ProgBlock.EndLine > 0 then ScopeEndLine := ProgBlock.EndLine else ScopeEndLine := MaxInt;
+        end;
+      end;
+    end;
+  end;
+
+  if IsLocal then
+  begin
+    SkippedDecl := False;
+    Lexer := TDelSafeLexer.Create(FDocuments[Idx].Text);
+    try
+      try
+        while True do
+        begin
+          Tok := Lexer.NextToken;
+          if Tok.Kind = tokEOF then Break;
+          if (Tok.Line < ScopeStartLine) or (Tok.Line > ScopeEndLine) then Continue;
+          if (Tok.Kind = tokIdentifier) and SameText(Tok.Value, Word) then
+          begin
+            if (not IncludeDecl) and (not SkippedDecl) and (Tok.Line = DeclLine1) then
+            begin
+              SkippedDecl := True;
+              Continue;
+            end;
+            Result.Add(MakeLSPLocation(URI, Tok.Line - 1, Tok.Col - 1, Tok.Line - 1, Tok.Col - 1 + Length(Tok.Value)));
+          end;
+        end;
+      except
+      end;
+    finally
+      Lexer.Free;
+    end;
+    Exit;
+  end;
+
+  // Global / module-level declaration lookup for optional exclude of declaration
+  if Assigned(ModNode) then
+  begin
+    for I := 0 to ModNode.Functions.Count - 1 do
+    begin
+      Func := TASTFunction(ModNode.Functions[I]);
+      if SameText(Func.Name, Word) or ((Func.OriginalName <> '') and SameText(Func.OriginalName, Word)) then
+      begin
+        DeclLine1 := Func.Line;
+        DeclFile := ResolveDeclFile(Func.SourceModule);
+        Break;
+      end;
+    end;
+    if DeclLine1 < 0 then
+    begin
+      for I := 0 to ModNode.Types.Count - 1 do
+      begin
+        if (ModNode.Types[I] is TASTRecordDecl) and SameText(TASTRecordDecl(ModNode.Types[I]).Name, Word) then
+        begin
+          Rec := TASTRecordDecl(ModNode.Types[I]);
+          DeclLine1 := Rec.Line;
+          DeclFile := ResolveDeclFile(Rec.SourceModule);
+          Break;
+        end
+        else if (ModNode.Types[I] is TASTEnumDecl) and SameText(TASTEnumDecl(ModNode.Types[I]).Name, Word) then
+        begin
+          Enm := TASTEnumDecl(ModNode.Types[I]);
+          DeclLine1 := Enm.Line;
+          DeclFile := ResolveDeclFile(Enm.SourceModule);
+          Break;
+        end;
+      end;
+    end;
+    if DeclLine1 < 0 then
+    begin
+      for I := 0 to ModNode.Traits.Count - 1 do
+      begin
+        TraitDecl := TASTTraitDecl(ModNode.Traits[I]);
+        if SameText(TraitDecl.Name, Word) then
+        begin
+          DeclLine1 := TraitDecl.Line;
+          DeclFile := ResolveDeclFile(TraitDecl.SourceModule);
+          Break;
+        end;
+      end;
+    end;
+    if DeclLine1 < 0 then
+    begin
+      for I := 0 to ModNode.Constants.Count - 1 do
+      begin
+        ConstDecl := TASTConstDecl(ModNode.Constants[I]);
+        if SameText(ConstDecl.Name, Word) then
+        begin
+          DeclLine1 := ConstDecl.Line;
+          DeclFile := ResolveDeclFile(ConstDecl.SourceModule);
+          Break;
+        end;
+      end;
+    end;
+  end;
+
+  WsFiles := TStringList.Create;
+  try
+    CollectWorkspaceDelsFiles(WsFiles);
+    if (DocPath <> '') and (WsFiles.IndexOf(ExpandFileName(DocPath)) < 0) then
+      WsFiles.Add(ExpandFileName(DocPath));
+
+    for I := 0 to WsFiles.Count - 1 do
+    begin
+      FilePath := WsFiles[I];
+      try
+        FileText := LoadLSPFileOrOpenBuffer(FilePath);
+      except
+        Continue;
+      end;
+      FileURI := FilePathToURI(FilePath);
+      SkippedDecl := False;
+      Lexer := TDelSafeLexer.Create(FileText);
+      try
+        try
+          while True do
+          begin
+            Tok := Lexer.NextToken;
+            if Tok.Kind = tokEOF then Break;
+            if (Tok.Kind = tokIdentifier) and SameText(Tok.Value, Word) then
+            begin
+              if (not IncludeDecl) and (not SkippedDecl) and (DeclLine1 > 0) and
+                 SameText(ExpandFileName(FilePath), DeclFile) and (Tok.Line = DeclLine1) then
+              begin
+                SkippedDecl := True;
+                Continue;
+              end;
+              Result.Add(MakeLSPLocation(FileURI, Tok.Line - 1, Tok.Col - 1, Tok.Line - 1, Tok.Col - 1 + Length(Tok.Value)));
+            end;
+          end;
+        except
+        end;
+      finally
+        Lexer.Free;
+      end;
+    end;
+  finally
+    WsFiles.Free;
+  end;
+end;
+
+function ResolveLSPCallee(ModNode: TASTModule; const Callee: string; ArgCount: Integer): TASTFunction;
+var
+  I, J: Integer;
+  F, Fallback: TASTFunction;
+  ImplDecl: TASTImplDecl;
+  LastSeg: string;
+begin
+  Result := nil;
+  Fallback := nil;
+  if not Assigned(ModNode) then Exit;
+  LastSeg := LSPExtractLastSegment(Callee);
+
+  for I := 0 to ModNode.Functions.Count - 1 do
+  begin
+    F := TASTFunction(ModNode.Functions[I]);
+    if SameText(F.Name, Callee) or
+       ((F.OriginalName <> '') and SameText(F.OriginalName, Callee)) or
+       SameText(F.Name, LastSeg) then
+    begin
+      if F.Params.Count = ArgCount then Exit(F);
+      if Fallback = nil then Fallback := F;
+    end;
+  end;
+
+  for I := 0 to ModNode.Impls.Count - 1 do
+  begin
+    ImplDecl := TASTImplDecl(ModNode.Impls[I]);
+    for J := 0 to ImplDecl.Methods.Count - 1 do
+    begin
+      F := TASTFunction(ImplDecl.Methods[J]);
+      if SameText(F.Name, Callee) or
+         ((F.OriginalName <> '') and SameText(F.OriginalName, Callee)) or
+         SameText(F.Name, LastSeg) then
+      begin
+        if F.Params.Count = ArgCount then Exit(F);
+        if Fallback = nil then Fallback := F;
+      end;
+    end;
+  end;
+
+  Result := Fallback;
+end;
+
+function HandleInlayHint(Params: TJSONObject): TJSONArray;
+var
+  URI: string;
+  Idx, I, J, RangeStart0, RangeEnd0: Integer;
+  RangeObj, StartObj, EndObj: TJSONObject;
+  ModNode: TASTModule;
+  SeenKeys: TStringList;
+  Func: TASTFunction;
+  ImplDecl: TASTImplDecl;
+  ProgBlock: TASTProgramBlock;
+
+  procedure EmitHint(Line0, Col0: Integer; const LabelStr: string; Kind: Integer;
+                     PadLeft, PadRight: Boolean; const KeyTag: string; const TooltipStr: string = '');
+  var
+    Key: string;
+    HintObj, PosObj: TJSONObject;
+  begin
+    if (Line0 < RangeStart0) or (Line0 > RangeEnd0) or (Line0 < 0) or (Col0 < 0) then Exit;
+    Key := KeyTag + ':' + IntToStr(Line0) + ':' + IntToStr(Col0) + ':' + LabelStr;
+    if SeenKeys.IndexOf(Key) >= 0 then Exit;
+    SeenKeys.Add(Key);
+
+    HintObj := TJSONObject.Create;
+    PosObj := TJSONObject.Create(['line', Line0, 'character', Col0]);
+    HintObj.Add('position', PosObj);
+    HintObj.Add('label', LabelStr);
+    HintObj.Add('kind', Kind);
+    HintObj.Add('paddingLeft', PadLeft);
+    HintObj.Add('paddingRight', PadRight);
+    if TooltipStr <> '' then
+      HintObj.Add('tooltip', TJSONObject.Create(['kind', 'markdown', 'value', TooltipStr]));
+    Result.Add(HintObj);
+  end;
+
+  procedure CheckVarDeclHint(VD: TASTVarDecl);
+  begin
+    if (not Assigned(VD)) or (VD.SourceModule <> '') or (Pos('__', VD.Name) = 1) then Exit;
+    if (not VD.HasExplicitType) and (VD.TypeName <> '') and (VD.Line > 0) and (VD.Col > 0) then
+      EmitHint(VD.Line - 1, VD.Col - 1 + Length(VD.Name), ': ' + VD.TypeName, 1, False, False,
+               'type', 'Inferred type: `' + VD.TypeName + '`');
+  end;
+
+  procedure WalkExpr(E: TASTExpr);
+  var
+    K: Integer;
+    CE: TASTCallExpr;
+    BE: TASTBinaryExpr;
+    ME: TASTMemberAccessExpr;
+    IE: TASTIndexExpr;
+    SE: TASTSetLiteralExpr;
+    MPE: TASTMapLiteralExpr;
+    IFE: TASTIfExpr;
+    MAE: TASTMatchExpr;
+    MC: TASTMatchCase;
+    TPE: TASTTupleLiteralExpr;
+    LE: TASTLambdaExpr;
+    TargetFn: TASTFunction;
+    CallArg: TASTCallArg;
+    ParamNode: TASTParam;
+    HasUfcsReceiver: Boolean;
+    OwnCue, HintLbl: string;
+  begin
+    if not Assigned(E) then Exit;
+    if E is TASTCallExpr then
+    begin
+      CE := TASTCallExpr(E);
+      WalkExpr(CE.CalleeExpr);
+      HasUfcsReceiver := CE.IsQualified and (CE.Args.Count > 0) and
+                         ((TASTCallArg(CE.Args[0]).Line < CE.Line) or
+                          ((TASTCallArg(CE.Args[0]).Line = CE.Line) and (TASTCallArg(CE.Args[0]).Col <= CE.Col)));
+      TargetFn := ResolveLSPCallee(ModNode, CE.Callee, CE.Args.Count);
+      if Assigned(TargetFn) and (TargetFn.Params.Count = CE.Args.Count) then
+      begin
+        for K := 0 to CE.Args.Count - 1 do
+        begin
+          CallArg := TASTCallArg(CE.Args[K]);
+          ParamNode := TASTParam(TargetFn.Params[K]);
+          if (K = 0) and HasUfcsReceiver then Continue;
+          if (CallArg.FieldName <> '') or (CallArg.Line <= 0) or (CallArg.Col <= 0) then Continue;
+
+          HintLbl := '';
+          if ParamNode.Ownership <> owNone then
+          begin
+            OwnCue := Trim(OwnershipToString(ParamNode.Ownership));
+            if CallArg.Ownership = owNone then
+              HintLbl := OwnCue + ' ' + ParamNode.Name + ':'
+            else
+              HintLbl := ParamNode.Name + ':';
+          end
+          else if (CE.Args.Count >= 2) and
+                  (not ((CallArg.Expr is TASTIdentifierExpr) and
+                        SameText(TASTIdentifierExpr(CallArg.Expr).Name, ParamNode.Name))) then
+          begin
+            HintLbl := ParamNode.Name + ':';
+          end;
+
+          if HintLbl <> '' then
+            EmitHint(CallArg.Line - 1, CallArg.Col - 1, HintLbl, 2, False, True, 'param',
+                     Format('Parameter `%s%s: %s`', [OwnershipToString(ParamNode.Ownership), ParamNode.Name, ParamNode.TypeName]));
+        end;
+      end;
+
+      for K := 0 to CE.Args.Count - 1 do
+        WalkExpr(TASTCallArg(CE.Args[K]).Expr);
+    end
+    else if E is TASTBinaryExpr then
+    begin
+      BE := TASTBinaryExpr(E);
+      WalkExpr(BE.Left);
+      WalkExpr(BE.Right);
+    end
+    else if E is TASTUnaryExpr then
+      WalkExpr(TASTUnaryExpr(E).Expr)
+    else if E is TASTCastExpr then
+      WalkExpr(TASTCastExpr(E).Expr)
+    else if E is TASTAwaitExpr then
+      WalkExpr(TASTAwaitExpr(E).Expr)
+    else if E is TASTSpawnExpr then
+      WalkExpr(TASTSpawnExpr(E).CallExpr)
+    else if E is TASTMemberAccessExpr then
+    begin
+      ME := TASTMemberAccessExpr(E);
+      WalkExpr(ME.Target);
+    end
+    else if E is TASTIndexExpr then
+    begin
+      IE := TASTIndexExpr(E);
+      WalkExpr(IE.Target);
+      for K := 0 to IE.Indices.Count - 1 do
+        WalkExpr(TASTExpr(IE.Indices[K]));
+    end
+    else if E is TASTSetLiteralExpr then
+    begin
+      SE := TASTSetLiteralExpr(E);
+      for K := 0 to SE.Elements.Count - 1 do
+        WalkExpr(TASTExpr(SE.Elements[K]));
+    end
+    else if E is TASTMapLiteralExpr then
+    begin
+      MPE := TASTMapLiteralExpr(E);
+      for K := 0 to MPE.Keys.Count - 1 do
+      begin
+        WalkExpr(TASTExpr(MPE.Keys[K]));
+        WalkExpr(TASTExpr(MPE.Values[K]));
+      end;
+    end
+    else if E is TASTIfExpr then
+    begin
+      IFE := TASTIfExpr(E);
+      WalkExpr(IFE.Condition);
+      WalkExpr(IFE.ThenExpr);
+      WalkExpr(IFE.ElseExpr);
+    end
+    else if E is TASTMatchExpr then
+    begin
+      MAE := TASTMatchExpr(E);
+      WalkExpr(MAE.Expr);
+      for K := 0 to MAE.Cases.Count - 1 do
+      begin
+        MC := TASTMatchCase(MAE.Cases[K]);
+        WalkExpr(MC.Guard);
+        WalkExpr(MC.ValueExpr);
+      end;
+    end
+    else if E is TASTTupleLiteralExpr then
+    begin
+      TPE := TASTTupleLiteralExpr(E);
+      for K := 0 to TPE.Elements.Count - 1 do
+        WalkExpr(TASTExpr(TPE.Elements[K]));
+    end
+    else if E is TASTLambdaExpr then
+    begin
+      LE := TASTLambdaExpr(E);
+      WalkExpr(LE.BodyExpr);
+    end;
+  end;
+
+  procedure WalkStmts(Stmts: TASTNodeList);
+  var
+    K, M: Integer;
+    N: TASTNode;
+    VDS: TASTVarDeclStmt;
+    VD: TASTVarDecl;
+    IfS: TASTIfStmt;
+    WS: TASTWhileStmt;
+    FS: TASTForStmt;
+    RS: TASTRepeatStmt;
+    MS: TASTMatchStmt;
+    MC: TASTMatchCase;
+    TS: TASTTryStmt;
+  begin
+    if not Assigned(Stmts) then Exit;
+    for K := 0 to Stmts.Count - 1 do
+    begin
+      N := Stmts[K];
+      if N is TASTVarDeclStmt then
+      begin
+        VDS := TASTVarDeclStmt(N);
+        for M := 0 to VDS.Decls.Count - 1 do
+        begin
+          VD := TASTVarDecl(VDS.Decls[M]);
+          CheckVarDeclHint(VD);
+          WalkExpr(VD.InitialExpr);
+        end;
+      end
+      else if N is TASTAssignStmt then
+      begin
+        WalkExpr(TASTAssignStmt(N).Target);
+        WalkExpr(TASTAssignStmt(N).Expr);
+      end
+      else if N is TASTCallStmt then
+        WalkExpr(TASTCallStmt(N).CallExpr)
+      else if N is TASTExprStmt then
+        WalkExpr(TASTExprStmt(N).Expr)
+      else if N is TASTReturnStmt then
+        WalkExpr(TASTReturnStmt(N).Expr)
+      else if N is TASTRaiseStmt then
+        WalkExpr(TASTRaiseStmt(N).Expr)
+      else if N is TASTIfStmt then
+      begin
+        IfS := TASTIfStmt(N);
+        WalkExpr(IfS.Condition);
+        WalkStmts(IfS.ThenBranch);
+        WalkStmts(IfS.ElseBranch);
+      end
+      else if N is TASTWhileStmt then
+      begin
+        WS := TASTWhileStmt(N);
+        WalkExpr(WS.Condition);
+        WalkStmts(WS.Body);
+      end
+      else if N is TASTForStmt then
+      begin
+        FS := TASTForStmt(N);
+        WalkExpr(FS.StartExpr);
+        WalkExpr(FS.EndExpr);
+        WalkExpr(FS.CollectionExpr);
+        WalkStmts(FS.Body);
+      end
+      else if N is TASTRepeatStmt then
+      begin
+        RS := TASTRepeatStmt(N);
+        WalkExpr(RS.Condition);
+        WalkStmts(RS.Body);
+      end
+      else if N is TASTMatchStmt then
+      begin
+        MS := TASTMatchStmt(N);
+        WalkExpr(MS.Expr);
+        for M := 0 to MS.Cases.Count - 1 do
+        begin
+          MC := TASTMatchCase(MS.Cases[M]);
+          WalkExpr(MC.Guard);
+          WalkExpr(MC.ValueExpr);
+          WalkStmts(MC.Body);
+        end;
+      end
+      else if N is TASTTryStmt then
+      begin
+        TS := TASTTryStmt(N);
+        WalkStmts(TS.TryBody);
+        WalkStmts(TS.ExceptBody);
+      end
+      else if N is TASTUnsafeStmt then
+        WalkStmts(TASTUnsafeStmt(N).Body)
+      else if N is TASTDeferStmt then
+      begin
+        if TASTDeferStmt(N).Stmt is TASTCallStmt then
+          WalkExpr(TASTCallStmt(TASTDeferStmt(N).Stmt).CallExpr);
+      end;
+    end;
+  end;
+
+  procedure WalkRoutine(F: TASTFunction);
+  var
+    K: Integer;
+  begin
+    if (not Assigned(F)) or (F.SourceModule <> '') then Exit;
+    for K := 0 to F.LocalVars.Count - 1 do
+      CheckVarDeclHint(TASTVarDecl(F.LocalVars[K]));
+    WalkStmts(F.Body);
+  end;
+begin
+  Result := TJSONArray.Create;
+  if not Assigned(Params) or not Assigned(Params.Find('textDocument')) then Exit;
+  URI := (Params.Find('textDocument') as TJSONObject).Get('uri', '');
+  Idx := FindDocIndex(URI);
+  if (Idx < 0) or (not Assigned(FDocuments[Idx].AST)) then Exit;
+
+  RangeStart0 := 0;
+  RangeEnd0 := MaxInt;
+  RangeObj := Params.Find('range') as TJSONObject;
+  if Assigned(RangeObj) then
+  begin
+    StartObj := RangeObj.Find('start') as TJSONObject;
+    EndObj := RangeObj.Find('end') as TJSONObject;
+    if Assigned(StartObj) then RangeStart0 := StartObj.Get('line', 0);
+    if Assigned(EndObj) then RangeEnd0 := EndObj.Get('line', MaxInt);
+  end;
+
+  ModNode := FDocuments[Idx].AST;
+  SeenKeys := TStringList.Create;
+  SeenKeys.Sorted := True;
+  SeenKeys.Duplicates := dupIgnore;
+  try
+    for I := 0 to ModNode.ModuleVars.Count - 1 do
+      CheckVarDeclHint(TASTVarDecl(ModNode.ModuleVars[I]));
+    for I := 0 to ModNode.Functions.Count - 1 do
+      WalkRoutine(TASTFunction(ModNode.Functions[I]));
+    for I := 0 to ModNode.Impls.Count - 1 do
+    begin
+      ImplDecl := TASTImplDecl(ModNode.Impls[I]);
+      if ImplDecl.SourceModule <> '' then Continue;
+      for J := 0 to ImplDecl.Methods.Count - 1 do
+        WalkRoutine(TASTFunction(ImplDecl.Methods[J]));
+    end;
+    if Assigned(ModNode.ProgramBlock) and (ModNode.ProgramBlock.SourceModule = '') then
+    begin
+      ProgBlock := ModNode.ProgramBlock;
+      for I := 0 to ProgBlock.LocalVars.Count - 1 do
+        CheckVarDeclHint(TASTVarDecl(ProgBlock.LocalVars[I]));
+      WalkStmts(ProgBlock.Body);
+    end;
+  finally
+    SeenKeys.Free;
+  end;
+end;
+
+function HandleSignatureHelp(Params: TJSONObject): TJSONObject;
+type
+  TOpenFrame = record
+    IsParen: Boolean;
+    PosOffset: Integer;
+    CommaCount: Integer;
+  end;
+var
+  URI, TextStr, CalleeName, QualName: string;
+  Line0, Col0, Idx, CursorOff, I, J, Depth, ScanP, WordEnd, ParenPos, ActiveParam: Integer;
+  PosObj, SigObj, ParamObj: TJSONObject;
+  SigsArr, ParamsArr: TJSONArray;
+  ModNode: TASTModule;
+  Func: TASTFunction;
+  ImplDecl: TASTImplDecl;
+  TraitDecl: TASTTraitDecl;
+  P: TASTParam;
+  Stack: array of TOpenFrame;
+  InStr, InChar, InLineComment, InBlockComment, InBraceComment, Escaped, IsModuleOrType: Boolean;
+  C, NextC: Char;
+
+  procedure PushFrame(IsP: Boolean; Off: Integer);
+  var
+    N: Integer;
+  begin
+    N := Length(Stack);
+    SetLength(Stack, N + 1);
+    Stack[N].IsParen := IsP;
+    Stack[N].PosOffset := Off;
+    Stack[N].CommaCount := 0;
+  end;
+
+  procedure PopFrame(IsP: Boolean);
+  var
+    N: Integer;
+  begin
+    N := Length(Stack) - 1;
+    while (N >= 0) and (Stack[N].IsParen <> IsP) do
+      Dec(N);
+    if N >= 0 then
+      SetLength(Stack, N);
+  end;
+
+  function MakeBuiltinSig(const Lbl, DocStr: string; const ParamLbls: array of string): TJSONObject;
+  var
+    K: Integer;
+    PA: TJSONArray;
+  begin
+    Result := TJSONObject.Create;
+    Result.Add('label', Lbl);
+    if DocStr <> '' then
+      Result.Add('documentation', TJSONObject.Create(['kind', 'markdown', 'value', DocStr]));
+    PA := TJSONArray.Create;
+    for K := 0 to High(ParamLbls) do
+      PA.Add(TJSONObject.Create(['label', ParamLbls[K]]));
+    Result.Add('parameters', PA);
+  end;
+begin
+  Result := nil;
+  if not Assigned(Params) or not Assigned(Params.Find('textDocument')) or not Assigned(Params.Find('position')) then Exit;
+  URI := (Params.Find('textDocument') as TJSONObject).Get('uri', '');
+  PosObj := Params.Find('position') as TJSONObject;
+  if not Assigned(PosObj) then Exit;
+  Line0 := PosObj.Get('line', 0);
+  Col0 := PosObj.Get('character', 0);
+
+  Idx := FindDocIndex(URI);
+  if Idx < 0 then Exit;
+  TextStr := FDocuments[Idx].Text;
+  CursorOff := OffsetForLSPPosition(TextStr, Line0, Col0);
+
+  SetLength(Stack, 0);
+  InStr := False;
+  InChar := False;
+  InLineComment := False;
+  InBlockComment := False;
+  InBraceComment := False;
+  Escaped := False;
+  I := 1;
+  while (I <= Length(TextStr)) and (I < CursorOff) do
+  begin
+    C := TextStr[I];
+    if I < Length(TextStr) then NextC := TextStr[I + 1] else NextC := #0;
+
+    if InLineComment then
+    begin
+      if C = #10 then InLineComment := False;
+    end
+    else if InBlockComment then
+    begin
+      if (C = '*') and (NextC = '/') then
+      begin
+        InBlockComment := False;
+        Inc(I);
+      end;
+    end
+    else if InBraceComment then
+    begin
+      if C = '}' then InBraceComment := False;
+    end
+    else if InStr then
+    begin
+      if Escaped then Escaped := False
+      else if C = '\' then Escaped := True
+      else if C = '"' then InStr := False;
+    end
+    else if InChar then
+    begin
+      if Escaped then Escaped := False
+      else if C = '\' then Escaped := True
+      else if C = '''' then InChar := False;
+    end
+    else
+    begin
+      if (C = '/') and (NextC = '/') then
+      begin
+        InLineComment := True;
+        Inc(I);
+      end
+      else if (C = '/') and (NextC = '*') then
+      begin
+        InBlockComment := True;
+        Inc(I);
+      end
+      else if C = '{' then
+        InBraceComment := True
+      else if C = '"' then
+        InStr := True
+      else if C = '''' then
+        InChar := True
+      else if C = '(' then
+        PushFrame(True, I)
+      else if C = ')' then
+        PopFrame(True)
+      else if C = '[' then
+        PushFrame(False, I)
+      else if C = ']' then
+        PopFrame(False)
+      else if (C = ',') and (Length(Stack) > 0) then
+        Inc(Stack[High(Stack)].CommaCount);
+    end;
+    Inc(I);
+  end;
+
+  ParenPos := -1;
+  ActiveParam := 0;
+  for Depth := High(Stack) downto 0 do
+  begin
+    if Stack[Depth].IsParen then
+    begin
+      ParenPos := Stack[Depth].PosOffset;
+      ActiveParam := Stack[Depth].CommaCount;
+      Break;
+    end;
+  end;
+  if ParenPos <= 1 then Exit;
+
+  // Read callee identifier right before '('
+  ScanP := ParenPos - 1;
+  while (ScanP >= 1) and (TextStr[ScanP] in [' ', #9, #10, #13]) do Dec(ScanP);
+  WordEnd := ScanP;
+  while (ScanP >= 1) and (TextStr[ScanP] in ['a'..'z', 'A'..'Z', '0'..'9', '_']) do Dec(ScanP);
+  CalleeName := Copy(TextStr, ScanP + 1, WordEnd - ScanP);
+  if CalleeName = '' then Exit;
+
+  // Check optional qualifier before '.'
+  QualName := '';
+  while (ScanP >= 1) and (TextStr[ScanP] in [' ', #9, #10, #13]) do Dec(ScanP);
+  if (ScanP >= 1) and (TextStr[ScanP] = '.') then
+  begin
+    Dec(ScanP);
+    while (ScanP >= 1) and (TextStr[ScanP] in [' ', #9, #10, #13]) do Dec(ScanP);
+    WordEnd := ScanP;
+    while (ScanP >= 1) and (TextStr[ScanP] in ['a'..'z', 'A'..'Z', '0'..'9', '_']) do Dec(ScanP);
+    QualName := Copy(TextStr, ScanP + 1, WordEnd - ScanP);
+  end;
+
+  SigsArr := TJSONArray.Create;
+  ModNode := FDocuments[Idx].AST;
+  IsModuleOrType := False;
+
+  if Assigned(ModNode) then
+  begin
+    if QualName <> '' then
+    begin
+      for I := 0 to ModNode.Imports.Count - 1 do
+        if SameText(LSPExtractLastSegment(ModNode.Imports[I]), QualName) then
+        begin
+          IsModuleOrType := True;
+          Break;
+        end;
+      if not IsModuleOrType then
+      begin
+        for I := 0 to ModNode.Types.Count - 1 do
+          if ((ModNode.Types[I] is TASTRecordDecl) and SameText(TASTRecordDecl(ModNode.Types[I]).Name, QualName)) or
+             ((ModNode.Types[I] is TASTEnumDecl) and SameText(TASTEnumDecl(ModNode.Types[I]).Name, QualName)) then
+          begin
+            IsModuleOrType := True;
+            Break;
+          end;
+      end;
+    end;
+
+    for I := 0 to ModNode.Functions.Count - 1 do
+    begin
+      Func := TASTFunction(ModNode.Functions[I]);
+      if SameText(Func.Name, CalleeName) or
+         ((Func.OriginalName <> '') and SameText(Func.OriginalName, CalleeName)) then
+      begin
+        SigObj := TJSONObject.Create;
+        SigObj.Add('label', FormatFunctionSignature(Func));
+        ParamsArr := TJSONArray.Create;
+        for J := 0 to Func.Params.Count - 1 do
+        begin
+          P := TASTParam(Func.Params[J]);
+          ParamObj := TJSONObject.Create;
+          ParamObj.Add('label', OwnershipToString(P.Ownership) + P.Name + ': ' + P.TypeName);
+          ParamsArr.Add(ParamObj);
+        end;
+        SigObj.Add('parameters', ParamsArr);
+        SigsArr.Add(SigObj);
+      end;
+    end;
+
+    for I := 0 to ModNode.Impls.Count - 1 do
+    begin
+      ImplDecl := TASTImplDecl(ModNode.Impls[I]);
+      for J := 0 to ImplDecl.Methods.Count - 1 do
+      begin
+        Func := TASTFunction(ImplDecl.Methods[J]);
+        if SameText(Func.Name, CalleeName) or
+           ((Func.OriginalName <> '') and SameText(Func.OriginalName, CalleeName)) then
+        begin
+          SigObj := TJSONObject.Create;
+          SigObj.Add('label', FormatFunctionSignature(Func));
+          ParamsArr := TJSONArray.Create;
+          for ScanP := 0 to Func.Params.Count - 1 do
+          begin
+            P := TASTParam(Func.Params[ScanP]);
+            ParamObj := TJSONObject.Create;
+            ParamObj.Add('label', OwnershipToString(P.Ownership) + P.Name + ': ' + P.TypeName);
+            ParamsArr.Add(ParamObj);
+          end;
+          SigObj.Add('parameters', ParamsArr);
+          SigsArr.Add(SigObj);
+        end;
+      end;
+    end;
+
+    for I := 0 to ModNode.Traits.Count - 1 do
+    begin
+      TraitDecl := TASTTraitDecl(ModNode.Traits[I]);
+      for J := 0 to TraitDecl.Methods.Count - 1 do
+      begin
+        Func := TASTFunction(TraitDecl.Methods[J]);
+        if SameText(Func.Name, CalleeName) then
+        begin
+          SigObj := TJSONObject.Create;
+          SigObj.Add('label', FormatFunctionSignature(Func));
+          ParamsArr := TJSONArray.Create;
+          for ScanP := 0 to Func.Params.Count - 1 do
+          begin
+            P := TASTParam(Func.Params[ScanP]);
+            ParamObj := TJSONObject.Create;
+            ParamObj.Add('label', OwnershipToString(P.Ownership) + P.Name + ': ' + P.TypeName);
+            ParamsArr.Add(ParamObj);
+          end;
+          SigObj.Add('parameters', ParamsArr);
+          SigsArr.Add(SigObj);
+        end;
+      end;
+    end;
+  end;
+
+  if SigsArr.Count = 0 then
+  begin
+    if SameText(CalleeName, 'PrintLn') then
+      SigsArr.Add(MakeBuiltinSig('procedure PrintLn(value: Any)', 'Prints a value followed by a newline.', ['value: Any']))
+    else if SameText(CalleeName, 'Print') then
+      SigsArr.Add(MakeBuiltinSig('procedure Print(value: Any)', 'Prints a value to stdout.', ['value: Any']))
+    else if SameText(CalleeName, 'Length') then
+      SigsArr.Add(MakeBuiltinSig('function Length(borrow seq: Any) return Int32', 'Returns the length of a string or array.', ['borrow seq: Any']))
+    else if SameText(CalleeName, 'Ok') then
+      SigsArr.Add(MakeBuiltinSig('function Ok(value: T) return Result<T, E>', 'Constructs a successful Result value.', ['value: T']))
+    else if SameText(CalleeName, 'Err') then
+      SigsArr.Add(MakeBuiltinSig('function Err(err: E) return Result<T, E>', 'Constructs an error Result value.', ['err: E']))
+    else if SameText(CalleeName, 'Some') then
+      SigsArr.Add(MakeBuiltinSig('function Some(value: T) return Option<T>', 'Constructs a present Option value.', ['value: T']));
+  end;
+
+  if SigsArr.Count = 0 then
+  begin
+    SigsArr.Free;
+    Exit(nil);
+  end;
+
+  // Shift activeParameter by +1 when invoked via UFCS receiver syntax (expr.Fn(...))
+  if (QualName <> '') and (not IsModuleOrType) then
+    Inc(ActiveParam);
+
+  if (SigsArr[0] is TJSONObject) and Assigned(TJSONObject(SigsArr[0]).Find('parameters')) then
+  begin
+    ParamsArr := TJSONObject(SigsArr[0]).Find('parameters') as TJSONArray;
+    if ParamsArr.Count > 0 then
+      ActiveParam := Math.Max(0, Math.Min(ActiveParam, ParamsArr.Count - 1))
+    else
+      ActiveParam := 0;
+  end;
+
+  Result := TJSONObject.Create;
+  Result.Add('signatures', SigsArr);
+  Result.Add('activeSignature', 0);
+  Result.Add('activeParameter', ActiveParam);
+end;
+
+function HandleSemanticTokensFull(Params: TJSONObject): TJSONObject;
+const
+  TT_KEYWORD = 0;
+  TT_TYPE = 1;
+  TT_STRUCT = 2;
+  TT_ENUM = 3;
+  TT_ENUM_MEMBER = 4;
+  TT_INTERFACE = 5;
+  TT_FUNCTION = 6;
+  TT_METHOD = 7;
+  TT_PARAMETER = 8;
+  TT_VARIABLE = 9;
+  TT_PROPERTY = 10;
+  TT_NUMBER = 11;
+  TT_STRING = 12;
+  TT_OPERATOR = 13;
+  TT_NAMESPACE = 14;
+  TT_MODIFIER = 15;
+
+  TM_DECLARATION = 1;
+  TM_READONLY = 2;
+  TM_DEFAULTLIB = 4;
+var
+  URI, DocText, LVal: string;
+  Idx, I, J, K: Integer;
+  ModNode: TASTModule;
+  DataArr: TJSONArray;
+  RecNames, EnumNames, VariantNames, TraitNames, OtherTypeNames: TStringList;
+  FuncNames, MethodNames, ConstNames, FieldNames, ParamNames, ReadOnlyVarNames, MutVarNames, ModNames: TStringList;
+  Lexer: TDelSafeLexer;
+  Tok: TToken;
+  Lines: TStringList;
+  Line0, Col0, TokLen, TokenTypeIdx, TokenModMask, PrevLine, PrevCol, DeltaLine, DeltaCol: Integer;
+  RecDecl: TASTRecordDecl;
+  EnmDecl: TASTEnumDecl;
+  TraitDecl: TASTTraitDecl;
+  ImplDecl: TASTImplDecl;
+  Func: TASTFunction;
+  VarDecl: TASTVarDecl;
+
+  function MakeSet: TStringList;
+  begin
+    Result := TStringList.Create;
+    Result.Sorted := True;
+    Result.Duplicates := dupIgnore;
+  end;
+
+  procedure AddSetItem(SL: TStringList; const NameStr: string);
+  begin
+    if Trim(NameStr) <> '' then
+      SL.Add(LowerCase(NameStr));
+  end;
+
+  procedure CollectStmtVarsSet(Stmts: TASTNodeList);
+  var
+    A, B: Integer;
+    N: TASTNode;
+    VDS: TASTVarDeclStmt;
+    VD: TASTVarDecl;
+  begin
+    if not Assigned(Stmts) then Exit;
+    for A := 0 to Stmts.Count - 1 do
+    begin
+      N := Stmts[A];
+      if N is TASTVarDeclStmt then
+      begin
+        VDS := TASTVarDeclStmt(N);
+        for B := 0 to VDS.Decls.Count - 1 do
+        begin
+          VD := TASTVarDecl(VDS.Decls[B]);
+          if VD.IsMutable then AddSetItem(MutVarNames, VD.Name)
+          else AddSetItem(ReadOnlyVarNames, VD.Name);
+        end;
+      end
+      else if N is TASTIfStmt then
+      begin
+        CollectStmtVarsSet(TASTIfStmt(N).ThenBranch);
+        CollectStmtVarsSet(TASTIfStmt(N).ElseBranch);
+      end
+      else if N is TASTWhileStmt then CollectStmtVarsSet(TASTWhileStmt(N).Body)
+      else if N is TASTForStmt then
+      begin
+        AddSetItem(ReadOnlyVarNames, TASTForStmt(N).VarName);
+        if TASTForStmt(N).ValVarName <> '' then
+          AddSetItem(ReadOnlyVarNames, TASTForStmt(N).ValVarName);
+        CollectStmtVarsSet(TASTForStmt(N).Body);
+      end
+      else if N is TASTRepeatStmt then CollectStmtVarsSet(TASTRepeatStmt(N).Body)
+      else if N is TASTMatchStmt then
+      begin
+        for B := 0 to TASTMatchStmt(N).Cases.Count - 1 do
+          CollectStmtVarsSet(TASTMatchCase(TASTMatchStmt(N).Cases[B]).Body);
+      end
+      else if N is TASTTryStmt then
+      begin
+        CollectStmtVarsSet(TASTTryStmt(N).TryBody);
+        CollectStmtVarsSet(TASTTryStmt(N).ExceptBody);
+      end
+      else if N is TASTUnsafeStmt then
+        CollectStmtVarsSet(TASTUnsafeStmt(N).Body);
+    end;
+  end;
+
+  function IsBuiltinTypeName(const S: string): Boolean;
+  begin
+    Result := (S = 'int8') or (S = 'int16') or (S = 'int32') or (S = 'int64') or
+              (S = 'uint8') or (S = 'uint16') or (S = 'uint32') or (S = 'uint64') or
+              (S = 'isize') or (S = 'usize') or (S = 'float32') or (S = 'float64') or
+              (S = 'bool') or (S = 'string') or (S = 'char') or (S = 'cstr') or
+              (S = 'pointer') or (S = 'result') or (S = 'option') or (S = 'box') or
+              (S = 'span') or (S = 'slice') or (S = 'task') or (S = 'byte');
+  end;
+
+  function IsBuiltinFuncName(const S: string): Boolean;
+  begin
+    Result := (S = 'println') or (S = 'print') or (S = 'length') or
+              (S = 'ok') or (S = 'err') or (S = 'some') or (S = 'none') or
+              (S = 'sizeof') or (S = 'alignof');
+  end;
+begin
+  Result := TJSONObject.Create;
+  DataArr := TJSONArray.Create;
+  Result.Add('data', DataArr);
+  if not Assigned(Params) or not Assigned(Params.Find('textDocument')) then Exit;
+  URI := (Params.Find('textDocument') as TJSONObject).Get('uri', '');
+  Idx := FindDocIndex(URI);
+  if Idx < 0 then Exit;
+  DocText := FDocuments[Idx].Text;
+  ModNode := FDocuments[Idx].AST;
+
+  RecNames := MakeSet;
+  EnumNames := MakeSet;
+  VariantNames := MakeSet;
+  TraitNames := MakeSet;
+  OtherTypeNames := MakeSet;
+  FuncNames := MakeSet;
+  MethodNames := MakeSet;
+  ConstNames := MakeSet;
+  FieldNames := MakeSet;
+  ParamNames := MakeSet;
+  ReadOnlyVarNames := MakeSet;
+  MutVarNames := MakeSet;
+  ModNames := MakeSet;
+  Lines := TStringList.Create;
+  try
+    Lines.Text := DocText;
+    if Assigned(ModNode) then
+    begin
+      AddSetItem(ModNames, ModNode.Name);
+      for I := 0 to ModNode.Imports.Count - 1 do
+      begin
+        AddSetItem(ModNames, ModNode.Imports[I]);
+        AddSetItem(ModNames, LSPExtractLastSegment(ModNode.Imports[I]));
+      end;
+      for I := 0 to ModNode.Constants.Count - 1 do
+        AddSetItem(ConstNames, TASTConstDecl(ModNode.Constants[I]).Name);
+      for I := 0 to ModNode.ModuleVars.Count - 1 do
+      begin
+        VarDecl := TASTVarDecl(ModNode.ModuleVars[I]);
+        if VarDecl.IsMutable then AddSetItem(MutVarNames, VarDecl.Name)
+        else AddSetItem(ReadOnlyVarNames, VarDecl.Name);
+      end;
+      for I := 0 to ModNode.Types.Count - 1 do
+      begin
+        if ModNode.Types[I] is TASTRecordDecl then
+        begin
+          RecDecl := TASTRecordDecl(ModNode.Types[I]);
+          AddSetItem(RecNames, RecDecl.Name);
+          for J := 0 to RecDecl.Fields.Count - 1 do
+            AddSetItem(FieldNames, TASTRecordField(RecDecl.Fields[J]).Name);
+        end
+        else if ModNode.Types[I] is TASTEnumDecl then
+        begin
+          EnmDecl := TASTEnumDecl(ModNode.Types[I]);
+          AddSetItem(EnumNames, EnmDecl.Name);
+          for J := 0 to EnmDecl.Variants.Count - 1 do
+            AddSetItem(VariantNames, TASTEnumVariant(EnmDecl.Variants[J]).Name);
+        end
+        else if ModNode.Types[I] is TASTArrayDecl then
+          AddSetItem(OtherTypeNames, TASTArrayDecl(ModNode.Types[I]).Name)
+        else if ModNode.Types[I] is TASTSetDecl then
+          AddSetItem(OtherTypeNames, TASTSetDecl(ModNode.Types[I]).Name)
+        else if ModNode.Types[I] is TASTSubrangeDecl then
+          AddSetItem(OtherTypeNames, TASTSubrangeDecl(ModNode.Types[I]).Name)
+        else if ModNode.Types[I] is TASTMapDecl then
+          AddSetItem(OtherTypeNames, TASTMapDecl(ModNode.Types[I]).Name)
+        else if ModNode.Types[I] is TASTTypeAliasDecl then
+          AddSetItem(OtherTypeNames, TASTTypeAliasDecl(ModNode.Types[I]).Name);
+      end;
+      for I := 0 to ModNode.Traits.Count - 1 do
+      begin
+        TraitDecl := TASTTraitDecl(ModNode.Traits[I]);
+        AddSetItem(TraitNames, TraitDecl.Name);
+        for J := 0 to TraitDecl.Methods.Count - 1 do
+          AddSetItem(MethodNames, TASTFunction(TraitDecl.Methods[J]).Name);
+      end;
+      for I := 0 to ModNode.Impls.Count - 1 do
+      begin
+        ImplDecl := TASTImplDecl(ModNode.Impls[I]);
+        for J := 0 to ImplDecl.Methods.Count - 1 do
+        begin
+          Func := TASTFunction(ImplDecl.Methods[J]);
+          AddSetItem(MethodNames, Func.Name);
+          if Func.OriginalName <> '' then AddSetItem(MethodNames, Func.OriginalName);
+          for K := 0 to Func.Params.Count - 1 do
+            AddSetItem(ParamNames, TASTParam(Func.Params[K]).Name);
+          CollectStmtVarsSet(Func.Body);
+        end;
+      end;
+      for I := 0 to ModNode.Functions.Count - 1 do
+      begin
+        Func := TASTFunction(ModNode.Functions[I]);
+        if Func.OriginalName <> '' then
+        begin
+          AddSetItem(MethodNames, Func.OriginalName);
+          AddSetItem(MethodNames, Func.Name);
+        end
+        else
+          AddSetItem(FuncNames, Func.Name);
+        for K := 0 to Func.Params.Count - 1 do
+          AddSetItem(ParamNames, TASTParam(Func.Params[K]).Name);
+        for K := 0 to Func.LocalVars.Count - 1 do
+        begin
+          VarDecl := TASTVarDecl(Func.LocalVars[K]);
+          if VarDecl.IsMutable then AddSetItem(MutVarNames, VarDecl.Name)
+          else AddSetItem(ReadOnlyVarNames, VarDecl.Name);
+        end;
+        CollectStmtVarsSet(Func.Body);
+      end;
+      if Assigned(ModNode.ProgramBlock) then
+      begin
+        for K := 0 to ModNode.ProgramBlock.LocalVars.Count - 1 do
+        begin
+          VarDecl := TASTVarDecl(ModNode.ProgramBlock.LocalVars[K]);
+          if VarDecl.IsMutable then AddSetItem(MutVarNames, VarDecl.Name)
+          else AddSetItem(ReadOnlyVarNames, VarDecl.Name);
+        end;
+        CollectStmtVarsSet(ModNode.ProgramBlock.Body);
+      end;
+    end;
+
+    PrevLine := 0;
+    PrevCol := 0;
+    Lexer := TDelSafeLexer.Create(DocText);
+    try
+      try
+        while True do
+        begin
+          Tok := Lexer.NextToken;
+          if Tok.Kind = tokEOF then Break;
+
+        Line0 := Tok.Line - 1;
+        Col0 := Tok.Col - 1;
+        if (Line0 < 0) or (Col0 < 0) then Continue;
+        if (Line0 < PrevLine) or ((Line0 = PrevLine) and (Col0 < PrevCol)) then Continue;
+
+        if Lexer.Line = Tok.Line then
+          TokLen := Math.Max(1, Lexer.Col - Tok.Col)
+        else if (Line0 < Lines.Count) and (Length(Lines[Line0]) > Col0) then
+          TokLen := Length(Lines[Line0]) - Col0
+        else
+          TokLen := Math.Max(1, Length(Tok.Value));
+
+        TokenTypeIdx := -1;
+        TokenModMask := 0;
+
+        case Tok.Kind of
+          tokTake, tokBorrow, tokMut, tokPub, tokPriv, tokExtern, tokExport, tokCdecl, tokPascal:
+            TokenTypeIdx := TT_MODIFIER;
+          tokIntLiteral, tokFloatLiteral:
+            TokenTypeIdx := TT_NUMBER;
+          tokStringLiteral, tokInterpStringLiteral, tokCharLiteral:
+            TokenTypeIdx := TT_STRING;
+          tokAssign, tokPlusAssign, tokMinusAssign, tokStarAssign, tokSlashAssign,
+          tokModAssign, tokBitAndAssign, tokBitOrAssign, tokBitXorAssign, tokShlAssign, tokShrAssign,
+          tokEqual, tokFatArrow, tokNotEqual, tokLess, tokLessEqual, tokGreater, tokGreaterEqual,
+          tokPlus, tokMinus, tokStar, tokSlash, tokCaret, tokQuestion, tokAnd, tokOr, tokNot,
+          tokXor, tokShl, tokShr, tokImplies, tokDiv, tokMod:
+            TokenTypeIdx := TT_OPERATOR;
+          tokModule..tokAs, uDelSafeTokens.tokType..tokUnsafe, tokTrue..tokNil:
+            TokenTypeIdx := TT_KEYWORD;
+          tokIdentifier:
+            begin
+              LVal := LowerCase(Tok.Value);
+              if IsBuiltinTypeName(LVal) then
+              begin
+                TokenTypeIdx := TT_TYPE;
+                TokenModMask := TM_DEFAULTLIB;
+              end
+              else if IsBuiltinFuncName(LVal) then
+              begin
+                TokenTypeIdx := TT_FUNCTION;
+                TokenModMask := TM_DEFAULTLIB;
+              end
+              else if RecNames.IndexOf(LVal) >= 0 then TokenTypeIdx := TT_STRUCT
+              else if EnumNames.IndexOf(LVal) >= 0 then TokenTypeIdx := TT_ENUM
+              else if TraitNames.IndexOf(LVal) >= 0 then TokenTypeIdx := TT_INTERFACE
+              else if OtherTypeNames.IndexOf(LVal) >= 0 then TokenTypeIdx := TT_TYPE
+              else if VariantNames.IndexOf(LVal) >= 0 then
+              begin
+                TokenTypeIdx := TT_ENUM_MEMBER;
+                TokenModMask := TM_READONLY;
+              end
+              else if ConstNames.IndexOf(LVal) >= 0 then
+              begin
+                TokenTypeIdx := TT_VARIABLE;
+                TokenModMask := TM_READONLY;
+              end
+              else if MethodNames.IndexOf(LVal) >= 0 then TokenTypeIdx := TT_METHOD
+              else if FuncNames.IndexOf(LVal) >= 0 then TokenTypeIdx := TT_FUNCTION
+              else if ParamNames.IndexOf(LVal) >= 0 then TokenTypeIdx := TT_PARAMETER
+              else if FieldNames.IndexOf(LVal) >= 0 then TokenTypeIdx := TT_PROPERTY
+              else if ReadOnlyVarNames.IndexOf(LVal) >= 0 then
+              begin
+                TokenTypeIdx := TT_VARIABLE;
+                TokenModMask := TM_READONLY;
+              end
+              else if MutVarNames.IndexOf(LVal) >= 0 then TokenTypeIdx := TT_VARIABLE
+              else if ModNames.IndexOf(LVal) >= 0 then TokenTypeIdx := TT_NAMESPACE
+              else TokenTypeIdx := TT_VARIABLE;
+            end;
+        end;
+
+        if TokenTypeIdx >= 0 then
+        begin
+          DeltaLine := Line0 - PrevLine;
+          if DeltaLine = 0 then
+            DeltaCol := Col0 - PrevCol
+          else
+            DeltaCol := Col0;
+
+          DataArr.Add(DeltaLine);
+          DataArr.Add(DeltaCol);
+          DataArr.Add(TokLen);
+          DataArr.Add(TokenTypeIdx);
+          DataArr.Add(TokenModMask);
+
+          PrevLine := Line0;
+          PrevCol := Col0;
+        end;
+      end;
+      except
+      end;
+    finally
+      Lexer.Free;
+    end;
+  finally
+    Lines.Free;
+    ModNames.Free;
+    MutVarNames.Free;
+    ReadOnlyVarNames.Free;
+    ParamNames.Free;
+    FieldNames.Free;
+    ConstNames.Free;
+    MethodNames.Free;
+    FuncNames.Free;
+    OtherTypeNames.Free;
+    TraitNames.Free;
+    VariantNames.Free;
+    EnumNames.Free;
+    RecNames.Free;
+  end;
+end;
+
+function HandleWorkspaceSymbol(Params: TJSONObject): TJSONArray;
+const
+  MaxResults = 500;
+var
+  Query, FilePath, FileText, FileURI: string;
+  WsFiles: TStringList;
+  I, J, K, DocIdx: Integer;
+  ModNode, TempMod: TASTModule;
+  Lexer: TDelSafeLexer;
+  Parser: TDelSafeParser;
+  Func: TASTFunction;
+  RecDecl: TASTRecordDecl;
+  EnmDecl: TASTEnumDecl;
+  TraitDecl: TASTTraitDecl;
+  ImplDecl: TASTImplDecl;
+  ConstDecl: TASTConstDecl;
+  VarDecl: TASTVarDecl;
+
+  function MatchesQuery(const SymName: string): Boolean;
+  begin
+    Result := (Query = '') or (Pos(Query, LowerCase(SymName)) > 0);
+  end;
+
+  procedure PushSym(const SymName, Container: string; Kind, Line1, Col1: Integer);
+  var
+    Obj: TJSONObject;
+  begin
+    if (Result.Count >= MaxResults) or (SymName = '') or (not MatchesQuery(SymName)) then Exit;
+    Obj := TJSONObject.Create;
+    Obj.Add('name', SymName);
+    Obj.Add('kind', Kind);
+    if Container <> '' then
+      Obj.Add('containerName', Container);
+    Obj.Add('location', MakeLSPLocation(FileURI, Line1 - 1, Col1 - 1, Line1 - 1, Col1 - 1 + Length(SymName)));
+    Result.Add(Obj);
+  end;
+begin
+  Result := TJSONArray.Create;
+  if Assigned(Params) then
+    Query := LowerCase(Trim(Params.Get('query', '')))
+  else
+    Query := '';
+
+  WsFiles := TStringList.Create;
+  try
+    CollectWorkspaceDelsFiles(WsFiles);
+    for I := 0 to WsFiles.Count - 1 do
+    begin
+      if Result.Count >= MaxResults then Break;
+      FilePath := WsFiles[I];
+      FileURI := FilePathToURI(FilePath);
+
+      ModNode := nil;
+      TempMod := nil;
+      DocIdx := FindDocIndex(FileURI);
+      if (DocIdx >= 0) and Assigned(FDocuments[DocIdx].AST) then
+        ModNode := FDocuments[DocIdx].AST
+      else
+      begin
+        try
+          FileText := LoadLSPFileOrOpenBuffer(FilePath);
+          Lexer := TDelSafeLexer.Create(FileText);
+          Parser := TDelSafeParser.Create(Lexer);
+          try
+            try
+              TempMod := Parser.ParseModule;
+              ModNode := TempMod;
+            except
+              FreeAndNil(TempMod);
+              ModNode := nil;
+            end;
+          finally
+            Parser.Free;
+            Lexer.Free;
+          end;
+        except
+          ModNode := nil;
+        end;
+      end;
+
+      if Assigned(ModNode) then
+      begin
+        try
+          for J := 0 to ModNode.Constants.Count - 1 do
+          begin
+            ConstDecl := TASTConstDecl(ModNode.Constants[J]);
+            if ConstDecl.SourceModule <> '' then Continue;
+            PushSym(ConstDecl.Name, ModNode.Name, 14, ConstDecl.Line, ConstDecl.Col);
+          end;
+          for J := 0 to ModNode.ModuleVars.Count - 1 do
+          begin
+            VarDecl := TASTVarDecl(ModNode.ModuleVars[J]);
+            if (VarDecl.SourceModule <> '') or (Pos('__', VarDecl.Name) = 1) then Continue;
+            PushSym(VarDecl.Name, ModNode.Name, 13, VarDecl.Line, VarDecl.Col);
+          end;
+          for J := 0 to ModNode.Types.Count - 1 do
+          begin
+            if ModNode.Types[J].SourceModule <> '' then Continue;
+            if ModNode.Types[J] is TASTRecordDecl then
+            begin
+              RecDecl := TASTRecordDecl(ModNode.Types[J]);
+              PushSym(RecDecl.Name, ModNode.Name, 23, RecDecl.Line, RecDecl.Col);
+              for K := 0 to RecDecl.Fields.Count - 1 do
+                PushSym(TASTRecordField(RecDecl.Fields[K]).Name, RecDecl.Name, 8,
+                        TASTRecordField(RecDecl.Fields[K]).Line, TASTRecordField(RecDecl.Fields[K]).Col);
+            end
+            else if ModNode.Types[J] is TASTEnumDecl then
+            begin
+              EnmDecl := TASTEnumDecl(ModNode.Types[J]);
+              PushSym(EnmDecl.Name, ModNode.Name, 10, EnmDecl.Line, EnmDecl.Col);
+              for K := 0 to EnmDecl.Variants.Count - 1 do
+                PushSym(TASTEnumVariant(EnmDecl.Variants[K]).Name, EnmDecl.Name, 22,
+                        TASTEnumVariant(EnmDecl.Variants[K]).Line, TASTEnumVariant(EnmDecl.Variants[K]).Col);
+            end
+            else if ModNode.Types[J] is TASTTypeAliasDecl then
+              PushSym(TASTTypeAliasDecl(ModNode.Types[J]).Name, ModNode.Name, 5,
+                      ModNode.Types[J].Line, ModNode.Types[J].Col);
+          end;
+          for J := 0 to ModNode.Traits.Count - 1 do
+          begin
+            TraitDecl := TASTTraitDecl(ModNode.Traits[J]);
+            if TraitDecl.SourceModule <> '' then Continue;
+            PushSym(TraitDecl.Name, ModNode.Name, 11, TraitDecl.Line, TraitDecl.Col);
+            for K := 0 to TraitDecl.Methods.Count - 1 do
+            begin
+              Func := TASTFunction(TraitDecl.Methods[K]);
+              PushSym(Func.Name, TraitDecl.Name, 6, Func.Line, Func.Col);
+            end;
+          end;
+          for J := 0 to ModNode.Impls.Count - 1 do
+          begin
+            ImplDecl := TASTImplDecl(ModNode.Impls[J]);
+            if ImplDecl.SourceModule <> '' then Continue;
+            for K := 0 to ImplDecl.Methods.Count - 1 do
+            begin
+              Func := TASTFunction(ImplDecl.Methods[K]);
+              PushSym(Func.Name, ImplDecl.TargetTypeName, 6, Func.Line, Func.Col);
+            end;
+          end;
+          for J := 0 to ModNode.Functions.Count - 1 do
+          begin
+            Func := TASTFunction(ModNode.Functions[J]);
+            if Func.SourceModule <> '' then Continue;
+            if Func.OriginalName <> '' then
+              PushSym(Func.OriginalName, ModNode.Name, 6, Func.Line, Func.Col)
+            else
+              PushSym(Func.Name, ModNode.Name, 12, Func.Line, Func.Col);
+          end;
+        finally
+          if Assigned(TempMod) then FreeAndNil(TempMod);
+        end;
+      end;
+    end;
+  finally
+    WsFiles.Free;
+  end;
+end;
+
 procedure RunDelSafeLSP;
 var
   RawMsg: UTF8String;
@@ -2005,154 +3743,237 @@ var
   Id: TJSONData;
   Params: TJSONObject;
   ResultData: TJSONData;
-  Caps, CompCaps: TJSONObject;
-  DocObj: TJSONObject;
-  URI, Text: string;
-  Ver: Integer;
-  ChangesArr: TJSONArray;
+  Caps, CompCaps, SigCaps, SemCaps, LegendObj: TJSONObject;
+  DocObj, FolderObj: TJSONObject;
+  URI, Text, RootUriStr, RootPathStr: string;
+  Ver, I: Integer;
+  ChangesArr, FoldersArr: TJSONArray;
 begin
-  while True do
-  begin
-    RawMsg := ReadLSPMessage;
-    if RawMsg = '' then Break;
+  FWorkspaceRoots := TStringList.Create;
+  try
+    while True do
+    begin
+      RawMsg := ReadLSPMessage;
+      if RawMsg = '' then Break;
 
-    try
-      JSON := GetJSON(RawMsg);
+      Id := nil;
       try
-        if not (JSON is TJSONObject) then Continue;
-        Req := TJSONObject(JSON);
+        JSON := GetJSON(RawMsg);
+        try
+          if not (JSON is TJSONObject) then Continue;
+          Req := TJSONObject(JSON);
 
-        Method := Req.Get('method', '');
-        Id := Req.Find('id');
-        Params := Req.Find('params') as TJSONObject;
-        WriteLn(ErrOutput, '[LSP Server] Processing: ', Method);
+          Method := Req.Get('method', '');
+          Id := Req.Find('id');
+          Params := Req.Find('params') as TJSONObject;
+          WriteLn(ErrOutput, '[LSP Server] Processing: ', Method);
 
-        if Method = 'initialize' then
-        begin
-          Caps := TJSONObject.Create;
-          // textDocumentSync: 1 (Full)
-          Caps.Add('textDocumentSync', 1);
-
-          CompCaps := TJSONObject.Create;
-          CompCaps.Add('resolveProvider', False);
-          CompCaps.Add('triggerCharacters', TJSONArray.Create(['.', ':']));
-          Caps.Add('completionProvider', CompCaps);
-
-          Caps.Add('hoverProvider', True);
-          Caps.Add('definitionProvider', True);
-          Caps.Add('documentSymbolProvider', True);
-          Caps.Add('documentFormattingProvider', True);
-          Caps.Add('renameProvider', True);
-          Caps.Add('codeActionProvider', True);
-
-          ResultData := TJSONObject.Create;
-          TJSONObject(ResultData).Add('capabilities', Caps);
-          SendLSPResponse(Id, ResultData);
-        end
-        else if Method = 'initialized' then
-        begin
-          // Handshake completion notification
-        end
-        else if Method = 'textDocument/didOpen' then
-        begin
-          if Assigned(Params) and Assigned(Params.Find('textDocument')) then
-          begin
-            DocObj := Params.Find('textDocument') as TJSONObject;
-            URI := DocObj.Get('uri', '');
-            Text := DocObj.Get('text', '');
-            Ver := DocObj.Get('version', 1);
-            SetDoc(URI, Text, Ver);
-            ValidateAndPublishDiagnostics(URI, Text);
-          end;
-        end
-        else if Method = 'textDocument/didChange' then
-        begin
-          if Assigned(Params) and Assigned(Params.Find('textDocument')) then
-          begin
-            DocObj := Params.Find('textDocument') as TJSONObject;
-            URI := DocObj.Get('uri', '');
-            Ver := DocObj.Get('version', 1);
-            ChangesArr := Params.Find('contentChanges') as TJSONArray;
-            if Assigned(ChangesArr) and (ChangesArr.Count > 0) then
+          try
+            if Method = 'initialize' then
             begin
-              Text := (ChangesArr[0] as TJSONObject).Get('text', '');
+            FWorkspaceRoots.Clear;
+            if Assigned(Params) then
+            begin
+              FoldersArr := Params.Find('workspaceFolders') as TJSONArray;
+              if Assigned(FoldersArr) then
+              begin
+                for I := 0 to FoldersArr.Count - 1 do
+                begin
+                  if FoldersArr[I] is TJSONObject then
+                  begin
+                    FolderObj := TJSONObject(FoldersArr[I]);
+                    AddWorkspaceRootPath(URIToFilePath(FolderObj.Get('uri', '')));
+                  end;
+                end;
+              end;
+              RootUriStr := Params.Get('rootUri', '');
+              if RootUriStr <> '' then
+                AddWorkspaceRootPath(URIToFilePath(RootUriStr));
+              RootPathStr := Params.Get('rootPath', '');
+              if RootPathStr <> '' then
+                AddWorkspaceRootPath(RootPathStr);
+            end;
+            if FWorkspaceRoots.Count = 0 then
+              AddWorkspaceRootPath(GetCurrentDir);
+
+            Caps := TJSONObject.Create;
+            // textDocumentSync: 1 (Full)
+            Caps.Add('textDocumentSync', 1);
+
+            CompCaps := TJSONObject.Create;
+            CompCaps.Add('resolveProvider', False);
+            CompCaps.Add('triggerCharacters', TJSONArray.Create(['.', ':']));
+            Caps.Add('completionProvider', CompCaps);
+
+            Caps.Add('hoverProvider', True);
+            Caps.Add('definitionProvider', True);
+            Caps.Add('referencesProvider', True);
+            Caps.Add('inlayHintProvider', True);
+            Caps.Add('documentSymbolProvider', True);
+            Caps.Add('workspaceSymbolProvider', True);
+            Caps.Add('documentFormattingProvider', True);
+            Caps.Add('renameProvider', True);
+            Caps.Add('codeActionProvider', True);
+
+            SigCaps := TJSONObject.Create;
+            SigCaps.Add('triggerCharacters', TJSONArray.Create(['(', ',']));
+            SigCaps.Add('retriggerCharacters', TJSONArray.Create([',']));
+            Caps.Add('signatureHelpProvider', SigCaps);
+
+            LegendObj := TJSONObject.Create;
+            LegendObj.Add('tokenTypes', TJSONArray.Create([
+              'keyword', 'type', 'struct', 'enum', 'enumMember', 'interface',
+              'function', 'method', 'parameter', 'variable', 'property',
+              'number', 'string', 'operator', 'namespace', 'modifier'
+            ]));
+            LegendObj.Add('tokenModifiers', TJSONArray.Create([
+              'declaration', 'readonly', 'defaultLibrary', 'modification'
+            ]));
+            SemCaps := TJSONObject.Create;
+            SemCaps.Add('legend', LegendObj);
+            SemCaps.Add('full', True);
+            Caps.Add('semanticTokensProvider', SemCaps);
+
+            ResultData := TJSONObject.Create;
+            TJSONObject(ResultData).Add('capabilities', Caps);
+            SendLSPResponse(Id, ResultData);
+          end
+          else if Method = 'initialized' then
+          begin
+            // Handshake completion notification
+          end
+          else if Method = 'textDocument/didOpen' then
+          begin
+            if Assigned(Params) and Assigned(Params.Find('textDocument')) then
+            begin
+              DocObj := Params.Find('textDocument') as TJSONObject;
+              URI := DocObj.Get('uri', '');
+              Text := DocObj.Get('text', '');
+              Ver := DocObj.Get('version', 1);
               SetDoc(URI, Text, Ver);
               ValidateAndPublishDiagnostics(URI, Text);
             end;
-          end;
-        end
-        else if Method = 'textDocument/didClose' then
-        begin
-          if Assigned(Params) and Assigned(Params.Find('textDocument')) then
+          end
+          else if Method = 'textDocument/didChange' then
           begin
-            DocObj := Params.Find('textDocument') as TJSONObject;
-            URI := DocObj.Get('uri', '');
-            RemoveDoc(URI);
-          end;
-        end
-        else if Method = 'textDocument/completion' then
-        begin
-          ResultData := HandleCompletion(Params);
-          SendLSPResponse(Id, ResultData);
-        end
-        else if Method = 'textDocument/hover' then
-        begin
-          ResultData := HandleHover(Params);
-          SendLSPResponse(Id, ResultData);
-        end
-        else if Method = 'textDocument/definition' then
-        begin
-          ResultData := HandleDefinition(Params);
-          SendLSPResponse(Id, ResultData);
-        end
-        else if Method = 'textDocument/documentSymbol' then
-        begin
-          ResultData := HandleDocumentSymbol(Params);
-          SendLSPResponse(Id, ResultData);
-        end
-        else if Method = 'textDocument/formatting' then
-        begin
-          ResultData := HandleFormatting(Params);
-          SendLSPResponse(Id, ResultData);
-        end
-        else if Method = 'textDocument/rename' then
-        begin
-          ResultData := HandleRename(Params);
-          if Assigned(ResultData) then
-            SendLSPResponse(Id, ResultData)
-          else
+            if Assigned(Params) and Assigned(Params.Find('textDocument')) then
+            begin
+              DocObj := Params.Find('textDocument') as TJSONObject;
+              URI := DocObj.Get('uri', '');
+              Ver := DocObj.Get('version', 1);
+              ChangesArr := Params.Find('contentChanges') as TJSONArray;
+              if Assigned(ChangesArr) and (ChangesArr.Count > 0) then
+              begin
+                Text := (ChangesArr[0] as TJSONObject).Get('text', '');
+                SetDoc(URI, Text, Ver);
+                ValidateAndPublishDiagnostics(URI, Text);
+              end;
+            end;
+          end
+          else if Method = 'textDocument/didClose' then
+          begin
+            if Assigned(Params) and Assigned(Params.Find('textDocument')) then
+            begin
+              DocObj := Params.Find('textDocument') as TJSONObject;
+              URI := DocObj.Get('uri', '');
+              RemoveDoc(URI);
+            end;
+          end
+          else if Method = 'textDocument/completion' then
+          begin
+            ResultData := HandleCompletion(Params);
+            SendLSPResponse(Id, ResultData);
+          end
+          else if Method = 'textDocument/hover' then
+          begin
+            ResultData := HandleHover(Params);
+            SendLSPResponse(Id, ResultData);
+          end
+          else if Method = 'textDocument/definition' then
+          begin
+            ResultData := HandleDefinition(Params);
+            SendLSPResponse(Id, ResultData);
+          end
+          else if Method = 'textDocument/references' then
+          begin
+            ResultData := HandleReferences(Params);
+            SendLSPResponse(Id, ResultData);
+          end
+          else if Method = 'textDocument/inlayHint' then
+          begin
+            ResultData := HandleInlayHint(Params);
+            SendLSPResponse(Id, ResultData);
+          end
+          else if Method = 'textDocument/signatureHelp' then
+          begin
+            ResultData := HandleSignatureHelp(Params);
+            SendLSPResponse(Id, ResultData);
+          end
+          else if Method = 'textDocument/semanticTokens/full' then
+          begin
+            ResultData := HandleSemanticTokensFull(Params);
+            SendLSPResponse(Id, ResultData);
+          end
+          else if Method = 'workspace/symbol' then
+          begin
+            ResultData := HandleWorkspaceSymbol(Params);
+            SendLSPResponse(Id, ResultData);
+          end
+          else if Method = 'textDocument/documentSymbol' then
+          begin
+            ResultData := HandleDocumentSymbol(Params);
+            SendLSPResponse(Id, ResultData);
+          end
+          else if Method = 'textDocument/formatting' then
+          begin
+            ResultData := HandleFormatting(Params);
+            SendLSPResponse(Id, ResultData);
+          end
+          else if Method = 'textDocument/rename' then
+          begin
+            ResultData := HandleRename(Params);
+            if Assigned(ResultData) then
+              SendLSPResponse(Id, ResultData)
+            else
+              SendLSPResponse(Id, TJSONNull.Create);
+          end
+          else if Method = 'textDocument/codeAction' then
+          begin
+            ResultData := HandleCodeAction(Params);
+            SendLSPResponse(Id, ResultData);
+          end
+          else if Method = 'shutdown' then
+          begin
             SendLSPResponse(Id, TJSONNull.Create);
-        end
-        else if Method = 'textDocument/codeAction' then
-        begin
-          ResultData := HandleCodeAction(Params);
-          SendLSPResponse(Id, ResultData);
-        end
-        else if Method = 'shutdown' then
-        begin
-          SendLSPResponse(Id, TJSONNull.Create);
-        end
-        else if Method = 'exit' then
-        begin
-          Break;
-        end
-        else if Assigned(Id) then
-        begin
-          // Unknown method responds with null
-          SendLSPResponse(Id, TJSONNull.Create);
-        end;
+          end
+            else if Method = 'exit' then
+            begin
+              Break;
+            end
+            else if Assigned(Id) then
+            begin
+              // Unknown method responds with null
+              SendLSPResponse(Id, TJSONNull.Create);
+            end;
+          except
+            on E: Exception do
+            begin
+              WriteLn(ErrOutput, '[LSP Server Error] ', E.ClassName, ': ', E.Message);
+              if Assigned(Id) then
+                SendLSPResponse(Id, nil, TJSONObject.Create(['code', -32603, 'message', E.Message]));
+            end;
+          end;
 
-      finally
-        JSON.Free;
-      end;
-    except
-      on E: Exception do
-      begin
-        WriteLn(ErrOutput, '[LSP Server Error] ', E.ClassName, ': ', E.Message);
-        if Assigned(Id) then
-          SendLSPResponse(Id, nil, TJSONObject.Create(['code', -32603, 'message', E.Message]));
+        finally
+          JSON.Free;
+        end;
+      except
+        on E: Exception do
+          WriteLn(ErrOutput, '[LSP Server JSON Error] ', E.ClassName, ': ', E.Message);
       end;
     end;
+  finally
+    FreeAndNil(FWorkspaceRoots);
   end;
 end;
 
