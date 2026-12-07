@@ -94,7 +94,7 @@ Begin
   WriteLn(
       '  pkg <subcommand>  Package manager (add, add-sys, add-fpc, remove, update, publish, search, audit, list, clean)'
   );
-  WriteLn('  publish           Publish the current package to the official DelSafe Registry (--dry-run)');
+  WriteLn('  publish           Publish package to delsafe-ecosystem PR or --local (--dry-run, --no-verify, --out-entry=<f>)');
   WriteLn('  search <query>    Search community packages available in the Registry (--registry=<url>)');
   WriteLn('  test [filter]     Run unit tests from the tests/ directory (--target=all, --sanitize=..., --diff)');
   WriteLn(
@@ -4153,6 +4153,7 @@ Var
   EmitSource, EmitOut, EmitOutDir, EmitKind, DisplaySrcFile, EmitPkgName: string;
   EmitManifest, EmitRelease, EmitPascalHelpers, EmitLpkFlag: Boolean;
   UpgradeOpts: TUpgradeOptions;
+  PubOpts: TPublishOptions;
   OptionTargetAll, OptionDiff, HasExplicitTarget, OkPas, OkC, TestOk: Boolean;
   PasPass, PasFail, PasTotal, CPass, CFail, CTotal: Integer;
 Begin
@@ -4721,18 +4722,29 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'pkg') Then
     End
     Else If SubCmd = 'publish' Then
     Begin
-      OptRegistry := '';
-      IsDryRun := False;
+      FillChar(PubOpts, SizeOf(PubOpts), 0);
       I := 3;
       While I <= ParamCount Do
       Begin
         Arg := ParamStr(I);
-        If Pos('--registry=', Arg) = 1 Then OptRegistry := Copy(Arg, 12, Length(Arg))
-        Else If (Arg = '--dry-run') Or (Arg = '-n') Then IsDryRun := True;
+        If (Arg = '--dry-run') Or (Arg = '-n') Then PubOpts.DryRun := True
+        Else If Arg = '--local' Then PubOpts.LocalMode := True
+        Else If Arg = '--no-verify' Then PubOpts.NoVerify := True
+        Else If Arg = '--allow-dirty' Then PubOpts.AllowDirty := True
+        Else If (Arg = '--registry') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.RegistryUrl := ParamStr(I); End
+        Else If Pos('--registry=', Arg) = 1 Then PubOpts.RegistryUrl := Copy(Arg, 12, Length(Arg))
+        Else If (Arg = '--subdir') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.Subdir := ParamStr(I); End
+        Else If Pos('--subdir=', Arg) = 1 Then PubOpts.Subdir := Copy(Arg, 10, Length(Arg))
+        Else If (Arg = '--ecosystem-repo') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.EcosystemRepo := ParamStr(I); End
+        Else If Pos('--ecosystem-repo=', Arg) = 1 Then PubOpts.EcosystemRepo := Copy(Arg, 18, Length(Arg))
+        Else If (Arg = '--out-entry') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.OutEntryFile := ParamStr(I); End
+        Else If Pos('--out-entry=', Arg) = 1 Then PubOpts.OutEntryFile := Copy(Arg, 13, Length(Arg));
         Inc(I);
       End;
+      If SameText(Trim(PubOpts.RegistryUrl), 'local') Then
+        PubOpts.LocalMode := True;
       Try
-        HandlePkgPublish(OptRegistry, IsDryRun);
+        HandlePkgPublish(PubOpts);
         Halt(0);
       Except
         on E: Exception Do
@@ -4775,7 +4787,7 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'pkg') Then
       WriteLn('  add-fpc <pkg>    Install via fppkg / locate FPC/OPM units & add to pascal_packages');
       WriteLn('  remove <package> Remove a dependency from delsafe.json and clean caches (rm)');
       WriteLn('  update [package] Update Git dependencies and synchronize the lockfile (upgrade)');
-      WriteLn('  publish          Publish the current package to the official DelSafe Registry (--dry-run)');
+      WriteLn('  publish          Validate & publish package to delsafe-ecosystem PR (--local, --dry-run, --no-verify)');
       WriteLn('  search <query>   Search community packages available in the Registry');
       WriteLn('  audit            Inspect cryptographic integrity and TLS security');
       WriteLn('  list             Display the list of all project dependencies (ls)');
@@ -5016,18 +5028,29 @@ End;
 If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'publish') Then
   Begin
     PrintBanner;
-    OptRegistry := '';
-    IsDryRun := False;
+    FillChar(PubOpts, SizeOf(PubOpts), 0);
     I := 2;
     While I <= ParamCount Do
       Begin
         Arg := ParamStr(I);
-        If Pos('--registry=', Arg) = 1 Then OptRegistry := Copy(Arg, 12, Length(Arg))
-        Else If (Arg = '--dry-run') Or (Arg = '-n') Then IsDryRun := True;
+        If (Arg = '--dry-run') Or (Arg = '-n') Then PubOpts.DryRun := True
+        Else If Arg = '--local' Then PubOpts.LocalMode := True
+        Else If Arg = '--no-verify' Then PubOpts.NoVerify := True
+        Else If Arg = '--allow-dirty' Then PubOpts.AllowDirty := True
+        Else If (Arg = '--registry') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.RegistryUrl := ParamStr(I); End
+        Else If Pos('--registry=', Arg) = 1 Then PubOpts.RegistryUrl := Copy(Arg, 12, Length(Arg))
+        Else If (Arg = '--subdir') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.Subdir := ParamStr(I); End
+        Else If Pos('--subdir=', Arg) = 1 Then PubOpts.Subdir := Copy(Arg, 10, Length(Arg))
+        Else If (Arg = '--ecosystem-repo') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.EcosystemRepo := ParamStr(I); End
+        Else If Pos('--ecosystem-repo=', Arg) = 1 Then PubOpts.EcosystemRepo := Copy(Arg, 18, Length(Arg))
+        Else If (Arg = '--out-entry') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.OutEntryFile := ParamStr(I); End
+        Else If Pos('--out-entry=', Arg) = 1 Then PubOpts.OutEntryFile := Copy(Arg, 13, Length(Arg));
         Inc(I);
       End;
+    If SameText(Trim(PubOpts.RegistryUrl), 'local') Then
+      PubOpts.LocalMode := True;
     Try
-      HandlePkgPublish(OptRegistry, IsDryRun);
+      HandlePkgPublish(PubOpts);
       Halt(0);
     Except
       on E: Exception Do

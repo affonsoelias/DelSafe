@@ -195,12 +195,34 @@ delsafec pkg add-fpc horse         # Resolves .lpk XML (<OtherUnitFiles>/<Includ
 ### 4.8 Registry Search & Publishing (`search`, `publish`)
 
 ```bash
-# Search the official delsafe-ecosystem registry
-delsafec pkg search http
-# or shorthand:
-delsafec search http
+# Search the official delsafe-ecosystem registry (or shorthand: delsafec search http)
+delsafec pkg search http [--registry=<url|local>]
 
-# Validate and publish your package manifest & tarball
+# Simulate publishing (runs validation gates & computes SHA-256 without pushing or opening a PR)
 delsafec pkg publish --dry-run
-delsafec publish
+
+# Publish to affonsoelias/delsafe-ecosystem via Pull Request (requires gh auth login or DELSAFE_REGISTRY_TOKEN)
+delsafec pkg publish
+
+# Publish offline to ~/.delsafe/registry/index.json for local testing
+delsafec pkg publish --local
 ```
+
+**Pre-Publish Validation Gate:**
+Before publishing, `delsafec pkg publish` validates:
+1. Required `delsafe.json` fields (`name`, SemVer `version`, `license`, `description`, `repository` for remote publish, and valid Library Unit `entry` with `interface` and `implementation` sections).
+2. Clean Git working tree (unless `--allow-dirty`) and pushed `v<version>` tag on remote via `git ls-remote` (skipped with `--no-verify` or `--local`).
+3. Compiler check (`delsafec <entry> --check-only`) and multi-backend package tests (`delsafec test --target=all`, skipped with `--no-verify`).
+
+**Flags & Environment Variables:**
+- `--local` / `--registry=local`: Publish exclusively to `~/.delsafe/registry/` for offline testing.
+- `--dry-run` / `-n`: Run all gates and display checksum/signature without modifying the registry or opening a PR.
+- `--no-verify`: Skip pushed tag `git ls-remote`, `--check-only`, and `delsafec test --target=all`.
+- `--allow-dirty`: Allow uncommitted Git working tree changes during pre-publish checks.
+- `--subdir=<path>`: Publish a package located inside a repository subdirectory.
+- `--ecosystem-repo=<owner/repo>`: Override target ecosystem repository (default `affonsoelias/delsafe-ecosystem`).
+- `--out-entry=<file.json>`: Write generated signed registry entry JSON to a custom path (in addition to `.delsafe/publish/<name>-<ver>.json`).
+- `GH_EXE`, `DELSAFE_ECOSYSTEM_LOCAL_REPO`, `DELSAFE_REGISTRY_TOKEN`: Override `gh` executable path, target a local bare/cloned ecosystem repository, or submit PRs via GitHub REST API PAT.
+
+**Ecosystem CI Verification:**
+PRs submitted to `delsafe-ecosystem` are automatically verified on Linux and Windows using [`scripts/verify_registry_entry.py`](../../scripts/verify_registry_entry.py) and [`.github/workflows/verify-registry-pr.yml`](../ecosystem/verify-registry-pr.yml) (schema validation, tag clone / tarball extraction, bit-for-bit SHA-256 verification, `--check-only`, and `delsafec test --target=all`).

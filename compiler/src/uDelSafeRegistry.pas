@@ -13,6 +13,18 @@ const
     'https://raw.githubusercontent.com/affonsoelias/delsafe-ecosystem/main/registry/index.json';
 
 type
+  { Options for automated publishing (delsafec pkg publish) }
+  TPublishOptions = record
+    RegistryUrl: string;
+    DryRun: Boolean;
+    LocalMode: Boolean;
+    NoVerify: Boolean;
+    AllowDirty: Boolean;
+    Subdir: string;
+    EcosystemRepo: string;
+    OutEntryFile: string;
+  end;
+
   { Package metadata in the Registry }
   TDelSafePackageInfo = record
     Name: string;
@@ -56,10 +68,14 @@ function FetchPackageFromRegistry(const PkgName, VersionReq: string;
 function FetchPackageFromRegistry(const PkgName, VersionReq: string;
   out ExtractedDir, ResolvedVer: string): Boolean; overload;
 
-procedure HandlePkgPublish(const OptRegistry: string; DryRun: Boolean);
+procedure HandlePkgPublish(const Opts: TPublishOptions); overload;
+procedure HandlePkgPublish(const OptRegistry: string; DryRun: Boolean); overload;
 procedure HandlePkgSearch(const Query, OptRegistry: string);
 
 implementation
+
+uses
+  base64;
 
 { SemVer functions }
 
@@ -643,7 +659,8 @@ begin
     try
       repeat
         if (SR.Name = '.') or (SR.Name = '..') or (SR.Name = '.git') or
-           (SR.Name = 'bin') or (SR.Name = 'build') or (SR.Name = '.delsafe') then
+           (SR.Name = 'bin') or (SR.Name = 'build') or (SR.Name = 'generated') or
+           (SR.Name = '.delsafe') then
           Continue;
 
         SrcItem := SrcDir + PathDelim + SR.Name;
@@ -669,46 +686,79 @@ begin
   end;
 end;
 
+function CompareChecksumEntriesOrdinal(List: TStringList; Index1, Index2: Integer): Integer;
+var
+  S1, S2: string;
+  P1, P2, I, MinLen: Integer;
+begin
+  S1 := List[Index1];
+  S2 := List[Index2];
+  P1 := Pos(#9, S1);
+  if P1 > 0 then S1 := Copy(S1, 1, P1 - 1);
+  P2 := Pos(#9, S2);
+  if P2 > 0 then S2 := Copy(S2, 1, P2 - 1);
+  MinLen := Length(S1);
+  if Length(S2) < MinLen then MinLen := Length(S2);
+  for I := 1 to MinLen do
+    if S1[I] <> S2[I] then
+      Exit(Ord(S1[I]) - Ord(S2[I]));
+  Result := Length(S1) - Length(S2);
+end;
+
 function ComputePackageChecksum(const PkgDir: string): string;
 var
   FilesList: TStringList;
-  I: Integer;
-  CombinedHashes, RelPath: string;
+  I, SepPos: Integer;
+  BaseRoot, CombinedHashes, RelPath, FullPath, Entry: string;
 
   procedure Scan(const Dir: string);
   var
     SR: TSearchRec;
-    Item: string;
+    Item, NormRel: string;
   begin
     if FindFirst(Dir + PathDelim + '*', faAnyFile, SR) = 0 then
     begin
-      repeat
-        if (SR.Name <> '.') and (SR.Name <> '..') and (SR.Name <> '.git') and
-           (SR.Name <> 'bin') and (SR.Name <> 'build') and (SR.Name <> '.delsafe') then
-        begin
-          Item := Dir + PathDelim + SR.Name;
-          if (SR.Attr and faDirectory) <> 0 then
-            Scan(Item)
-          else
-            FilesList.Add(Item);
-        end;
-      until FindNext(SR) <> 0;
-      FindClose(SR);
+      try
+        repeat
+          if (SR.Name <> '.') and (SR.Name <> '..') and (SR.Name <> '.git') and
+             (SR.Name <> 'bin') and (SR.Name <> 'build') and (SR.Name <> 'generated') and
+             (SR.Name <> '.delsafe') then
+          begin
+            Item := Dir + PathDelim + SR.Name;
+            if (SR.Attr and faDirectory) <> 0 then
+              Scan(Item)
+            else
+            begin
+              NormRel := StringReplace(ExtractRelativePath(BaseRoot, Item), '\', '/', [rfReplaceAll]);
+              FilesList.Add(NormRel + #9 + Item);
+            end;
+          end;
+        until FindNext(SR) <> 0;
+      finally
+        FindClose(SR);
+      end;
     end;
   end;
 
 begin
+  BaseRoot := IncludeTrailingPathDelimiter(ExpandFileName(PkgDir));
   FilesList := TStringList.Create;
   try
-    Scan(PkgDir);
-    FilesList.Sort;
+    Scan(ExcludeTrailingPathDelimiter(BaseRoot));
+    FilesList.CustomSort(@CompareChecksumEntriesOrdinal);
     CombinedHashes := '';
     for I := 0 to FilesList.Count - 1 do
     begin
-      RelPath := ExtractRelativePath(PkgDir + PathDelim, FilesList[I]);
-      CombinedHashes := CombinedHashes + RelPath + ':' + SHA256File(FilesList[I]) + ';';
+      Entry := FilesList[I];
+      SepPos := Pos(#9, Entry);
+      if SepPos > 0 then
+      begin
+        RelPath := Copy(Entry, 1, SepPos - 1);
+        FullPath := Copy(Entry, SepPos + 1, Length(Entry));
+        CombinedHashes := CombinedHashes + RelPath + ':' + LowerCase(SHA256File(FullPath)) + ';';
+      end;
     end;
-    Result := SHA256String(CombinedHashes);
+    Result := LowerCase(SHA256String(CombinedHashes));
   finally
     FilesList.Free;
   end;
@@ -732,57 +782,504 @@ begin
   end;
 end;
 
-procedure HandlePkgPublish(const OptRegistry: string; DryRun: Boolean);
+function IsSafeRelativeSubdir(const Subdir: string): Boolean; forward;
+
+function RunExeArgsInDir(const ExePath: string; const Args: array of string;
+                         const WorkDir: string; out OutText: string): Integer;
 var
-  CurDir, ConfigFile, JsonStr: string;
-  FS: TFileStream;
+  Proc: TProcess;
+  Buf: array[0..2047] of Byte;
+  BytesRead: LongInt;
   SS: TStringStream;
+  I: Integer;
+begin
+  Result := -1;
+  OutText := '';
+  Proc := TProcess.Create(nil);
+  SS := TStringStream.Create('');
+  try
+    Proc.Executable := ExePath;
+    for I := Low(Args) to High(Args) do
+      Proc.Parameters.Add(Args[I]);
+    if Trim(WorkDir) <> '' then
+      Proc.CurrentDirectory := WorkDir;
+    Proc.Options := [poUsePipes, poStderrToOutPut];
+    Proc.ShowWindow := swoNone;
+    try
+      Proc.Execute;
+      while Proc.Running or (Proc.Output.NumBytesAvailable > 0) do
+      begin
+        if Proc.Output.NumBytesAvailable > 0 then
+        begin
+          BytesRead := Proc.Output.Read(Buf[0], SizeOf(Buf));
+          if BytesRead > 0 then SS.WriteBuffer(Buf[0], BytesRead);
+        end
+        else
+          Sleep(10);
+      end;
+      Result := Proc.ExitStatus;
+      OutText := Trim(SS.DataString);
+    except
+      on E: Exception do
+      begin
+        Result := -1;
+        OutText := E.Message;
+      end;
+    end;
+  finally
+    SS.Free;
+    Proc.Free;
+  end;
+end;
+
+function HasDirTestFiles(const TestsDir: string): Boolean;
+var
+  SR: TSearchRec;
+  Item: string;
+begin
+  Result := False;
+  if not DirectoryExists(TestsDir) then Exit;
+  if SysUtils.FindFirst(IncludeTrailingPathDelimiter(TestsDir) + '*', faAnyFile, SR) = 0 then
+  begin
+    try
+      repeat
+        if (SR.Name = '.') or (SR.Name = '..') then Continue;
+        Item := IncludeTrailingPathDelimiter(TestsDir) + SR.Name;
+        if (SR.Attr and faDirectory) <> 0 then
+        begin
+          if HasDirTestFiles(Item) then Exit(True);
+        end
+        else if Copy(LowerCase(SR.Name), Length(SR.Name) - 9, 10) = '_test.dels' then
+          Exit(True);
+      until SysUtils.FindNext(SR) <> 0;
+    finally
+      SysUtils.FindClose(SR);
+    end;
+  end;
+end;
+
+function FindGhCliExecutable: string;
+var
+  EnvGh, DummyOut: string;
+  Cands: array of string;
+  C: string;
+begin
+  Result := '';
+  EnvGh := Trim(SysUtils.GetEnvironmentVariable('GH_EXE'));
+  if (EnvGh <> '') and FileExists(EnvGh) then
+    Exit(ExpandFileName(EnvGh));
+  {$IFDEF MSWINDOWS}
+  SetLength(Cands, 3);
+  Cands[0] := 'gh.exe';
+  Cands[1] := 'C:\Program Files\GitHub CLI\gh.exe';
+  Cands[2] := 'C:\Program Files (x86)\GitHub CLI\gh.exe';
+  {$ELSE}
+  SetLength(Cands, 3);
+  Cands[0] := 'gh';
+  Cands[1] := '/usr/bin/gh';
+  Cands[2] := '/usr/local/bin/gh';
+  {$ENDIF}
+  for C in Cands do
+  begin
+    if (C = 'gh.exe') or (C = 'gh') or FileExists(C) then
+      if RunExeArgsInDir(C, ['--version'], '', DummyOut) = 0 then
+        Exit(C);
+  end;
+end;
+
+function ParseLsRemoteTagCommit(const LsRemoteOut, TagName: string): string;
+var
+  Lines: TStringList;
+  I, TabPos: Integer;
+  Line, Sha, RefName, PeelRef, DirectRef: string;
+begin
+  Result := '';
+  DirectRef := 'refs/tags/' + TagName;
+  PeelRef := DirectRef + '^{}';
+  Lines := TStringList.Create;
+  try
+    Lines.Text := LsRemoteOut;
+    for I := 0 to Lines.Count - 1 do
+    begin
+      Line := Trim(Lines[I]);
+      TabPos := Pos(#9, Line);
+      if TabPos <= 1 then TabPos := Pos(' ', Line);
+      if TabPos > 1 then
+      begin
+        Sha := Trim(Copy(Line, 1, TabPos - 1));
+        RefName := Trim(Copy(Line, TabPos + 1, Length(Line)));
+        if RefName = PeelRef then Exit(Sha);
+        if (RefName = DirectRef) and (Result = '') then Result := Sha;
+      end;
+    end;
+  finally
+    Lines.Free;
+  end;
+end;
+
+function InsertPackageEntryIntoIndexFile(const IndexFilePath, PkgName, PkgVer: string;
+                                          NewPkgObj: TJSONObject): Boolean;
+var
+  JsonText: string;
   JSON, PkgData: TJSONData;
+  IdxObj: TJSONObject;
+  PackagesArr: TJSONArray;
+  I: Integer;
+  CloneObj: TJSONObject;
+begin
+  Result := False;
+  if not FileExists(IndexFilePath) then
+    raise Exception.Create('Registry index file not found: ' + IndexFilePath);
+  JsonText := ReadTextFileReg(IndexFilePath);
+  JSON := GetJSON(JsonText);
+  try
+    if not (JSON is TJSONObject) then
+      raise Exception.Create('Invalid registry index JSON: ' + IndexFilePath);
+    IdxObj := TJSONObject(JSON);
+    PkgData := IdxObj.Find('packages');
+    if (PkgData <> nil) and (PkgData is TJSONArray) then
+      PackagesArr := TJSONArray(PkgData)
+    else
+    begin
+      PackagesArr := TJSONArray.Create;
+      IdxObj.Add('packages', PackagesArr);
+    end;
+
+    for I := 0 to PackagesArr.Count - 1 do
+    begin
+      if (PackagesArr.Items[I] is TJSONObject) and
+         (LowerCase(TJSONObject(PackagesArr.Items[I]).Get('name', '')) = PkgName) and
+         (TJSONObject(PackagesArr.Items[I]).Get('version', '') = PkgVer) then
+        raise Exception.CreateFmt('Version "%s" of package "%s" is already published in the Registry. Bump the SemVer version before publishing.',
+          [PkgVer, PkgName]);
+    end;
+
+    CloneObj := TJSONObject(NewPkgObj.Clone);
+    PackagesArr.Add(CloneObj);
+    if Assigned(IdxObj.Find('updated_at')) then
+      IdxObj.Delete('updated_at');
+    IdxObj.Add('updated_at', FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss"Z"', Now));
+    WriteTextFileReg(IndexFilePath, IdxObj.FormatJSON);
+    Result := True;
+  finally
+    JSON.Free;
+  end;
+end;
+
+function SubmitRemotePublishViaGhOrGit(const GhExe, EcoRepo, LocalEcoRepo, PkgName, PkgVer: string;
+                                       NewPkgObj: TJSONObject; out PrUrl: string): Boolean;
+var
+  WorkRoot, CloneUrl, BranchName, EcoIdxFile, OutLog, TitleStr, BodyStr: string;
+  Code: Integer;
+  IsLocalEco: Boolean;
+begin
+  Result := False;
+  PrUrl := '';
+  BranchName := 'publish/' + PkgName + '-' + PkgVer;
+  IsLocalEco := Trim(LocalEcoRepo) <> '';
+  if IsLocalEco then
+    CloneUrl := Trim(LocalEcoRepo)
+  else
+    CloneUrl := 'https://github.com/' + EcoRepo + '.git';
+
+  WorkRoot := GetDelSafeHomeDir + PathDelim + 'cache' + PathDelim + 'publish_pr' + PathDelim + PkgName + '-' + PkgVer;
+  if DirectoryExists(WorkRoot) then
+  begin
+    // Remove previous workdir cleanly using helper declared below or git overwrite
+    Code := RunExeArgsInDir('cmd', ['/c', 'rmdir', '/s', '/q', WorkRoot], '', OutLog);
+    {$IFNDEF MSWINDOWS}
+    Code := RunExeArgsInDir('rm', ['-rf', WorkRoot], '', OutLog);
+    {$ENDIF}
+  end;
+  ForceDirectories(ExtractFileDir(WorkRoot));
+
+  Code := RunExeArgsInDir('git', ['clone', '--depth', '1', CloneUrl, WorkRoot], '', OutLog);
+  if Code <> 0 then
+    raise Exception.CreateFmt('Failed to clone ecosystem repository "%s": %s', [CloneUrl, OutLog]);
+
+  Code := RunExeArgsInDir('git', ['-C', WorkRoot, 'checkout', '-B', BranchName], '', OutLog);
+  if Code <> 0 then
+    raise Exception.CreateFmt('Failed to create publish branch "%s": %s', [BranchName, OutLog]);
+
+  EcoIdxFile := WorkRoot + PathDelim + 'registry' + PathDelim + 'index.json';
+  InsertPackageEntryIntoIndexFile(EcoIdxFile, PkgName, PkgVer, NewPkgObj);
+
+  RunExeArgsInDir('git', ['-C', WorkRoot, 'config', 'user.email', 'delsafec-bot@delsafe-lang.org'], '', OutLog);
+  RunExeArgsInDir('git', ['-C', WorkRoot, 'config', 'user.name', 'DelSafe Publisher'], '', OutLog);
+  Code := RunExeArgsInDir('git', ['-C', WorkRoot, 'add', 'registry/index.json'], '', OutLog);
+  if Code <> 0 then
+    raise Exception.CreateFmt('Failed to stage registry/index.json: %s', [OutLog]);
+  Code := RunExeArgsInDir('git', ['-C', WorkRoot, 'commit', '-m', Format('publish(%s): add %s@%s', [PkgName, PkgName, PkgVer])], '', OutLog);
+  if Code <> 0 then
+    raise Exception.CreateFmt('Failed to commit registry update: %s', [OutLog]);
+
+  if IsLocalEco then
+  begin
+    Code := RunExeArgsInDir('git', ['-C', WorkRoot, 'push', '-u', 'origin', BranchName, '--force'], '', OutLog);
+    if Code <> 0 then
+      raise Exception.CreateFmt('Failed to push publish branch to "%s": %s', [CloneUrl, OutLog]);
+  end
+  else
+  begin
+    Code := RunExeArgsInDir(GhExe, ['repo', 'fork', EcoRepo, '--remote=false', '--clone=false'], WorkRoot, OutLog);
+    Code := RunExeArgsInDir('git', ['-C', WorkRoot, 'push', '-u', 'origin', BranchName, '--force'], '', OutLog);
+    if Code <> 0 then
+      raise Exception.CreateFmt('Failed to push branch "%s" for PR creation: %s', [BranchName, OutLog]);
+  end;
+
+  TitleStr := Format('publish(%s): add %s@%s', [PkgName, PkgName, PkgVer]);
+  BodyStr := Format('Automated registry submission via `delsafec pkg publish`.' + LineEnding + LineEnding +
+                    '- Package: `%s`' + LineEnding +
+                    '- Version: `%s`' + LineEnding +
+                    '- Checksum: `%s`',
+                    [PkgName, PkgVer, NewPkgObj.Get('checksum', '')]);
+
+  Code := RunExeArgsInDir(GhExe, [
+    'pr', 'create',
+    '--repo', EcoRepo,
+    '--head', BranchName,
+    '--title', TitleStr,
+    '--body', BodyStr
+  ], WorkRoot, OutLog);
+  if Code <> 0 then
+    raise Exception.CreateFmt('Failed to create Pull Request via gh CLI: %s', [OutLog]);
+
+  PrUrl := Trim(OutLog);
+  Result := True;
+end;
+
+function SubmitRemotePublishViaToken(const Token, EcoRepo, PkgName, PkgVer: string;
+                                     NewPkgObj: TJSONObject; out PrUrl: string): Boolean;
+var
+  CurlExe, ApiBase, AuthHdr, OutLog, RespText, DefBranch, BaseSha, IndexSha, B64Content: string;
+  BranchName, RefBodyFile, PutBodyFile, PrBodyFile, CurIdxJson, RawIdxText: string;
+  JSON, TreeData: TJSONData;
+  Obj, PutObj, PrObj, RefObj: TJSONObject;
+  TmpDir, LocalIdxCopy: string;
+  Code: Integer;
+begin
+  Result := False;
+  PrUrl := '';
+  CurlExe := {$IFDEF MSWINDOWS}'curl.exe'{$ELSE}'curl'{$ENDIF};
+  ApiBase := 'https://api.github.com/repos/' + EcoRepo;
+  AuthHdr := 'Authorization: Bearer ' + Token;
+  BranchName := 'publish/' + PkgName + '-' + PkgVer;
+  TmpDir := GetDelSafeHomeDir + PathDelim + 'cache' + PathDelim + 'publish_api' + PathDelim + PkgName + '-' + PkgVer;
+  ForceDirectories(TmpDir);
+
+  // 1. Query repo default branch
+  Code := RunExeArgsInDir(CurlExe, ['-fsSL', '-H', AuthHdr, '-H', 'Accept: application/vnd.github+json', ApiBase], '', RespText);
+  if Code <> 0 then
+    raise Exception.CreateFmt('GitHub API request to "%s" failed: %s', [ApiBase, RespText]);
+  JSON := GetJSON(RespText);
+  try
+    if not (JSON is TJSONObject) then raise Exception.Create('Unexpected GitHub repo API response.');
+    DefBranch := TJSONObject(JSON).Get('default_branch', 'main');
+  finally
+    JSON.Free;
+  end;
+
+  // 2. Get base ref SHA
+  Code := RunExeArgsInDir(CurlExe, ['-fsSL', '-H', AuthHdr, '-H', 'Accept: application/vnd.github+json', ApiBase + '/git/ref/heads/' + DefBranch], '', RespText);
+  if Code <> 0 then
+    raise Exception.CreateFmt('Failed to resolve Git ref for "%s": %s', [DefBranch, RespText]);
+  JSON := GetJSON(RespText);
+  try
+    TreeData := TJSONObject(JSON).Find('object');
+    if not (TreeData is TJSONObject) then raise Exception.Create('Invalid GitHub ref object.');
+    BaseSha := TJSONObject(TreeData).Get('sha', '');
+  finally
+    JSON.Free;
+  end;
+
+  // 3. Create branch refs/heads/<BranchName>
+  RefBodyFile := TmpDir + PathDelim + 'ref.json';
+  RefObj := TJSONObject.Create;
+  try
+    RefObj.Add('ref', 'refs/heads/' + BranchName);
+    RefObj.Add('sha', BaseSha);
+    WriteTextFileReg(RefBodyFile, RefObj.FormatJSON);
+  finally
+    RefObj.Free;
+  end;
+  RunExeArgsInDir(CurlExe, ['-fsSL', '-X', 'POST', '-H', AuthHdr, '-H', 'Accept: application/vnd.github+json',
+                            '-H', 'Content-Type: application/json', '--data-binary', '@' + RefBodyFile, ApiBase + '/git/refs'], '', OutLog);
+
+  // 4. Fetch registry/index.json blob SHA & content
+  Code := RunExeArgsInDir(CurlExe, ['-fsSL', '-H', AuthHdr, '-H', 'Accept: application/vnd.github+json',
+                                    ApiBase + '/contents/registry/index.json?ref=' + DefBranch], '', RespText);
+  if Code <> 0 then
+    raise Exception.CreateFmt('Failed to fetch remote registry/index.json: %s', [RespText]);
+  JSON := GetJSON(RespText);
+  try
+    Obj := TJSONObject(JSON);
+    IndexSha := Obj.Get('sha', '');
+    CurIdxJson := DecodeStringBase64(StringReplace(Obj.Get('content', ''), #10, '', [rfReplaceAll]));
+  finally
+    JSON.Free;
+  end;
+
+  LocalIdxCopy := TmpDir + PathDelim + 'index.json';
+  WriteTextFileReg(LocalIdxCopy, CurIdxJson);
+  InsertPackageEntryIntoIndexFile(LocalIdxCopy, PkgName, PkgVer, NewPkgObj);
+  RawIdxText := ReadTextFileReg(LocalIdxCopy);
+  B64Content := EncodeStringBase64(RawIdxText);
+
+  // 5. Commit updated registry/index.json via Contents API
+  PutBodyFile := TmpDir + PathDelim + 'put.json';
+  PutObj := TJSONObject.Create;
+  try
+    PutObj.Add('message', Format('publish(%s): add %s@%s', [PkgName, PkgName, PkgVer]));
+    PutObj.Add('content', B64Content);
+    PutObj.Add('sha', IndexSha);
+    PutObj.Add('branch', BranchName);
+    WriteTextFileReg(PutBodyFile, PutObj.FormatJSON);
+  finally
+    PutObj.Free;
+  end;
+  Code := RunExeArgsInDir(CurlExe, ['-fsSL', '-X', 'PUT', '-H', AuthHdr, '-H', 'Accept: application/vnd.github+json',
+                                    '-H', 'Content-Type: application/json', '--data-binary', '@' + PutBodyFile,
+                                    ApiBase + '/contents/registry/index.json'], '', OutLog);
+  if Code <> 0 then
+    raise Exception.CreateFmt('Failed to commit registry/index.json via GitHub API: %s', [OutLog]);
+
+  // 6. Open Pull Request
+  PrBodyFile := TmpDir + PathDelim + 'pr.json';
+  PrObj := TJSONObject.Create;
+  try
+    PrObj.Add('title', Format('publish(%s): add %s@%s', [PkgName, PkgName, PkgVer]));
+    PrObj.Add('head', BranchName);
+    PrObj.Add('base', DefBranch);
+    PrObj.Add('body', Format('Automated submission via `delsafec pkg publish`.' + LineEnding + '- Checksum: `%s`',
+                             [NewPkgObj.Get('checksum', '')]));
+    WriteTextFileReg(PrBodyFile, PrObj.FormatJSON);
+  finally
+    PrObj.Free;
+  end;
+  Code := RunExeArgsInDir(CurlExe, ['-fsSL', '-X', 'POST', '-H', AuthHdr, '-H', 'Accept: application/vnd.github+json',
+                                    '-H', 'Content-Type: application/json', '--data-binary', '@' + PrBodyFile,
+                                    ApiBase + '/pulls'], '', RespText);
+  if Code <> 0 then
+    raise Exception.CreateFmt('Failed to open Pull Request via GitHub API: %s', [RespText]);
+
+  JSON := GetJSON(RespText);
+  try
+    if JSON is TJSONObject then
+      PrUrl := TJSONObject(JSON).Get('html_url', '');
+  finally
+    JSON.Free;
+  end;
+  Result := True;
+end;
+
+procedure HandlePkgPublish(const Opts: TPublishOptions);
+var
+  CurDir, ConfigFile, JsonStr, SelfExe, OutLog: string;
+  ManifestJson, IndexJson, PkgData: TJSONData;
   Obj, IdxObj, NewPkgObj: TJSONObject;
   PackagesArr: TJSONArray;
-  PkgName, PkgVer, PkgDesc, PkgAuthor, PkgLicense, PkgEntry: string;
-  Checksum, Signature, TargetVerDir: string;
-  Major, Minor, Patch, I: Integer;
-  IdxFile: string;
-  F: TextFile;
+  PkgName, PkgVer, PkgDesc, PkgAuthor, PkgLicense, PkgEntry, PkgRepo, LowEntrySrc, FullEntryPath: string;
+  Checksum, Signature, TargetVerDir, TargetIdxFile, SrcDesc, EntryBackupPath: string;
+  RemoteTagCommit, LocalHeadCommit, EcoRepo, LocalEcoRepo, GhExe, RegToken, PrUrl: string;
+  Major, Minor, Patch, I, Code: Integer;
+  IdxFileForDup: string;
 begin
   EnsureRegistryInitialized;
 
-  CurDir := GetCurrentDir;
+  CurDir := ExcludeTrailingPathDelimiter(ExpandFileName(GetCurrentDir));
   ConfigFile := CurDir + PathDelim + 'delsafe.json';
   if not FileExists(ConfigFile) then
     raise Exception.Create('No "delsafe.json" manifest found in the current directory to publish.');
 
-  FS := TFileStream.Create(ConfigFile, fmOpenRead or fmShareDenyNone);
-  SS := TStringStream.Create('');
+  JsonStr := ReadTextFileReg(ConfigFile);
+  ManifestJson := GetJSON(JsonStr);
+  NewPkgObj := nil;
   try
-    SS.CopyFrom(FS, FS.Size);
-    JsonStr := SS.DataString;
-  finally
-    SS.Free;
-    FS.Free;
-  end;
-
-  JSON := GetJSON(JsonStr);
-  try
-    if not (JSON is TJSONObject) then
+    if not (ManifestJson is TJSONObject) then
       raise Exception.Create('Corrupted or invalid "delsafe.json" manifest.');
-    Obj := TJSONObject(JSON);
+    Obj := TJSONObject(ManifestJson);
 
     PkgName := LowerCase(Trim(Obj.Get('name', '')));
     PkgVer := Trim(Obj.Get('version', ''));
     PkgDesc := Trim(Obj.Get('description', ''));
     PkgAuthor := Trim(Obj.Get('author', 'DelSafe Developer'));
-    PkgLicense := Trim(Obj.Get('license', 'MIT'));
+    PkgLicense := Trim(Obj.Get('license', ''));
     PkgEntry := Trim(Obj.Get('entry', 'src/' + PkgName + '.dels'));
+    PkgRepo := Trim(Obj.Get('repository', Obj.Get('git', '')));
 
+    // --- 64.1 Pre-Publish Validation Gate ---
     if PkgName = '' then
-      raise Exception.Create('Required field "name" missing in delsafe.json.');
+      raise Exception.Create('Pre-publish validation failed: required field "name" missing in delsafe.json.');
     if PkgVer = '' then
-      raise Exception.Create('Required field "version" missing in delsafe.json.');
-
+      raise Exception.Create('Pre-publish validation failed: required field "version" missing in delsafe.json.');
     if not ParseSemVer(PkgVer, Major, Minor, Patch) then
-      raise Exception.CreateFmt('Invalid version "%s". DelSafe Registry requires valid SemVer format (e.g., 1.0.0).', [PkgVer]);
+      raise Exception.CreateFmt('Pre-publish validation failed: invalid version "%s" (expected SemVer e.g. 1.0.0).', [PkgVer]);
+    if PkgDesc = '' then
+      raise Exception.Create('Pre-publish validation failed: required field "description" missing in delsafe.json.');
+    if PkgLicense = '' then
+      raise Exception.Create('Pre-publish validation failed: required field "license" missing in delsafe.json (e.g. "MIT").');
+    if (not Opts.LocalMode) and (PkgRepo = '') then
+      raise Exception.Create('Pre-publish validation failed: remote publish requires "repository" (Git URL) in delsafe.json (or pass --local).');
+
+    FullEntryPath := ExpandFileName(CurDir + PathDelim + StringReplace(PkgEntry, '/', PathDelim, [rfReplaceAll]));
+    if (PkgEntry = '') or (not FileExists(FullEntryPath)) then
+      raise Exception.CreateFmt('Pre-publish validation failed: entry file "%s" does not exist.', [PkgEntry]);
+
+    LowEntrySrc := LowerCase(ReadTextFileReg(FullEntryPath));
+    if (Pos('interface', LowEntrySrc) = 0) or (Pos('implementation', LowEntrySrc) = 0) then
+      raise Exception.CreateFmt('Pre-publish validation failed: library entry "%s" must be a DelSafe Unit (interface ... implementation ...). Use "delsafec new --lib".', [PkgEntry]);
+
+    if not IsSafeRelativeSubdir(Opts.Subdir) then
+      raise Exception.CreateFmt('Pre-publish validation failed: invalid --subdir "%s".', [Opts.Subdir]);
+
+    // Clean git tree & pushed v<version> tag checks (in remote mode)
+    RemoteTagCommit := '';
+    LocalHeadCommit := '';
+    if not Opts.LocalMode then
+    begin
+      if not Opts.AllowDirty then
+      begin
+        Code := RunExeArgsInDir('git', ['-C', CurDir, 'status', '--porcelain'], '', OutLog);
+        if Code <> 0 then
+          raise Exception.CreateFmt('Pre-publish validation failed: "%s" is not a valid Git repository (use --local for offline testing).', [CurDir]);
+        if Trim(OutLog) <> '' then
+          raise Exception.Create('Pre-publish validation failed: Git working tree has uncommitted changes. Commit or stash before publishing (or pass --allow-dirty).');
+      end;
+
+      if not Opts.NoVerify then
+      begin
+        Code := RunExeArgsInDir('git', ['-C', CurDir, 'ls-remote', '--tags', PkgRepo, 'refs/tags/v' + PkgVer, 'refs/tags/v' + PkgVer + '^{}'], '', OutLog);
+        if Code <> 0 then
+          raise Exception.CreateFmt('Pre-publish validation failed: could not query remote repository "%s": %s', [PkgRepo, OutLog]);
+        RemoteTagCommit := ParseLsRemoteTagCommit(OutLog, 'v' + PkgVer);
+        if RemoteTagCommit = '' then
+          raise Exception.CreateFmt('Pre-publish validation failed: pushed tag "v%s" not found on "%s". Run "git tag v%s && git push origin v%s".', [PkgVer, PkgRepo, PkgVer, PkgVer]);
+      end;
+    end;
+
+    if RunExeArgsInDir('git', ['-C', CurDir, 'rev-parse', 'HEAD'], '', OutLog) = 0 then
+      LocalHeadCommit := Trim(OutLog);
+
+    if not Opts.NoVerify then
+    begin
+      SelfExe := ExpandFileName(ParamStr(0));
+      WriteLn(Format('[GATE] Checking entry "%s" (--check-only)...', [PkgEntry]));
+      Code := RunExeArgsInDir(SelfExe, [FullEntryPath, '--check-only'], CurDir, OutLog);
+      if Code <> 0 then
+        raise Exception.CreateFmt('Pre-publish validation failed during --check-only:' + LineEnding + '%s', [OutLog]);
+
+      if HasDirTestFiles(CurDir + PathDelim + 'tests') then
+      begin
+        WriteLn('[GATE] Running package test suite (delsafec test --target=all)...');
+        Code := RunExeArgsInDir(SelfExe, ['test', '--target=all'], CurDir, OutLog);
+        if Code <> 0 then
+          raise Exception.CreateFmt('Pre-publish validation failed: package tests failed:' + LineEnding + '%s', [OutLog]);
+      end;
+    end;
+
+    // 1. Compute cryptographic integrity
+    Checksum := LowerCase(ComputePackageChecksum(CurDir));
+    Signature := LowerCase(SHA256String('delsafe-registry-pkg:' + PkgName + '@' + PkgVer + ':' + Checksum + ':' + PkgAuthor));
 
     WriteLn('========================================================');
     WriteLn('  DelSafe Package Publisher - Registry Publishing        ');
@@ -792,92 +1289,157 @@ begin
     WriteLn(Format('  Author:        %s', [PkgAuthor]));
     WriteLn(Format('  License:       %s', [PkgLicense]));
     WriteLn(Format('  Description:   %s', [PkgDesc]));
+    if PkgRepo <> '' then
+      WriteLn(Format('  Repository:    %s', [PkgRepo]));
     WriteLn('--------------------------------------------------------');
-
-    // 1. Compute cryptographic integrity
-    Checksum := ComputePackageChecksum(CurDir);
-    Signature := SHA256String('delsafe-registry-pkg:' + PkgName + '@' + PkgVer + ':' + Checksum + ':' + PkgAuthor);
-
     WriteLn(Format('  SHA-256 Checksum : %s', [Checksum]));
     WriteLn(Format('  Digital Signature: %s', [Copy(Signature, 1, 32) + '...']));
     WriteLn('--------------------------------------------------------');
 
-    if DryRun then
+    // Duplicate check against active index
+    if Opts.LocalMode then
+      IdxFileForDup := GetRegistryIndexFile
+    else if SyncRegistryIndex(Opts.RegistryUrl, IdxFileForDup, SrcDesc) then
+      // Synced
+    else
+      IdxFileForDup := '';
+
+    if (IdxFileForDup <> '') and FileExists(IdxFileForDup) then
     begin
-      WriteLn('[DRY-RUN] Validation succeeded! Package is ready for publishing.');
+      IndexJson := GetJSON(ReadTextFileReg(IdxFileForDup));
+      try
+        if IndexJson is TJSONObject then
+        begin
+          PkgData := TJSONObject(IndexJson).Find('packages');
+          if (PkgData <> nil) and (PkgData is TJSONArray) then
+          begin
+            PackagesArr := TJSONArray(PkgData);
+            for I := 0 to PackagesArr.Count - 1 do
+            begin
+              if (PackagesArr.Items[I] is TJSONObject) and
+                 (LowerCase(TJSONObject(PackagesArr.Items[I]).Get('name', '')) = PkgName) and
+                 (TJSONObject(PackagesArr.Items[I]).Get('version', '') = PkgVer) then
+                raise Exception.CreateFmt('Version "%s" of package "%s" is already published in the Registry. Bump the SemVer version before publishing.', [PkgVer, PkgName]);
+            end;
+          end;
+        end;
+      finally
+        IndexJson.Free;
+      end;
+    end;
+
+    // 2. Construct signed registry metadata object
+    NewPkgObj := TJSONObject.Create;
+    NewPkgObj.Add('name', PkgName);
+    NewPkgObj.Add('version', PkgVer);
+    NewPkgObj.Add('description', PkgDesc);
+    NewPkgObj.Add('author', PkgAuthor);
+    NewPkgObj.Add('license', PkgLicense);
+    NewPkgObj.Add('entry', PkgEntry);
+    if PkgRepo <> '' then
+    begin
+      NewPkgObj.Add('git', PkgRepo);
+      NewPkgObj.Add('tag', 'v' + PkgVer);
+    end;
+    if RemoteTagCommit <> '' then
+      NewPkgObj.Add('commit', RemoteTagCommit)
+    else if LocalHeadCommit <> '' then
+      NewPkgObj.Add('commit', LocalHeadCommit);
+    if Trim(Opts.Subdir) <> '' then
+      NewPkgObj.Add('subdir', StringReplace(Trim(Opts.Subdir), '\', '/', [rfReplaceAll]));
+    NewPkgObj.Add('checksum', Checksum);
+    NewPkgObj.Add('signature', Signature);
+    NewPkgObj.Add('published_at', FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss"Z"', Now));
+    NewPkgObj.Add('downloads', 1);
+
+    if Trim(Opts.OutEntryFile) <> '' then
+      WriteTextFileReg(Trim(Opts.OutEntryFile), NewPkgObj.FormatJSON);
+
+    if Opts.DryRun then
+    begin
+      WriteLn('[DRY-RUN] Pre-publish validation succeeded! Signed entry:');
+      WriteLn(NewPkgObj.FormatJSON);
       WriteLn('[DRY-RUN] No changes were written to the Registry.');
       Exit;
     end;
 
-    // 2. Validate against Registry index
-    IdxFile := GetRegistryIndexFile;
-    FS := TFileStream.Create(IdxFile, fmOpenRead or fmShareDenyNone);
-    SS := TStringStream.Create('');
-    try
-      SS.CopyFrom(FS, FS.Size);
-      JsonStr := SS.DataString;
-    finally
-      SS.Free;
-      FS.Free;
-    end;
-
-    JSON := GetJSON(JsonStr);
-    try
-      IdxObj := TJSONObject(JSON);
-      PkgData := IdxObj.Find('packages');
-      if (PkgData <> nil) and (PkgData is TJSONArray) then
-        PackagesArr := TJSONArray(PkgData)
-      else
-      begin
-        PackagesArr := TJSONArray.Create;
-        IdxObj.Add('packages', PackagesArr);
-      end;
-
-      // Check whether the same version already exists
-      for I := 0 to PackagesArr.Count - 1 do
-      begin
-        if (PackagesArr.Items[I] is TJSONObject) then
-        begin
-          if (LowerCase(TJSONObject(PackagesArr.Items[I]).Get('name', '')) = PkgName) and
-             (TJSONObject(PackagesArr.Items[I]).Get('version', '') = PkgVer) then
-            raise Exception.CreateFmt('Version "%s" of package "%s" is already published in the Registry. Bump the SemVer version before publishing.', [PkgVer, PkgName]);
-        end;
-      end;
-
-      // 3. Copy files to Registry storage
+    // --- 64.2 Remote vs. Local Publish Modes ---
+    if Opts.LocalMode then
+    begin
       TargetVerDir := GetRegistryPackagesDir + PathDelim + PkgName + PathDelim + PkgVer;
       ForceDirectories(TargetVerDir);
       CopyDirRecursive(CurDir, TargetVerDir);
 
-      // 4. Record in index
-      NewPkgObj := TJSONObject.Create;
-      NewPkgObj.Add('name', PkgName);
-      NewPkgObj.Add('version', PkgVer);
-      NewPkgObj.Add('description', PkgDesc);
-      NewPkgObj.Add('author', PkgAuthor);
-      NewPkgObj.Add('license', PkgLicense);
-      NewPkgObj.Add('entry', PkgEntry);
-      NewPkgObj.Add('checksum', Checksum);
-      NewPkgObj.Add('signature', Signature);
-      NewPkgObj.Add('downloads', 1);
-
-      PackagesArr.Add(NewPkgObj);
-
-      AssignFile(F, IdxFile);
-      Rewrite(F);
-      WriteLn(F, IdxObj.FormatJSON);
-      CloseFile(F);
+      TargetIdxFile := GetRegistryIndexFile;
+      InsertPackageEntryIntoIndexFile(TargetIdxFile, PkgName, PkgVer, NewPkgObj);
 
       WriteLn('');
-      WriteLn(Format('SUCCESS! Package "%s@%s" published to the official DelSafe Registry!', [PkgName, PkgVer]));
-      WriteLn(Format('Other developers can now install it by running: "delsafec add %s"', [PkgName]));
+      WriteLn(Format('SUCCESS! Package "%s@%s" published to local DelSafe Registry (~/.delsafe/registry)!', [PkgName, PkgVer]));
+      WriteLn(Format('Developers can install locally with: "delsafec pkg add %s --registry=local"', [PkgName]));
       WriteLn('========================================================');
-    finally
-      JSON.Free;
+      Exit;
+    end;
+
+    // Remote PR mode -> affonsoelias/delsafe-ecosystem
+    EntryBackupPath := CurDir + PathDelim + '.delsafe' + PathDelim + 'publish' + PathDelim + PkgName + '-' + PkgVer + '.json';
+    WriteTextFileReg(EntryBackupPath, NewPkgObj.FormatJSON);
+
+    EcoRepo := Trim(Opts.EcosystemRepo);
+    if EcoRepo = '' then
+      EcoRepo := Trim(SysUtils.GetEnvironmentVariable('DELSAFE_ECOSYSTEM_REPO'));
+    if EcoRepo = '' then
+      EcoRepo := 'affonsoelias/delsafe-ecosystem';
+    LocalEcoRepo := Trim(SysUtils.GetEnvironmentVariable('DELSAFE_ECOSYSTEM_LOCAL_REPO'));
+
+    GhExe := FindGhCliExecutable;
+    RegToken := Trim(SysUtils.GetEnvironmentVariable('DELSAFE_REGISTRY_TOKEN'));
+
+    if (GhExe <> '') or (LocalEcoRepo <> '') then
+    begin
+      if GhExe = '' then
+        raise Exception.CreateFmt('DELSAFE_ECOSYSTEM_LOCAL_REPO is set, but "gh" CLI was not found (set GH_EXE). Signed entry saved to: %s', [EntryBackupPath]);
+      SubmitRemotePublishViaGhOrGit(GhExe, EcoRepo, LocalEcoRepo, PkgName, PkgVer, NewPkgObj, PrUrl);
+      WriteLn('');
+      WriteLn(Format('SUCCESS! Submitted PR for "%s@%s" against "%s"!', [PkgName, PkgVer, EcoRepo]));
+      if PrUrl <> '' then WriteLn('  PR URL: ' + PrUrl);
+      WriteLn('  Signed entry backup: ' + EntryBackupPath);
+      WriteLn('========================================================');
+    end
+    else if RegToken <> '' then
+    begin
+      SubmitRemotePublishViaToken(RegToken, EcoRepo, PkgName, PkgVer, NewPkgObj, PrUrl);
+      WriteLn('');
+      WriteLn(Format('SUCCESS! Submitted PR for "%s@%s" via DELSAFE_REGISTRY_TOKEN!', [PkgName, PkgVer]));
+      if PrUrl <> '' then WriteLn('  PR URL: ' + PrUrl);
+      WriteLn('  Signed entry backup: ' + EntryBackupPath);
+      WriteLn('========================================================');
+    end
+    else
+    begin
+      WriteLn('Signed registry entry generated at: ' + EntryBackupPath);
+      raise Exception.CreateFmt(
+        'Cannot open Pull Request against "%s" because neither authenticated GitHub CLI ("gh") nor DELSAFE_REGISTRY_TOKEN was found.' + LineEnding +
+        'Options:' + LineEnding +
+        '  1. Authenticate GitHub CLI ("gh auth login") and re-run "delsafec pkg publish".' + LineEnding +
+        '  2. Export DELSAFE_REGISTRY_TOKEN=<github_pat>.' + LineEnding +
+        '  3. Pass --local for offline local registry testing.',
+        [EcoRepo]);
     end;
   finally
-    // Obj already freed
+    if Assigned(NewPkgObj) then NewPkgObj.Free;
+    ManifestJson.Free;
   end;
+end;
+
+procedure HandlePkgPublish(const OptRegistry: string; DryRun: Boolean);
+var
+  Opts: TPublishOptions;
+begin
+  FillChar(Opts, SizeOf(Opts), 0);
+  Opts.RegistryUrl := OptRegistry;
+  Opts.DryRun := DryRun;
+  Opts.LocalMode := SameText(Trim(OptRegistry), 'local');
+  HandlePkgPublish(Opts);
 end;
 
 procedure HandlePkgSearch(const Query, OptRegistry: string);

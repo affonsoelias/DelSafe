@@ -429,15 +429,15 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 64: Automated Package Publishing (`delsafec pkg publish`) & Ecosystem CI (Planned)
+### ✅ Phase 64: Automated Package Publishing (`delsafec pkg publish`) & Ecosystem CI (Completed)
 
-- [ ] **64.1 Pre-Publish Validation Gate**:
-  - Verify required `delsafe.json` fields (`name`, SemVer `version`, `license`, `description`, `repository`, valid Unit `entry`), ensure a clean Git working tree and pushed `v<version>` tag (`git ls-remote`), and execute `--check-only` + `delsafec test --target=all` (opt-out via `--no-verify`).
-- [ ] **64.2 Remote vs. Local Publish Modes**:
-  - Scope `~/.delsafe/registry/` publishing explicitly to `--local` for offline testing.
-  - Default `delsafec pkg publish` generates the signed registry metadata entry and opens an automated Pull Request against `affonsoelias/delsafe-ecosystem` via `gh` CLI or `DELSAFE_REGISTRY_TOKEN`.
-- [ ] **64.3 `delsafe-ecosystem` PR Verification Workflow**:
-  - GitHub Actions workflow validating submitted `registry/index.json` entries by cloning the target tag, verifying SHA-256 checksums, and running `delsafec test --target=all` on Linux and Windows.
+- [x] **64.1 Pre-Publish Validation Gate**:
+  - Verify required `delsafe.json` fields (`name`, SemVer `version`, `license`, `description`, `repository` for remote mode, valid Unit `entry` with `interface` + `implementation`), enforce clean Git working tree (unless `--allow-dirty`) and pushed `v<version>` tag (`git ls-remote`, unless `--no-verify` or `--local`), and run `--check-only` + `delsafec test --target=all` (opt-out via `--no-verify`).
+- [x] **64.2 Remote vs. Local Publish Modes**:
+  - Scoped `~/.delsafe/registry/` publishing explicitly to `--local` (or `--registry=local`) for offline testing.
+  - Default `delsafec pkg publish` generates the signed registry metadata entry (saving `.delsafe/publish/<name>-<ver>.json` or `--out-entry=<file>`) and opens an automated Pull Request against `affonsoelias/delsafe-ecosystem` via `gh` CLI (`GH_EXE`, `DELSAFE_ECOSYSTEM_LOCAL_REPO`) or `DELSAFE_REGISTRY_TOKEN` GitHub REST API fallback, supporting `--dry-run`, `--subdir=`, and `--ecosystem-repo=`.
+- [x] **64.3 `delsafe-ecosystem` PR Verification Workflow**:
+  - Created standalone verifier `scripts/verify_registry_entry.py` and GitHub Actions workflow `docs/ecosystem/verify-registry-pr.yml` validating `registry/index.json` schema, cloning target Git tags or downloading tarballs, verifying byte-for-byte ASCII-ordinal SHA-256 checksum parity with `ComputePackageChecksum`, and running `--check-only` + `delsafec test --target=all` on Linux and Windows.
 
 ---
 

@@ -1,0 +1,90 @@
+# Ready-to-use GitHub Actions workflow for affonsoelias/delsafe-ecosystem
+# Copy to .github/workflows/verify-registry-pr.yml in the ecosystem repository.
+name: Verify Registry PR
+
+on:
+  pull_request:
+    paths:
+      - 'registry/index.json'
+  workflow_dispatch:
+
+jobs:
+  verify-registry:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout ecosystem PR
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup compiler toolchain (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fp-compiler gcc clang libcurl4-openssl-dev pkg-config git tar
+
+      - name: Setup compiler toolchain (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          mssystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-curl
+
+      - name: Install Free Pascal (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install -y freepascal
+          $fpcDir = (Get-ChildItem "C:\FPC" -Recurse -Filter "fpc.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).DirectoryName
+          if ($fpcDir) { "$fpcDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+
+      - name: Checkout & build DelSafe compiler
+        run: |
+          git clone --depth 1 https://github.com/affonsoelias/delsafe.git _delsafe_toolchain
+
+      - name: Build delsafec (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cd _delsafe_toolchain && chmod +x build.sh && ./build.sh
+
+      - name: Build delsafec (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cd _delsafe_toolchain
+          .\build.ps1
+
+      - name: Extract base registry index
+        shell: bash
+        run: |
+          if git show "origin/${{ github.base_ref || 'main' }}:registry/index.json" > _base_index.json 2>/dev/null; then
+            echo "Loaded base index from origin/${{ github.base_ref || 'main' }}"
+          else
+            echo '{"schema_version":"1.0","packages":[]}' > _base_index.json
+          fi
+
+      - name: Verify changed registry entries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          python3 _delsafe_toolchain/scripts/verify_registry_entry.py \
+            --index registry/index.json \
+            --base-index _base_index.json \
+            --delsafec _delsafe_toolchain/bin/delsafec
+
+      - name: Verify changed registry entries (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python _delsafe_toolchain/scripts/verify_registry_entry.py `
+            --index registry/index.json `
+            --base-index _base_index.json `
+            --delsafec _delsafe_toolchain/bin/delsafec.exe

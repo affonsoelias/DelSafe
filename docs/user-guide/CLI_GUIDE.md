@@ -579,7 +579,7 @@ Built-in DelSafe package manager:
 - `delsafec pkg add-fpc <pkg>`: Install via `fppkg` / locate FPC or Lazarus OPM units and register in `"pascal_packages"`.
 - `delsafec pkg remove <package>` (`rm`): Remove dependency and clean local caches.
 - `delsafec pkg update [package]` (`upgrade`): Update Git/Registry dependencies and refresh the lockfile.
-- `delsafec pkg publish [--registry=<url>] [--dry-run]`: Publish package to the Registry with manifest validation, SemVer, SHA-256 checksum, and signature.
+- `delsafec pkg publish [--local] [--dry-run] [--no-verify] [--allow-dirty] [--registry=<url|local>] [--subdir=<path>] [--ecosystem-repo=<owner/repo>] [--out-entry=<file>]`: Validate (`delsafe.json`, pushed Git tag `v<version>`, Unit `--check-only`, `test --target=all`), compute deterministic SHA-256 directory checksum + signature, save `.delsafe/publish/<name>-<ver>.json`, and open an automated Pull Request against `affonsoelias/delsafe-ecosystem` via `gh` CLI (`GH_EXE`, `DELSAFE_ECOSYSTEM_LOCAL_REPO`) or `DELSAFE_REGISTRY_TOKEN` (use `--local` for `~/.delsafe/registry/`). Registry PR verification CI lives in `scripts/verify_registry_entry.py` and `docs/ecosystem/verify-registry-pr.yml`.
 - `delsafec pkg search <term>` (`find`): Search packages in the Registry catalog.
 - `delsafec pkg audit`: Verify SHA integrity hashes and TLS policy compliance.
 - `delsafec pkg list` (`ls`): Display the declared dependency tree.
