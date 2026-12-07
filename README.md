@@ -148,6 +148,7 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the B
 | `delsafec lsp` | Launch Language Server Protocol engine (diagnostics, code actions, references, inlay hints, signature help, semantic tokens, workspace/document symbols, go-to-definition) |
 | `delsafec --explain <E0xxx\|list>` | Print detailed compiler error explanations and fix guidance |
 | `delsafec channel [stable\|nightly]` | View or switch the active release channel (`~/.delsafe/config.json`) |
+| `delsafec config <set\|get\|unset\|list\|path>` | Configure global (`~/.delsafe/config.json`) or project (`delsafe.json`) toolchain paths (`--project`, `--force`) |
 | `delsafec upgrade` | Upgrade toolchain (`--check`, `--nightly`, `--from-source`, `--rollback`) |
 | `delsafec new <dir> [--lib]` | Scaffold a new application or structured library unit package (`--lib`, `--author`, `--license`, `--repo`) |
 | `delsafec pkg add <pkg>` | Install dependency from remote `delsafe-ecosystem` registry (`--registry=`), Git, or local path and lock `sha256` digest |

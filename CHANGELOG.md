@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Configurable Toolchain Paths & `delsafec config` (Phase 79)**:
+  - Added unified global (`~/.delsafe/config.json`, configurable via `DELSAFE_CONFIG_DIR`) and project/workspace (`delsafe.json` `"toolchain"` block) toolchain resolution in `compiler/src/uDelSafeConfig.pas` with strict precedence: `env (DELSAFE_*)` > `project (delsafe.json)` > `workspace (delsafe.json)` > `global (~/.delsafe/config.json)` > `auto-detection`.
+  - Added `delsafec config set|get|unset|list|show|path [--project] [--force]` with immediate binary/version validation, root/bin/executable smart path resolution, and `channel` preservation inside `~/.delsafe/config.json`.
+  - Added `DELSAFE_FPC`/`FPC_EXE`, `DELSAFE_PAS2JS`/`PAS2JS_EXE`, `DELSAFE_MSYS2`/`MSYS2_ROOT`, `DELSAFE_MSYS2_SUBSYSTEM`, `DELSAFE_GCC`/`GCC_EXE`, `DELSAFE_CLANG`/`CLANG_EXE`, `DELSAFE_ZIG`/`ZIG_EXE`, `DELSAFE_DOCKER`/`DOCKER_EXE`, and `DELSAFE_VCPKG`/`VCPKG_EXE`/`VCPKG_ROOT` overrides plus `[env: ...]`, `[project]`, `[config]`, `[auto]` provenance and `[WARN]` fallback diagnostics in `delsafec --doctor`, removing machine-specific hardcoded `pas2js` paths.
+
 ### Changed
 - **Canonical Compiler Architecture (Phase 72.1)**: Designated the Free Pascal `delsafec` implementation (`compiler/delsafec.lpr` + `compiler/src/`) as the single canonical compiler, eliminating dual-compiler parity overhead ahead of `v0.6.0`.
 - **VS Code Extension (`v1.0.1`, `editors/vscode/`)**:

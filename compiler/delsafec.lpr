@@ -17,6 +17,7 @@ uDelSafeLowering,
 uDelSafeEmitterPascal,
 uDelSafeEmitterC,
 uDelSafeToolchain,
+uDelSafeConfig,
 uDelSafeJSONDiag,
 uDelSafeLSP,
 uDelSafeProject,
@@ -98,6 +99,7 @@ Begin
   WriteLn('  publish           Publish package to delsafe-ecosystem PR or --local (--dry-run, --no-verify, --out-entry=<f>)');
   WriteLn('  search <query>    Search community packages available in the Registry (--registry=<url>)');
   WriteLn('  test [filter]     Run unit tests from the tests/ directory (--target=all, --sanitize=..., --diff)');
+  WriteLn('  config <subcmd>   Configure toolchain paths (set, get, unset, list, show, path) [--project] [--force]');
   WriteLn(
       '  build             Compile the current project based on the delsafe.json manifest'
   );
@@ -4487,6 +4489,8 @@ Var
   EmitManifest, EmitRelease, EmitPascalHelpers, EmitLpkFlag: Boolean;
   UpgradeOpts: TUpgradeOptions;
   PubOpts: TPublishOptions;
+  ConfigArgs: TStringList;
+  ConfigExit: Integer;
   OptionTargetAll, OptionDiff, HasExplicitTarget, OkPas, OkC, TestOk: Boolean;
   PasPass, PasFail, PasTotal, CPass, CFail, CTotal: Integer;
   WsPkgFilter, WsMemberDir, WsOrigDir, WsRunnableList: string;
@@ -5215,6 +5219,20 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'update') Then
             End;
   End;
 End;
+
+// Check config command: config [set|get|unset|list|show|path]
+If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'config') Then
+  Begin
+    ConfigArgs := TStringList.Create;
+    Try
+      For I := 2 To ParamCount Do
+        ConfigArgs.Add(ParamStr(I));
+      ConfigExit := HandleConfigCommand(ConfigArgs);
+    Finally
+      ConfigArgs.Free;
+    End;
+    Halt(ConfigExit);
+  End;
 
 // Check release channel command: channel [stable|nightly|show|set <name>]
 If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'channel') Then

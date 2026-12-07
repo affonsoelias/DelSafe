@@ -5,7 +5,8 @@ unit uDelSafeToolchain;
 interface
 
 uses
-  SysUtils, Classes, Process, fpjson, jsonparser
+  SysUtils, Classes, Process, fpjson, jsonparser,
+  uDelSafeConfig
   {$IFDEF MSWINDOWS}
   , Windows
   {$ENDIF}
@@ -61,6 +62,18 @@ type
     VcpkgVersion: string;
     VcpkgTriplet: string;
     VcpkgInstalledDir: string;
+
+    FPCSource: string;
+    GCCSource: string;
+    ClangSource: string;
+    MSYS2Source: string;
+    Pas2JSSource: string;
+    ZigSource: string;
+    DockerSource: string;
+    VcpkgSource: string;
+    GlobalConfigPath: string;
+    ProjectConfigPath: string;
+    ConfigWarnings: string;
   end;
 
   TCrossTargetSpec = record
@@ -84,6 +97,11 @@ function ResolveCrossTargetSpec(const RawOS, RawArch, RawTriple, RawLibc, RawSys
                                 out Spec: TCrossTargetSpec; out ErrMsg: string): Boolean;
 function DetectToolchain: TToolchainInfo;
 procedure PrintDoctorReport;
+function ResolveConfiguredFpcExe(const RawPath: string): string;
+function ResolveConfiguredPas2JsExe(const RawPath: string): string;
+function ResolveConfiguredMsys2BinDir(const RawPath, PreferredSubsystem: string; out OutRoot, OutSubsystem: string): string;
+function ResolveConfiguredToolExe(const RawPath: string; const ExeNames: array of string): string;
+function HandleConfigCommand(Args: TStrings): Integer;
 function RunCommandCapture(const ExePath, Params: string; const ExtraPathDir: string; var OutText: string): Integer;
 function RunCommandCaptureWithEnv(const ExePath, Params, ExtraPathDir, EnvName, EnvVal: string;
                                   var OutText: string): Integer;
@@ -719,146 +737,487 @@ begin
     ResolvedTriplet := GetDefaultVcpkgTriplet(Info);
 end;
 
+function ResolveConfiguredFpcExe(const RawPath: string): string;
+var
+  Clean, SubDir: string;
+  SR: TSearchRec;
+begin
+  Result := '';
+  Clean := ExcludeTrailingPathDelimiter(Trim(RawPath));
+  if Clean = '' then Exit;
+  if FileExists(Clean) and (not DirectoryExists(Clean)) then
+    Exit(ExpandFileName(Clean));
+  if not DirectoryExists(Clean) then Exit;
+
+  {$IFDEF MSWINDOWS}
+  if FileExists(Clean + '\fpc.exe') then Exit(ExpandFileName(Clean + '\fpc.exe'));
+  if FileExists(Clean + '\bin\x86_64-win64\fpc.exe') then Exit(ExpandFileName(Clean + '\bin\x86_64-win64\fpc.exe'));
+  if FileExists(Clean + '\bin\i386-win32\fpc.exe') then Exit(ExpandFileName(Clean + '\bin\i386-win32\fpc.exe'));
+  if FileExists(Clean + '\bin\fpc.exe') then Exit(ExpandFileName(Clean + '\bin\fpc.exe'));
+  if FileExists(Clean + '\x86_64-win64\fpc.exe') then Exit(ExpandFileName(Clean + '\x86_64-win64\fpc.exe'));
+  if FileExists(Clean + '\i386-win32\fpc.exe') then Exit(ExpandFileName(Clean + '\i386-win32\fpc.exe'));
+  if DirectoryExists(Clean + '\fpc') then
+  begin
+    if FindFirst(Clean + '\fpc\*', faDirectory, SR) = 0 then
+    try
+      repeat
+        if ((SR.Attr and faDirectory) <> 0) and (SR.Name <> '.') and (SR.Name <> '..') then
+        begin
+          SubDir := Clean + '\fpc\' + SR.Name;
+          if FileExists(SubDir + '\bin\x86_64-win64\fpc.exe') then
+            Exit(ExpandFileName(SubDir + '\bin\x86_64-win64\fpc.exe'));
+          if FileExists(SubDir + '\bin\i386-win32\fpc.exe') then
+            Exit(ExpandFileName(SubDir + '\bin\i386-win32\fpc.exe'));
+        end;
+      until FindNext(SR) <> 0;
+    finally
+      SysUtils.FindClose(SR);
+    end;
+  end;
+  {$ELSE}
+  if FileExists(Clean + '/fpc') then Exit(ExpandFileName(Clean + '/fpc'));
+  if FileExists(Clean + '/bin/fpc') then Exit(ExpandFileName(Clean + '/bin/fpc'));
+  {$ENDIF}
+end;
+
+function ResolveConfiguredPas2JsExe(const RawPath: string): string;
+var
+  Clean: string;
+begin
+  Result := '';
+  Clean := ExcludeTrailingPathDelimiter(Trim(RawPath));
+  if Clean = '' then Exit;
+  if FileExists(Clean) and (not DirectoryExists(Clean)) then
+    Exit(ExpandFileName(Clean));
+  if not DirectoryExists(Clean) then Exit;
+
+  {$IFDEF MSWINDOWS}
+  if FileExists(Clean + '\pas2js.exe') then Exit(ExpandFileName(Clean + '\pas2js.exe'));
+  if FileExists(Clean + '\bin\pas2js.exe') then Exit(ExpandFileName(Clean + '\bin\pas2js.exe'));
+  if FileExists(Clean + '\bin\x86_64-win64\pas2js.exe') then Exit(ExpandFileName(Clean + '\bin\x86_64-win64\pas2js.exe'));
+  if FileExists(Clean + '\x86_64-win64\pas2js.exe') then Exit(ExpandFileName(Clean + '\x86_64-win64\pas2js.exe'));
+  if FileExists(Clean + '\bin\i386-win32\pas2js.exe') then Exit(ExpandFileName(Clean + '\bin\i386-win32\pas2js.exe'));
+  {$ELSE}
+  if FileExists(Clean + '/pas2js') then Exit(ExpandFileName(Clean + '/pas2js'));
+  if FileExists(Clean + '/bin/pas2js') then Exit(ExpandFileName(Clean + '/bin/pas2js'));
+  if FileExists(Clean + '/bin/x86_64-linux/pas2js') then Exit(ExpandFileName(Clean + '/bin/x86_64-linux/pas2js'));
+  {$ENDIF}
+end;
+
+function HasMsys2BinTools(const Dir: string): Boolean;
+begin
+  {$IFDEF MSWINDOWS}
+  Result := FileExists(Dir + '\gcc.exe') or FileExists(Dir + '\clang.exe') or FileExists(Dir + '\pkg-config.exe');
+  {$ELSE}
+  Result := FileExists(Dir + '/gcc') or FileExists(Dir + '/clang') or FileExists(Dir + '/pkg-config');
+  {$ENDIF}
+end;
+
+function ResolveConfiguredMsys2BinDir(const RawPath, PreferredSubsystem: string; out OutRoot, OutSubsystem: string): string;
+var
+  Clean, Pref, Sub, Cand: string;
+  Subs: array of string;
+  I: Integer;
+begin
+  Result := '';
+  OutRoot := '';
+  OutSubsystem := '';
+  Clean := ExcludeTrailingPathDelimiter(Trim(RawPath));
+  if Clean = '' then Exit;
+  if FileExists(Clean) and (not DirectoryExists(Clean)) then
+    Clean := ExcludeTrailingPathDelimiter(ExtractFileDir(Clean));
+  if not DirectoryExists(Clean) then Exit;
+
+  if HasMsys2BinTools(Clean) then
+  begin
+    Result := ExpandFileName(Clean);
+    OutSubsystem := LowerCase(ExtractFileName(ExcludeTrailingPathDelimiter(ExtractFileDir(Result))));
+    OutRoot := ExcludeTrailingPathDelimiter(ExtractFileDir(ExtractFileDir(Result)));
+    Exit;
+  end;
+
+  if DirectoryExists(Clean + PathDelim + 'bin') and HasMsys2BinTools(Clean + PathDelim + 'bin') then
+  begin
+    Result := ExpandFileName(Clean + PathDelim + 'bin');
+    OutSubsystem := LowerCase(ExtractFileName(Clean));
+    OutRoot := ExcludeTrailingPathDelimiter(ExtractFileDir(Clean));
+    Exit;
+  end;
+
+  Pref := LowerCase(Trim(PreferredSubsystem));
+  SetLength(Subs, 0);
+  if Pref <> '' then
+  begin
+    SetLength(Subs, 5);
+    Subs[0] := Pref;
+    Subs[1] := 'ucrt64';
+    Subs[2] := 'mingw64';
+    Subs[3] := 'clang64';
+    Subs[4] := 'mingw32';
+  end
+  else
+  begin
+    SetLength(Subs, 4);
+    Subs[0] := 'ucrt64';
+    Subs[1] := 'mingw64';
+    Subs[2] := 'clang64';
+    Subs[3] := 'mingw32';
+  end;
+
+  for I := 0 to High(Subs) do
+  begin
+    Sub := Subs[I];
+    Cand := Clean + PathDelim + Sub + PathDelim + 'bin';
+    if DirectoryExists(Cand) and HasMsys2BinTools(Cand) then
+    begin
+      Result := ExpandFileName(Cand);
+      OutRoot := ExpandFileName(Clean);
+      OutSubsystem := Sub;
+      Exit;
+    end;
+  end;
+end;
+
+function ResolveConfiguredToolExe(const RawPath: string; const ExeNames: array of string): string;
+var
+  Clean, Cand: string;
+  I: Integer;
+begin
+  Result := '';
+  Clean := ExcludeTrailingPathDelimiter(Trim(RawPath));
+  if Clean = '' then Exit;
+  if FileExists(Clean) and (not DirectoryExists(Clean)) then
+    Exit(ExpandFileName(Clean));
+  if not DirectoryExists(Clean) then Exit;
+
+  for I := 0 to High(ExeNames) do
+  begin
+    Cand := Clean + PathDelim + ExeNames[I];
+    if FileExists(Cand) then Exit(ExpandFileName(Cand));
+    Cand := Clean + PathDelim + 'bin' + PathDelim + ExeNames[I];
+    if FileExists(Cand) then Exit(ExpandFileName(Cand));
+  end;
+end;
+
+function FormatSourceTag(const Src: string): string;
+var
+  V: string;
+begin
+  V := Trim(Src);
+  if (V = '') or SameText(V, 'auto') then
+    Exit('[auto]');
+  if Pos('env (', V) = 1 then
+  begin
+    V := Copy(V, 6, Length(V) - 5);
+    if (Length(V) > 0) and (V[Length(V)] = ')') then
+      V := Copy(V, 1, Length(V) - 1);
+    Exit('[env: ' + V + ']');
+  end;
+  if Pos('project (', V) = 1 then
+    Exit('[project]');
+  if Pos('config (', V) = 1 then
+    Exit('[config]');
+  Result := '[' + V + ']';
+end;
+
+procedure AppendConfigWarning(var Info: TToolchainInfo; const Msg: string);
+begin
+  if Trim(Msg) = '' then Exit;
+  if Info.ConfigWarnings = '' then
+    Info.ConfigWarnings := Msg
+  else
+    Info.ConfigWarnings := Info.ConfigWarnings + LineEnding + Msg;
+end;
+
 function DetectToolchain: TToolchainInfo;
 var
   CandidatePaths: array of string;
-  P, VcpkgRootEnv, OutText, ResolvedPath: string;
+  Cfg: TConfiguredToolchain;
+  P, VcpkgRootEnv, OutText, ResolvedPath, CfgMsysRoot, CfgMsysSub, PasFpcSibling: string;
   Code, NewLinePos: Integer;
+  HasConfiguredMsys2: Boolean;
 begin
   Result := Default(TToolchainInfo);
+  Cfg := LoadEffectiveToolchainConfig;
+  Result.GlobalConfigPath := Cfg.GlobalConfigPath;
+  Result.ProjectConfigPath := Cfg.ProjectConfigPath;
+  HasConfiguredMsys2 := False;
 
-  // --- 1. Free Pascal (FPC) Detection ---
+  // --- 0. Pre-resolve configured MSYS2 root/subsystem (on Windows) ---
   {$IFDEF MSWINDOWS}
-  SetLength(CandidatePaths, 3);
-  CandidatePaths[0] := 'fpc.exe'; // System PATH
-  CandidatePaths[1] := 'C:\lazarus\fpc\3.2.2\bin\x86_64-win64\fpc.exe';
-  CandidatePaths[2] := 'C:\fpc\3.2.2\bin\i386-win32\fpc.exe';
-  {$ELSE}
-  SetLength(CandidatePaths, 3);
-  CandidatePaths[0] := 'fpc'; // Linux/macOS System PATH
-  CandidatePaths[1] := '/usr/bin/fpc';
-  CandidatePaths[2] := '/usr/local/bin/fpc';
+  if Cfg.MSYS2 <> '' then
+  begin
+    P := ResolveConfiguredMsys2BinDir(Cfg.MSYS2, Cfg.MSYS2Subsystem, CfgMsysRoot, CfgMsysSub);
+    if P <> '' then
+    begin
+      Result.MSYS2BinDir := P;
+      Result.MSYS2RootDir := CfgMsysRoot;
+      Result.MSYS2Subsystem := CfgMsysSub;
+      Result.MSYS2Source := Cfg.MSYS2Source;
+      HasConfiguredMsys2 := True;
+    end
+    else
+      AppendConfigWarning(Result, Format('[WARN] Configured toolchain.msys2 ("%s", %s) not found; falling back to [auto].',
+        [Cfg.MSYS2, FormatSourceTag(Cfg.MSYS2Source)]));
+  end;
   {$ENDIF}
 
-  for P in CandidatePaths do
+  // --- 1. Free Pascal (FPC) Detection ---
+  if Cfg.FPC <> '' then
   begin
-    if (P = 'fpc.exe') or (P = 'fpc') or FileExists(P) then
+    P := ResolveConfiguredFpcExe(Cfg.FPC);
+    if (P <> '') and (RunCommandCapture(P, '-iV', '', OutText) = 0) then
     begin
-      Code := RunCommandCapture(P, '-iV', '', OutText);
-      if Code = 0 then
+      Result.FPCFound := True;
+      Result.FPCPath := P;
+      Result.FPCVersion := OutText;
+      Result.FPCSource := Cfg.FPCSource;
+    end
+    else
+      AppendConfigWarning(Result, Format('[WARN] Configured toolchain.fpc ("%s", %s) not found or invalid; falling back to [auto].',
+        [Cfg.FPC, FormatSourceTag(Cfg.FPCSource)]));
+  end;
+
+  if not Result.FPCFound then
+  begin
+    {$IFDEF MSWINDOWS}
+    SetLength(CandidatePaths, 3);
+    CandidatePaths[0] := 'fpc.exe'; // System PATH
+    CandidatePaths[1] := 'C:\lazarus\fpc\3.2.2\bin\x86_64-win64\fpc.exe';
+    CandidatePaths[2] := 'C:\fpc\3.2.2\bin\i386-win32\fpc.exe';
+    {$ELSE}
+    SetLength(CandidatePaths, 3);
+    CandidatePaths[0] := 'fpc'; // Linux/macOS System PATH
+    CandidatePaths[1] := '/usr/bin/fpc';
+    CandidatePaths[2] := '/usr/local/bin/fpc';
+    {$ENDIF}
+
+    for P in CandidatePaths do
+    begin
+      if (P = 'fpc.exe') or (P = 'fpc') or FileExists(P) then
       begin
-        Result.FPCFound := True;
-        Result.FPCPath := P;
-        Result.FPCVersion := OutText;
-        Break;
+        Code := RunCommandCapture(P, '-iV', '', OutText);
+        if Code = 0 then
+        begin
+          Result.FPCFound := True;
+          Result.FPCPath := P;
+          Result.FPCVersion := OutText;
+          Result.FPCSource := 'auto';
+          Break;
+        end;
       end;
     end;
   end;
 
   // --- 2. GCC Detection (MSYS2 on Windows / Native on Linux and macOS) ---
-  {$IFDEF MSWINDOWS}
-  SetLength(CandidatePaths, 5);
-  CandidatePaths[0] := 'C:\msys64\ucrt64\bin\gcc.exe';
-  CandidatePaths[1] := 'C:\msys64\mingw64\bin\gcc.exe';
-  CandidatePaths[2] := 'C:\msys64\clang64\bin\gcc.exe';
-  CandidatePaths[3] := 'C:\msys2\mingw64\bin\gcc.exe';
-  CandidatePaths[4] := 'gcc.exe';
-  {$ELSE}
-  SetLength(CandidatePaths, 5);
-  CandidatePaths[0] := 'gcc';
-  CandidatePaths[1] := '/usr/bin/gcc';
-  CandidatePaths[2] := '/usr/local/bin/gcc';
-  CandidatePaths[3] := 'clang';
-  CandidatePaths[4] := '/usr/bin/clang';
-  {$ENDIF}
-
-  for P in CandidatePaths do
+  if Cfg.GCC <> '' then
   begin
-    if (P = 'gcc.exe') or (P = 'gcc') or (P = 'clang') or FileExists(P) then
+    P := ResolveConfiguredToolExe(Cfg.GCC, [{$IFDEF MSWINDOWS}'gcc.exe'{$ELSE}'gcc'{$ENDIF}]);
+    if P <> '' then
     begin
-      // On Windows: for MSYS2, add the corresponding bin directory
       {$IFDEF MSWINDOWS}
-      if Pos('msys', LowerCase(P)) > 0 then
-        Result.MSYS2BinDir := ExtractFileDir(P)
-      else
-        Result.MSYS2BinDir := '';
-      {$ELSE}
-      Result.MSYS2BinDir := '';
+      if (Result.MSYS2BinDir = '') and (Pos('msys', LowerCase(P)) > 0) then
+        Result.MSYS2BinDir := ExtractFileDir(P);
       {$ENDIF}
-
       Code := RunCommandCapture(P, '--version', Result.MSYS2BinDir, OutText);
-      // Ignore FPC legacy 2.95 stub
       if (Code = 0) and (Pos('2.95', OutText) = 0) then
       begin
         Result.GCCFound := True;
         Result.GCCPath := P;
+        Result.GCCSource := Cfg.GCCSource;
         if Length(OutText) > 60 then
           Result.GCCVersion := Copy(OutText, 1, Pos(#10, OutText) - 1)
         else
           Result.GCCVersion := OutText;
-        Break;
+      end
+      else
+        AppendConfigWarning(Result, Format('[WARN] Configured toolchain.gcc ("%s", %s) failed version check; falling back to [auto].',
+          [Cfg.GCC, FormatSourceTag(Cfg.GCCSource)]));
+    end
+    else
+      AppendConfigWarning(Result, Format('[WARN] Configured toolchain.gcc ("%s", %s) not found; falling back to [auto].',
+        [Cfg.GCC, FormatSourceTag(Cfg.GCCSource)]));
+  end;
+
+  if not Result.GCCFound then
+  begin
+    {$IFDEF MSWINDOWS}
+    SetLength(CandidatePaths, 0);
+    if Result.MSYS2BinDir <> '' then
+    begin
+      SetLength(CandidatePaths, Length(CandidatePaths) + 1);
+      CandidatePaths[High(CandidatePaths)] := IncludeTrailingPathDelimiter(Result.MSYS2BinDir) + 'gcc.exe';
+    end;
+    if (Cfg.MSYS2Subsystem <> '') and DirectoryExists('C:\msys64\' + Cfg.MSYS2Subsystem + '\bin') then
+    begin
+      SetLength(CandidatePaths, Length(CandidatePaths) + 1);
+      CandidatePaths[High(CandidatePaths)] := 'C:\msys64\' + Cfg.MSYS2Subsystem + '\bin\gcc.exe';
+    end;
+    SetLength(CandidatePaths, Length(CandidatePaths) + 5);
+    CandidatePaths[High(CandidatePaths) - 4] := 'C:\msys64\ucrt64\bin\gcc.exe';
+    CandidatePaths[High(CandidatePaths) - 3] := 'C:\msys64\mingw64\bin\gcc.exe';
+    CandidatePaths[High(CandidatePaths) - 2] := 'C:\msys64\clang64\bin\gcc.exe';
+    CandidatePaths[High(CandidatePaths) - 1] := 'C:\msys2\mingw64\bin\gcc.exe';
+    CandidatePaths[High(CandidatePaths)] := 'gcc.exe';
+    {$ELSE}
+    SetLength(CandidatePaths, 5);
+    CandidatePaths[0] := 'gcc';
+    CandidatePaths[1] := '/usr/bin/gcc';
+    CandidatePaths[2] := '/usr/local/bin/gcc';
+    CandidatePaths[3] := 'clang';
+    CandidatePaths[4] := '/usr/bin/clang';
+    {$ENDIF}
+
+    for P in CandidatePaths do
+    begin
+      if (P = 'gcc.exe') or (P = 'gcc') or (P = 'clang') or FileExists(P) then
+      begin
+        {$IFDEF MSWINDOWS}
+        if not HasConfiguredMsys2 then
+        begin
+          if Pos('msys', LowerCase(P)) > 0 then
+            Result.MSYS2BinDir := ExtractFileDir(P)
+          else
+            Result.MSYS2BinDir := '';
+        end;
+        {$ELSE}
+        Result.MSYS2BinDir := '';
+        {$ENDIF}
+
+        Code := RunCommandCapture(P, '--version', Result.MSYS2BinDir, OutText);
+        // Ignore FPC legacy 2.95 stub
+        if (Code = 0) and (Pos('2.95', OutText) = 0) then
+        begin
+          Result.GCCFound := True;
+          Result.GCCPath := P;
+          if HasConfiguredMsys2 and SameText(ExtractFileDir(P), Result.MSYS2BinDir) then
+            Result.GCCSource := Result.MSYS2Source
+          else
+            Result.GCCSource := 'auto';
+          if Length(OutText) > 60 then
+            Result.GCCVersion := Copy(OutText, 1, Pos(#10, OutText) - 1)
+          else
+            Result.GCCVersion := OutText;
+          Break;
+        end;
       end;
     end;
   end;
 
   // --- 3. Clang Detection (LLVM / WebAssembly wasm32) ---
-  {$IFDEF MSWINDOWS}
-  SetLength(CandidatePaths, 5);
-  CandidatePaths[0] := 'C:\msys64\ucrt64\bin\clang.exe';
-  CandidatePaths[1] := 'C:\msys64\clang64\bin\clang.exe';
-  CandidatePaths[2] := 'C:\tools\msys64\ucrt64\bin\clang.exe';
-  CandidatePaths[3] := 'C:\msys2\ucrt64\bin\clang.exe';
-  CandidatePaths[4] := 'clang.exe';
-  {$ELSE}
-  SetLength(CandidatePaths, 3);
-  CandidatePaths[0] := 'clang';
-  CandidatePaths[1] := '/usr/bin/clang';
-  CandidatePaths[2] := '/usr/local/bin/clang';
-  {$ENDIF}
-
-  for P in CandidatePaths do
+  if Cfg.Clang <> '' then
   begin
-    if (P = 'clang.exe') or (P = 'clang') or FileExists(P) then
+    P := ResolveConfiguredToolExe(Cfg.Clang, [{$IFDEF MSWINDOWS}'clang.exe'{$ELSE}'clang'{$ENDIF}]);
+    if (P <> '') and (RunCommandCapture(P, '--version', Result.MSYS2BinDir, OutText) = 0) then
     begin
-      Code := RunCommandCapture(P, '--version', Result.MSYS2BinDir, OutText);
-      if Code = 0 then
+      Result.ClangFound := True;
+      Result.ClangPath := P;
+      Result.ClangSource := Cfg.ClangSource;
+      if Pos(#10, OutText) > 0 then
+        Result.ClangVersion := Trim(Copy(OutText, 1, Pos(#10, OutText) - 1))
+      else
+        Result.ClangVersion := Trim(OutText);
+    end
+    else
+      AppendConfigWarning(Result, Format('[WARN] Configured toolchain.clang ("%s", %s) not found or invalid; falling back to [auto].',
+        [Cfg.Clang, FormatSourceTag(Cfg.ClangSource)]));
+  end;
+
+  if not Result.ClangFound then
+  begin
+    {$IFDEF MSWINDOWS}
+    SetLength(CandidatePaths, 0);
+    if Result.MSYS2BinDir <> '' then
+    begin
+      SetLength(CandidatePaths, 1);
+      CandidatePaths[0] := IncludeTrailingPathDelimiter(Result.MSYS2BinDir) + 'clang.exe';
+    end;
+    SetLength(CandidatePaths, Length(CandidatePaths) + 5);
+    CandidatePaths[High(CandidatePaths) - 4] := 'C:\msys64\ucrt64\bin\clang.exe';
+    CandidatePaths[High(CandidatePaths) - 3] := 'C:\msys64\clang64\bin\clang.exe';
+    CandidatePaths[High(CandidatePaths) - 2] := 'C:\tools\msys64\ucrt64\bin\clang.exe';
+    CandidatePaths[High(CandidatePaths) - 1] := 'C:\msys2\ucrt64\bin\clang.exe';
+    CandidatePaths[High(CandidatePaths)] := 'clang.exe';
+    {$ELSE}
+    SetLength(CandidatePaths, 3);
+    CandidatePaths[0] := 'clang';
+    CandidatePaths[1] := '/usr/bin/clang';
+    CandidatePaths[2] := '/usr/local/bin/clang';
+    {$ENDIF}
+
+    for P in CandidatePaths do
+    begin
+      if (P = 'clang.exe') or (P = 'clang') or FileExists(P) then
       begin
-        Result.ClangFound := True;
-        Result.ClangPath := P;
-        if Pos(#10, OutText) > 0 then
-          Result.ClangVersion := Trim(Copy(OutText, 1, Pos(#10, OutText) - 1))
-        else
-          Result.ClangVersion := Trim(OutText);
-        Break;
+        Code := RunCommandCapture(P, '--version', Result.MSYS2BinDir, OutText);
+        if Code = 0 then
+        begin
+          Result.ClangFound := True;
+          Result.ClangPath := P;
+          if HasConfiguredMsys2 and SameText(ExtractFileDir(P), Result.MSYS2BinDir) then
+            Result.ClangSource := Result.MSYS2Source
+          else
+            Result.ClangSource := 'auto';
+          if Pos(#10, OutText) > 0 then
+            Result.ClangVersion := Trim(Copy(OutText, 1, Pos(#10, OutText) - 1))
+          else
+            Result.ClangVersion := Trim(OutText);
+          Break;
+        end;
       end;
     end;
   end;
 
   // --- 4. Pas2JS Detection (Free Pascal Web JavaScript Compiler) ---
-  {$IFDEF MSWINDOWS}
-  SetLength(CandidatePaths, 4);
-  CandidatePaths[0] := 'C:\ComponenteLazarus\pas2js-win64-x86_64-3.2.0\bin\pas2js.exe';
-  CandidatePaths[1] := 'C:\lazarus\fpc\3.2.2\bin\x86_64-win64\pas2js.exe';
-  CandidatePaths[2] := 'C:\LazarusTrunk_FPC_3.3.1_Fresnel\fpcsrc\utils\pas2js\pas2js.exe';
-  CandidatePaths[3] := 'pas2js.exe';
-  {$ELSE}
-  SetLength(CandidatePaths, 3);
-  CandidatePaths[0] := 'pas2js';
-  CandidatePaths[1] := '/usr/bin/pas2js';
-  CandidatePaths[2] := '/usr/local/bin/pas2js';
-  {$ENDIF}
-
-  for P in CandidatePaths do
+  if Cfg.Pas2JS <> '' then
   begin
-    if (P = 'pas2js.exe') or (P = 'pas2js') or FileExists(P) then
+    P := ResolveConfiguredPas2JsExe(Cfg.Pas2JS);
+    if (P <> '') and (RunCommandCapture(P, '-iV', '', OutText) = 0) then
     begin
-      Code := RunCommandCapture(P, '-iV', '', OutText);
-      if Code = 0 then
+      Result.Pas2JSFound := True;
+      Result.Pas2JSPath := P;
+      Result.Pas2JSVersion := Trim(OutText);
+      Result.Pas2JSSource := Cfg.Pas2JSSource;
+    end
+    else
+      AppendConfigWarning(Result, Format('[WARN] Configured toolchain.pas2js ("%s", %s) not found or invalid; falling back to [auto].',
+        [Cfg.Pas2JS, FormatSourceTag(Cfg.Pas2JSSource)]));
+  end;
+
+  if not Result.Pas2JSFound then
+  begin
+    {$IFDEF MSWINDOWS}
+    PasFpcSibling := '';
+    if Result.FPCFound and (ExtractFileDir(Result.FPCPath) <> '') then
+      PasFpcSibling := IncludeTrailingPathDelimiter(ExtractFileDir(Result.FPCPath)) + 'pas2js.exe';
+    SetLength(CandidatePaths, 3);
+    CandidatePaths[0] := 'pas2js.exe';
+    CandidatePaths[1] := PasFpcSibling;
+    CandidatePaths[2] := 'C:\lazarus\fpc\3.2.2\bin\x86_64-win64\pas2js.exe';
+    {$ELSE}
+    PasFpcSibling := '';
+    if Result.FPCFound and (ExtractFileDir(Result.FPCPath) <> '') then
+      PasFpcSibling := IncludeTrailingPathDelimiter(ExtractFileDir(Result.FPCPath)) + 'pas2js';
+    SetLength(CandidatePaths, 4);
+    CandidatePaths[0] := 'pas2js';
+    CandidatePaths[1] := PasFpcSibling;
+    CandidatePaths[2] := '/usr/bin/pas2js';
+    CandidatePaths[3] := '/usr/local/bin/pas2js';
+    {$ENDIF}
+
+    for P in CandidatePaths do
+    begin
+      if (P = 'pas2js.exe') or (P = 'pas2js') or ((P <> '') and FileExists(P)) then
       begin
-        Result.Pas2JSFound := True;
-        Result.Pas2JSPath := P;
-        Result.Pas2JSVersion := Trim(OutText);
-        Break;
+        Code := RunCommandCapture(P, '-iV', '', OutText);
+        if Code = 0 then
+        begin
+          Result.Pas2JSFound := True;
+          Result.Pas2JSPath := P;
+          Result.Pas2JSVersion := Trim(OutText);
+          Result.Pas2JSSource := 'auto';
+          Break;
+        end;
       end;
     end;
   end;
@@ -867,9 +1226,13 @@ begin
   {$IFDEF MSWINDOWS}
   if Result.MSYS2BinDir <> '' then
   begin
+    if Result.MSYS2Source = '' then
+      Result.MSYS2Source := 'auto';
     P := ExcludeTrailingPathDelimiter(Result.MSYS2BinDir);
-    Result.MSYS2Subsystem := LowerCase(ExtractFileName(ExtractFileDir(P)));
-    Result.MSYS2RootDir := ExtractFileDir(ExtractFileDir(P));
+    if Result.MSYS2Subsystem = '' then
+      Result.MSYS2Subsystem := LowerCase(ExtractFileName(ExtractFileDir(P)));
+    if Result.MSYS2RootDir = '' then
+      Result.MSYS2RootDir := ExtractFileDir(ExtractFileDir(P));
     if FileExists(Result.MSYS2RootDir + '\usr\bin\pacman.exe') then
     begin
       Result.PacmanFound := True;
@@ -1047,16 +1410,19 @@ begin
       end;
   end;
 
-  P := Trim(SysUtils.GetEnvironmentVariable('ZIG_EXE'));
-  if (P <> '') and FileExists(P) then
+  if Cfg.Zig <> '' then
   begin
-    Code := RunCommandCapture(P, 'version', '', OutText);
-    if Code = 0 then
+    P := ResolveConfiguredToolExe(Cfg.Zig, [{$IFDEF MSWINDOWS}'zig.exe'{$ELSE}'zig'{$ENDIF}]);
+    if (P <> '') and (RunCommandCapture(P, 'version', Result.MSYS2BinDir, OutText) = 0) then
     begin
       Result.ZigFound := True;
       Result.ZigPath := P;
       Result.ZigVersion := Trim(OutText);
-    end;
+      Result.ZigSource := Cfg.ZigSource;
+    end
+    else
+      AppendConfigWarning(Result, Format('[WARN] Configured toolchain.zig ("%s", %s) not found or invalid; falling back to [auto].',
+        [Cfg.Zig, FormatSourceTag(Cfg.ZigSource)]));
   end;
   if not Result.ZigFound then
   begin
@@ -1088,22 +1454,26 @@ begin
           Result.ZigFound := True;
           Result.ZigPath := P;
           Result.ZigVersion := Trim(OutText);
+          Result.ZigSource := 'auto';
           Break;
         end;
       end;
     end;
   end;
 
-  P := Trim(SysUtils.GetEnvironmentVariable('DOCKER_EXE'));
-  if (P <> '') and FileExists(P) then
+  if Cfg.Docker <> '' then
   begin
-    Code := RunCommandCapture(P, '--version', '', OutText);
-    if Code = 0 then
+    P := ResolveConfiguredToolExe(Cfg.Docker, [{$IFDEF MSWINDOWS}'docker.exe', 'podman.exe'{$ELSE}'docker', 'podman'{$ENDIF}]);
+    if (P <> '') and (RunCommandCapture(P, '--version', '', OutText) = 0) then
     begin
       Result.DockerFound := True;
       Result.DockerPath := P;
       Result.DockerVersion := Trim(OutText);
-    end;
+      Result.DockerSource := Cfg.DockerSource;
+    end
+    else
+      AppendConfigWarning(Result, Format('[WARN] Configured toolchain.docker ("%s", %s) not found or invalid; falling back to [auto].',
+        [Cfg.Docker, FormatSourceTag(Cfg.DockerSource)]));
   end;
   if not Result.DockerFound then
   begin
@@ -1123,23 +1493,29 @@ begin
         Result.DockerFound := True;
         Result.DockerPath := P;
         Result.DockerVersion := Trim(OutText);
+        Result.DockerSource := 'auto';
         Break;
       end;
     end;
   end;
 
-  // --- 7. vcpkg Detection (VCPKG_EXE, VCPKG_ROOT, PATH, standard locations) ---
-  P := Trim(SysUtils.GetEnvironmentVariable('VCPKG_EXE'));
+  // --- 8. vcpkg Detection (cfg, VCPKG_EXE, VCPKG_ROOT, PATH, standard locations) ---
   VcpkgRootEnv := ExcludeTrailingPathDelimiter(Trim(SysUtils.GetEnvironmentVariable('VCPKG_ROOT')));
-  if (P <> '') and FileExists(P) then
+  if Cfg.Vcpkg <> '' then
   begin
-    Code := RunCommandCapture(P, 'version', '', OutText);
-    if Code = 0 then
+    P := ResolveConfiguredToolExe(Cfg.Vcpkg, [{$IFDEF MSWINDOWS}'vcpkg.exe'{$ELSE}'vcpkg'{$ENDIF}]);
+    if (P <> '') and (RunCommandCapture(P, 'version', '', OutText) = 0) then
     begin
       Result.VcpkgFound := True;
-      Result.VcpkgPath := ExpandFileName(P);
+      Result.VcpkgPath := P;
       Result.VcpkgVersion := Trim(OutText);
-    end;
+      Result.VcpkgSource := Cfg.VcpkgSource;
+      if DirectoryExists(Cfg.Vcpkg) then
+        VcpkgRootEnv := ExcludeTrailingPathDelimiter(ExpandFileName(Cfg.Vcpkg));
+    end
+    else
+      AppendConfigWarning(Result, Format('[WARN] Configured toolchain.vcpkg ("%s", %s) not found or invalid; falling back to [auto].',
+        [Cfg.Vcpkg, FormatSourceTag(Cfg.VcpkgSource)]));
   end;
   if not Result.VcpkgFound then
   begin
@@ -1176,6 +1552,7 @@ begin
           Result.VcpkgFound := True;
           Result.VcpkgPath := ExpandFileName(P);
           Result.VcpkgVersion := Trim(OutText);
+          Result.VcpkgSource := 'auto';
           Break;
         end;
       end;
@@ -2407,10 +2784,22 @@ begin
 
   Info := DetectToolchain;
 
+  if Info.GlobalConfigPath <> '' then
+    WriteLn('Global Config  : ', Info.GlobalConfigPath);
+  if Info.ProjectConfigPath <> '' then
+    WriteLn('Project Config : ', Info.ProjectConfigPath);
+  if Info.ConfigWarnings <> '' then
+  begin
+    WriteLn('');
+    WriteLn(Info.ConfigWarnings);
+  end;
+  if (Info.GlobalConfigPath <> '') or (Info.ProjectConfigPath <> '') or (Info.ConfigWarnings <> '') then
+    WriteLn('');
+
   // FPC Report
   if Info.FPCFound then
   begin
-    WriteLn('[OK] Free Pascal (FPC) Found:');
+    WriteLn(Format('[OK] Free Pascal (FPC) Found %s:', [FormatSourceTag(Info.FPCSource)]));
     WriteLn('     Path    : ', Info.FPCPath);
     WriteLn('     Version : ', Info.FPCVersion);
   end
@@ -2430,14 +2819,14 @@ begin
   if Info.GCCFound then
   begin
     {$IFDEF MSWINDOWS}
-    WriteLn('[OK] C Compiler (GCC / MSYS2) Found:');
+    WriteLn(Format('[OK] C Compiler (GCC / MSYS2) Found %s:', [FormatSourceTag(Info.GCCSource)]));
     {$ELSE}
-    WriteLn('[OK] C Compiler (GCC) Found:');
+    WriteLn(Format('[OK] C Compiler (GCC) Found %s:', [FormatSourceTag(Info.GCCSource)]));
     {$ENDIF}
     WriteLn('     Path    : ', Info.GCCPath);
     WriteLn('     Version : ', Trim(Info.GCCVersion));
     if Info.MSYS2BinDir <> '' then
-      WriteLn(Format('     Env     : Active MSYS2 %s (%s)', [UpperCase(Info.MSYS2Subsystem), Info.MSYS2BinDir]));
+      WriteLn(Format('     Env     : Active MSYS2 %s (%s) %s', [UpperCase(Info.MSYS2Subsystem), Info.MSYS2BinDir, FormatSourceTag(Info.MSYS2Source)]));
     if Info.PkgConfigFound then
       WriteLn('     pkg-cfg : ', Info.PkgConfigPath)
     else
@@ -2463,7 +2852,7 @@ begin
   // Clang (LLVM / Wasm) Report
   if Info.ClangFound then
   begin
-    WriteLn('[OK] Clang Compiler (LLVM / WebAssembly) Found:');
+    WriteLn(Format('[OK] Clang Compiler (LLVM / WebAssembly) Found %s:', [FormatSourceTag(Info.ClangSource)]));
     WriteLn('     Path    : ', Info.ClangPath);
     WriteLn('     Version : ', Trim(Info.ClangVersion));
     WriteLn('     Support : Native x86_64 and WebAssembly (wasm32)');
@@ -2482,7 +2871,7 @@ begin
   // Pas2JS (JavaScript) Report
   if Info.Pas2JSFound then
   begin
-    WriteLn('[OK] Pas2JS Compiler (Free Pascal JavaScript) Found:');
+    WriteLn(Format('[OK] Pas2JS Compiler (Free Pascal JavaScript) Found %s:', [FormatSourceTag(Info.Pas2JSSource)]));
     WriteLn('     Path    : ', Info.Pas2JSPath);
     WriteLn('     Version : ', Trim(Info.Pas2JSVersion));
     WriteLn('     Support : Web JavaScript (ECMAScript 5/6)');
@@ -2491,6 +2880,7 @@ begin
   begin
     WriteLn('[WARNING] Pas2JS not detected on the system.');
     WriteLn('          Required for JavaScript generation (--target=js).');
+    WriteLn('          Tip: delsafec config set toolchain.pas2js "<path>"');
   end;
 
   WriteLn('');
@@ -2507,19 +2897,19 @@ begin
     WriteLn('     Laz OPM : ', Info.LazarusOpmDir);
   if Info.VcpkgFound then
   begin
-    WriteLn(Format('     vcpkg   : %s (%s)', [Info.VcpkgPath, Info.VcpkgVersion]));
+    WriteLn(Format('     vcpkg   : %s (%s) %s', [Info.VcpkgPath, Info.VcpkgVersion, FormatSourceTag(Info.VcpkgSource)]));
     if Info.VcpkgInstalledDir <> '' then
       WriteLn(Format('     vcpkgDir: %s (triplet: %s)', [Info.VcpkgInstalledDir, Info.VcpkgTriplet]))
     else
       WriteLn(Format('     vcpkgDir: <none installed> (default triplet: %s)', [Info.VcpkgTriplet]));
   end
   else
-    WriteLn('     vcpkg   : not found (optional: install vcpkg or set VCPKG_ROOT)');
+    WriteLn('     vcpkg   : not found (optional: install vcpkg or configure toolchain.vcpkg)');
 
   WriteLn('');
   WriteLn('[INFO] Cross-Compilation Toolchains (--os / --arch / --target-triple):');
   if Info.ZigFound then
-    WriteLn(Format('     zig cc  : %s (%s)', [Info.ZigPath, Info.ZigVersion]))
+    WriteLn(Format('     zig cc  : %s (%s) %s', [Info.ZigPath, Info.ZigVersion, FormatSourceTag(Info.ZigSource)]))
   else
     WriteLn('     zig cc  : not found (recommended for zero-sysroot Linux cross-builds: winget install zig.zig)');
   if Info.ClangFound and Info.LLDFound then
@@ -2527,7 +2917,7 @@ begin
   else if Info.ClangFound then
     WriteLn(Format('     clang   : %s (use --freestanding or --sysroot=<dir>)', [Info.ClangPath]));
   if Info.DockerFound then
-    WriteLn(Format('     docker  : %s (%s)', [Info.DockerPath, Info.DockerVersion]))
+    WriteLn(Format('     docker  : %s (%s) %s', [Info.DockerPath, Info.DockerVersion, FormatSourceTag(Info.DockerSource)]))
   else
     WriteLn('     docker  : not found');
 
@@ -2541,6 +2931,425 @@ begin
   else
     WriteLn('Overall Status: Attention! No native compiler configured.');
   WriteLn('--------------------------------------------------------');
+end;
+
+procedure PrintConfigHelp;
+begin
+  WriteLn('Usage: delsafec config <subcommand> [args] [--project] [--force]');
+  WriteLn('');
+  WriteLn('Manage DelSafe global (~/.delsafe/config.json) and project (delsafe.json) settings.');
+  WriteLn('');
+  WriteLn('Subcommands:');
+  WriteLn('  (none), list, show           List configured keys, effective values, and provenance');
+  WriteLn('  get <key>                    Print the effective configured value (or <auto>)');
+  WriteLn('  set <key> <val> [--project]  Validate and save a configuration value');
+  WriteLn('  unset <key> [--project]      Remove an override and revert to fallback / auto-detect');
+  WriteLn('  path [--project]             Print the active global or project config file path');
+  WriteLn('');
+  WriteLn('Supported Keys:');
+  WriteLn('  channel                      stable | nightly (global only)');
+  WriteLn('  toolchain.fpc                FPC root dir, bin dir, or fpc executable');
+  WriteLn('  toolchain.pas2js             Pas2JS root dir, bin dir, or pas2js executable');
+  WriteLn('  toolchain.msys2              MSYS2 root dir (e.g. C:\msys64), subsystem, or bin dir');
+  WriteLn('  toolchain.msys2_subsystem    ucrt64 | mingw64 | clang64 | mingw32');
+  WriteLn('  toolchain.gcc                GCC executable or bin/root dir');
+  WriteLn('  toolchain.clang              Clang executable or bin/root dir');
+  WriteLn('  toolchain.zig                Zig executable or root dir');
+  WriteLn('  toolchain.docker             Docker/Podman executable or root dir');
+  WriteLn('  toolchain.vcpkg              vcpkg root dir or executable');
+  WriteLn('');
+  WriteLn('Precedence: env (DELSAFE_*) > project (delsafe.json) > global (~/.delsafe/config.json) > auto');
+  WriteLn('Use --force with "set" to save a path even if binary probing fails.');
+end;
+
+function ValidateConfiguredPathKey(const CanonKey, ExpandedPath: string; out ResolvedBin, DetectedVer, ErrMsg: string): Boolean;
+var
+  OutText, TmpRoot, TmpSub, VerFlag: string;
+begin
+  Result := False;
+  ResolvedBin := '';
+  DetectedVer := '';
+  ErrMsg := '';
+
+  if CanonKey = 'fpc' then
+  begin
+    ResolvedBin := ResolveConfiguredFpcExe(ExpandedPath);
+    if ResolvedBin = '' then
+      ErrMsg := Format('Could not locate Free Pascal (fpc) executable inside "%s".', [ExpandedPath])
+    else if RunCommandCapture(ResolvedBin, '-iV', '', OutText) = 0 then
+    begin
+      DetectedVer := Trim(OutText);
+      Result := True;
+    end
+    else
+      ErrMsg := Format('Executable "%s" failed "fpc -iV".', [ResolvedBin]);
+  end
+  else if CanonKey = 'pas2js' then
+  begin
+    ResolvedBin := ResolveConfiguredPas2JsExe(ExpandedPath);
+    if ResolvedBin = '' then
+      ErrMsg := Format('Could not locate pas2js executable inside "%s".', [ExpandedPath])
+    else if RunCommandCapture(ResolvedBin, '-iV', '', OutText) = 0 then
+    begin
+      DetectedVer := Trim(OutText);
+      Result := True;
+    end
+    else
+      ErrMsg := Format('Executable "%s" failed "pas2js -iV".', [ResolvedBin]);
+  end
+  else if CanonKey = 'msys2' then
+  begin
+    ResolvedBin := ResolveConfiguredMsys2BinDir(ExpandedPath, '', TmpRoot, TmpSub);
+    if ResolvedBin = '' then
+      ErrMsg := Format('Could not locate an MSYS2 subsystem bin directory (gcc/clang/pkg-config) inside "%s".', [ExpandedPath])
+    else
+    begin
+      DetectedVer := UpperCase(TmpSub);
+      Result := True;
+    end;
+  end
+  else
+  begin
+    if CanonKey = 'gcc' then
+    begin
+      ResolvedBin := ResolveConfiguredToolExe(ExpandedPath, [{$IFDEF MSWINDOWS}'gcc.exe'{$ELSE}'gcc'{$ENDIF}]);
+      VerFlag := '--version';
+    end
+    else if CanonKey = 'clang' then
+    begin
+      ResolvedBin := ResolveConfiguredToolExe(ExpandedPath, [{$IFDEF MSWINDOWS}'clang.exe'{$ELSE}'clang'{$ENDIF}]);
+      VerFlag := '--version';
+    end
+    else if CanonKey = 'zig' then
+    begin
+      ResolvedBin := ResolveConfiguredToolExe(ExpandedPath, [{$IFDEF MSWINDOWS}'zig.exe'{$ELSE}'zig'{$ENDIF}]);
+      VerFlag := 'version';
+    end
+    else if CanonKey = 'docker' then
+    begin
+      ResolvedBin := ResolveConfiguredToolExe(ExpandedPath, [{$IFDEF MSWINDOWS}'docker.exe', 'podman.exe'{$ELSE}'docker', 'podman'{$ENDIF}]);
+      VerFlag := '--version';
+    end
+    else if CanonKey = 'vcpkg' then
+    begin
+      ResolvedBin := ResolveConfiguredToolExe(ExpandedPath, [{$IFDEF MSWINDOWS}'vcpkg.exe'{$ELSE}'vcpkg'{$ENDIF}]);
+      VerFlag := 'version';
+    end;
+
+    if ResolvedBin = '' then
+      ErrMsg := Format('Could not locate executable for toolchain.%s inside "%s".', [CanonKey, ExpandedPath])
+    else if RunCommandCapture(ResolvedBin, VerFlag, ExtractFileDir(ResolvedBin), OutText) = 0 then
+    begin
+      if (CanonKey = 'gcc') and (Pos('2.95', OutText) > 0) then
+        ErrMsg := Format('"%s" appears to be legacy FPC 2.95 gcc stub, not modern GCC.', [ResolvedBin])
+      else
+      begin
+        if Pos(#10, OutText) > 0 then
+          DetectedVer := Trim(Copy(OutText, 1, Pos(#10, OutText) - 1))
+        else
+          DetectedVer := Trim(OutText);
+        Result := True;
+      end;
+    end
+    else
+      ErrMsg := Format('Executable "%s" failed "%s".', [ResolvedBin, VerFlag]);
+  end;
+end;
+
+function HandleConfigCommand(Args: TStrings): Integer;
+const
+  TOOL_KEYS: array[0..8] of string = (
+    'fpc', 'pas2js', 'msys2', 'msys2_subsystem', 'gcc', 'clang', 'zig', 'docker', 'vcpkg'
+  );
+var
+  Positional: TStringList;
+  I: Integer;
+  A, SubCmd, KeyArg, ValArg, CanonKey, TargetFile, BaseDir, ExpandedVal: string;
+  ResolvedBin, DetectedVer, ErrMsg, ChanVal, ChanSrc, ValStr, SrcStr, ResolvedPath: string;
+  ProjectMode, ForceMode, HelpMode: Boolean;
+  Cfg: TConfiguredToolchain;
+  Info: TToolchainInfo;
+  SubNorm: string;
+begin
+  Result := 0;
+  ProjectMode := False;
+  ForceMode := False;
+  HelpMode := False;
+  Positional := TStringList.Create;
+  try
+    if Assigned(Args) then
+    begin
+      for I := 0 to Args.Count - 1 do
+      begin
+        A := Trim(Args[I]);
+        if A = '' then Continue;
+        if (A = '--project') or (A = '-p') then
+          ProjectMode := True
+        else if A = '--force' then
+          ForceMode := True
+        else if (A = '--help') or (A = '-h') or SameText(A, 'help') then
+          HelpMode := True
+        else
+          Positional.Add(A);
+      end;
+    end;
+
+    if HelpMode then
+    begin
+      PrintConfigHelp;
+      Exit(0);
+    end;
+
+    if Positional.Count = 0 then
+      SubCmd := 'list'
+    else
+      SubCmd := LowerCase(Positional[0]);
+
+    if Positional.Count >= 2 then KeyArg := Positional[1] else KeyArg := '';
+    if Positional.Count >= 3 then ValArg := Positional[2] else ValArg := '';
+
+    if SubCmd = 'path' then
+    begin
+      if ProjectMode then
+      begin
+        TargetFile := FindNearestProjectManifest;
+        if TargetFile = '' then
+        begin
+          WriteLn(ErrOutput, 'Error: No delsafe.json found in the current directory or parent directories.');
+          Exit(1);
+        end;
+        WriteLn(TargetFile);
+      end
+      else
+      begin
+        TargetFile := GetDelSafeConfigFilePath;
+        if TargetFile = '' then
+        begin
+          WriteLn(ErrOutput, 'Error: Could not resolve global DelSafe configuration path.');
+          Exit(1);
+        end;
+        WriteLn(TargetFile);
+      end;
+      Exit(0);
+    end
+    else if (SubCmd = 'list') or (SubCmd = 'show') then
+    begin
+      Cfg := LoadEffectiveToolchainConfig;
+      Info := DetectToolchain;
+      ChanVal := ReadGlobalChannelSetting(ChanSrc);
+
+      WriteLn('--------------------------------------------------------');
+      WriteLn('  DelSafe Configuration (delsafec config)');
+      WriteLn('--------------------------------------------------------');
+      WriteLn('Global config  : ', Cfg.GlobalConfigPath);
+      if Cfg.ProjectConfigPath <> '' then
+        WriteLn('Project config : ', Cfg.ProjectConfigPath);
+      if Cfg.WorkspaceConfigPath <> '' then
+        WriteLn('Workspace cfg  : ', Cfg.WorkspaceConfigPath);
+      if Info.ConfigWarnings <> '' then
+      begin
+        WriteLn('');
+        WriteLn(Info.ConfigWarnings);
+      end;
+      WriteLn('');
+      WriteLn(Format('  %-28s = %-36s (%s)', ['channel', ChanVal, ChanSrc]));
+      for I := 0 to High(TOOL_KEYS) do
+      begin
+        CanonKey := TOOL_KEYS[I];
+        ValStr := GetToolchainKeyValue(Cfg, CanonKey, SrcStr);
+        ResolvedPath := '';
+        if CanonKey = 'fpc' then begin if Info.FPCFound then ResolvedPath := Info.FPCPath; end
+        else if CanonKey = 'pas2js' then begin if Info.Pas2JSFound then ResolvedPath := Info.Pas2JSPath; end
+        else if CanonKey = 'msys2' then begin ResolvedPath := Info.MSYS2BinDir; end
+        else if CanonKey = 'msys2_subsystem' then begin ResolvedPath := Info.MSYS2Subsystem; end
+        else if CanonKey = 'gcc' then begin if Info.GCCFound then ResolvedPath := Info.GCCPath; end
+        else if CanonKey = 'clang' then begin if Info.ClangFound then ResolvedPath := Info.ClangPath; end
+        else if CanonKey = 'zig' then begin if Info.ZigFound then ResolvedPath := Info.ZigPath; end
+        else if CanonKey = 'docker' then begin if Info.DockerFound then ResolvedPath := Info.DockerPath; end
+        else if CanonKey = 'vcpkg' then begin if Info.VcpkgFound then ResolvedPath := Info.VcpkgPath; end;
+
+        if ValStr = '' then
+        begin
+          if ResolvedPath <> '' then
+            WriteLn(Format('  %-28s = %-36s [auto -> %s]', ['toolchain.' + CanonKey, '<auto>', ResolvedPath]))
+          else
+            WriteLn(Format('  %-28s = %-36s [auto: not found]', ['toolchain.' + CanonKey, '<auto>']));
+        end
+        else
+        begin
+          if ResolvedPath <> '' then
+            WriteLn(Format('  %-28s = %-36s %s -> %s', ['toolchain.' + CanonKey, ValStr, FormatSourceTag(SrcStr), ResolvedPath]))
+          else
+            WriteLn(Format('  %-28s = %-36s %s', ['toolchain.' + CanonKey, ValStr, FormatSourceTag(SrcStr)]));
+        end;
+      end;
+      Exit(0);
+    end
+    else if SubCmd = 'get' then
+    begin
+      if KeyArg = '' then
+      begin
+        WriteLn(ErrOutput, 'Error: Missing configuration key. Usage: delsafec config get <key>');
+        Exit(1);
+      end;
+      if SameText(KeyArg, 'channel') then
+      begin
+        WriteLn(ReadGlobalChannelSetting(ChanSrc));
+        Exit(0);
+      end;
+      if not NormalizeToolchainKey(KeyArg, CanonKey) then
+      begin
+        WriteLn(ErrOutput, Format('Error: Unknown configuration key "%s". Run "delsafec config --help" for valid keys.', [KeyArg]));
+        Exit(1);
+      end;
+      Cfg := LoadEffectiveToolchainConfig;
+      ValStr := GetToolchainKeyValue(Cfg, CanonKey, SrcStr);
+      if ValStr = '' then
+        WriteLn('<auto>')
+      else
+        WriteLn(ValStr);
+      Exit(0);
+    end
+    else if SubCmd = 'set' then
+    begin
+      if (KeyArg = '') or (ValArg = '') then
+      begin
+        WriteLn(ErrOutput, 'Error: Missing key or value. Usage: delsafec config set <key> <value> [--project]');
+        Exit(1);
+      end;
+      if SameText(KeyArg, 'channel') then
+      begin
+        if ProjectMode then
+        begin
+          WriteLn(ErrOutput, 'Error: "channel" is a global setting (~/.delsafe/config.json) and does not support --project.');
+          Exit(1);
+        end;
+        if not SetGlobalChannelSetting(ValArg, ErrMsg) then
+        begin
+          WriteLn(ErrOutput, 'Error: ', ErrMsg);
+          Exit(1);
+        end;
+        WriteLn(Format('[OK] Set channel = %s in %s', [LowerCase(Trim(ValArg)), GetDelSafeConfigFilePath]));
+        Exit(0);
+      end;
+
+      if not NormalizeToolchainKey(KeyArg, CanonKey) then
+      begin
+        WriteLn(ErrOutput, Format('Error: Unknown configuration key "%s". Run "delsafec config --help" for valid keys.', [KeyArg]));
+        Exit(1);
+      end;
+
+      if ProjectMode then
+      begin
+        TargetFile := FindNearestProjectManifest;
+        if TargetFile = '' then
+        begin
+          WriteLn(ErrOutput, 'Error: --project specified, but no delsafe.json was found in current or parent directories.');
+          Exit(1);
+        end;
+        BaseDir := ExtractFileDir(ExpandFileName(TargetFile));
+      end
+      else
+      begin
+        TargetFile := GetDelSafeConfigFilePath;
+        BaseDir := '';
+      end;
+
+      if CanonKey = 'msys2_subsystem' then
+      begin
+        SubNorm := LowerCase(Trim(ValArg));
+        if (not ForceMode) and (SubNorm <> 'ucrt64') and (SubNorm <> 'mingw64') and
+           (SubNorm <> 'clang64') and (SubNorm <> 'mingw32') then
+        begin
+          WriteLn(ErrOutput, Format('Error: Invalid msys2_subsystem "%s". Expected: ucrt64, mingw64, clang64, or mingw32 (or pass --force).', [ValArg]));
+          Exit(1);
+        end;
+        if not SetToolchainConfigKey(TargetFile, CanonKey, SubNorm, ErrMsg) then
+        begin
+          WriteLn(ErrOutput, 'Error: ', ErrMsg);
+          Exit(1);
+        end;
+        WriteLn(Format('[OK] Set toolchain.%s = %s in %s', [CanonKey, SubNorm, TargetFile]));
+        Exit(0);
+      end;
+
+      ExpandedVal := ExpandConfigPathValue(ValArg, BaseDir);
+      if (not ValidateConfiguredPathKey(CanonKey, ExpandedVal, ResolvedBin, DetectedVer, ErrMsg)) and (not ForceMode) then
+      begin
+        WriteLn(ErrOutput, 'Error: ', ErrMsg);
+        WriteLn(ErrOutput, '       Pass --force to save the value without validation.');
+        Exit(1);
+      end;
+
+      if not SetToolchainConfigKey(TargetFile, CanonKey, Trim(ValArg), ErrMsg) then
+      begin
+        WriteLn(ErrOutput, 'Error: ', ErrMsg);
+        Exit(1);
+      end;
+
+      WriteLn(Format('[OK] Set toolchain.%s = "%s" in %s', [CanonKey, Trim(ValArg), TargetFile]));
+      if ResolvedBin <> '' then
+        WriteLn(Format('     Resolved: %s (%s)', [ResolvedBin, DetectedVer]))
+      else if ForceMode then
+        WriteLn('     Note: Saved with --force without verified executable.');
+      Exit(0);
+    end
+    else if SubCmd = 'unset' then
+    begin
+      if KeyArg = '' then
+      begin
+        WriteLn(ErrOutput, 'Error: Missing configuration key. Usage: delsafec config unset <key> [--project]');
+        Exit(1);
+      end;
+      if SameText(KeyArg, 'channel') then
+      begin
+        if ProjectMode then
+        begin
+          WriteLn(ErrOutput, 'Error: "channel" is a global setting and does not support --project.');
+          Exit(1);
+        end;
+        if not SetGlobalChannelSetting('stable', ErrMsg) then
+        begin
+          WriteLn(ErrOutput, 'Error: ', ErrMsg);
+          Exit(1);
+        end;
+        WriteLn('[OK] Reset channel to default ("stable").');
+        Exit(0);
+      end;
+      if not NormalizeToolchainKey(KeyArg, CanonKey) then
+      begin
+        WriteLn(ErrOutput, Format('Error: Unknown configuration key "%s". Run "delsafec config --help" for valid keys.', [KeyArg]));
+        Exit(1);
+      end;
+      if ProjectMode then
+      begin
+        TargetFile := FindNearestProjectManifest;
+        if TargetFile = '' then
+        begin
+          WriteLn(ErrOutput, 'Error: --project specified, but no delsafe.json was found in current or parent directories.');
+          Exit(1);
+        end;
+      end
+      else
+        TargetFile := GetDelSafeConfigFilePath;
+
+      if not UnsetToolchainConfigKey(TargetFile, CanonKey, ErrMsg) then
+      begin
+        WriteLn(ErrOutput, 'Error: ', ErrMsg);
+        Exit(1);
+      end;
+      WriteLn(Format('[OK] Unset toolchain.%s in %s (will use fallback / auto-detect).', [CanonKey, TargetFile]));
+      Exit(0);
+    end
+    else
+    begin
+      WriteLn(ErrOutput, Format('Error: Unknown config subcommand "%s".', [Positional[0]]));
+      PrintConfigHelp;
+      Exit(1);
+    end;
+  finally
+    Positional.Free;
+  end;
 end;
 
 function CompileWithFPC(const PascalSource, OutExe: string; var OutputLog: string; ReleaseMode: Boolean = False;

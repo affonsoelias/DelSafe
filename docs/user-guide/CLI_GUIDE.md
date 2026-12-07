@@ -270,6 +270,29 @@ DELSAFE_CHANNEL=nightly delsafec upgrade --check
 
 Channel precedence: `--nightly` / `--channel=<name>` CLI flags > `DELSAFE_CHANNEL` environment variable > `~/.delsafe/config.json` > `stable` (default).
 
+### `delsafec config <set | get | unset | list | show | path> [--project] [--force]`
+Configure optional toolchain overrides globally in `~/.delsafe/config.json` (or `DELSAFE_CONFIG_DIR`) or per-project in `delsafe.json` (`"toolchain": { ... }`). Accepted values include toolchain root directories, `bin/` folders, full executable paths, `~/...`, and project-relative paths (e.g., `./vendor/pas2js`):
+```bash
+# Configure global paths (validates executables immediately; pass --force to save without validation)
+delsafec config set toolchain.fpc C:\lazarus
+delsafec config set toolchain.pas2js C:\tools\pas2js --force
+delsafec config set toolchain.msys2 C:\msys64
+delsafec config set toolchain.msys2_subsystem ucrt64
+
+# Override per-project inside delsafe.json (supports relative paths)
+delsafec config set toolchain.pas2js ./vendor/pas2js --project
+
+# Inspect, query, or remove keys
+delsafec config get toolchain.fpc
+delsafec config list
+delsafec config path
+delsafec config unset toolchain.pas2js --project
+```
+
+Supported keys: `toolchain.fpc`, `toolchain.pas2js`, `toolchain.msys2`, `toolchain.msys2_subsystem`, `toolchain.gcc`, `toolchain.clang`, `toolchain.zig`, `toolchain.docker`, `toolchain.vcpkg`.
+
+Toolchain precedence: `env` (`DELSAFE_FPC`/`FPC_EXE`, `DELSAFE_PAS2JS`/`PAS2JS_EXE`, `DELSAFE_MSYS2`/`MSYS2_ROOT`, `DELSAFE_MSYS2_SUBSYSTEM`, `DELSAFE_GCC`/`GCC_EXE`, `DELSAFE_CLANG`/`CLANG_EXE`, `DELSAFE_ZIG`/`ZIG_EXE`, `DELSAFE_DOCKER`/`DOCKER_EXE`, `DELSAFE_VCPKG`/`VCPKG_EXE`/`VCPKG_ROOT`) > nearest `delsafe.json` > workspace `delsafe.json` > `~/.delsafe/config.json` > automatic detection.
+
 ---
 
 ## 2.1 Incremental Compilation & Cache System (`--incremental`)
@@ -596,7 +619,7 @@ Built-in DelSafe package manager:
 ## 5. Language Tooling & Diagnostics
 
 ### `delsafec --doctor`
-Verifies installation, paths, and versions of the DelSafe host and cross-compilation toolchains:
+Verifies installation, paths, versions, and resolution provenance (`[env: ...]`, `[project]`, `[config]`, `[auto]`) of the DelSafe host and cross-compilation toolchains, emitting `[WARN]` fallback notices if any configured path is invalid:
 1. **Free Pascal (`fpc`)**: Native Object Pascal compiler.
 2. **GCC (`gcc`)**: Native C compiler (MSYS2 UCRT64 on Windows, system GCC on Linux/macOS).
 3. **Clang / LLVM (`clang`)**: Native C compiler, WebAssembly (`wasm32`), and cross-target ELF object emitter.

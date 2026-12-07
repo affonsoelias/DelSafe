@@ -637,22 +637,22 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 79: Configurable Toolchain Paths & User/Project Config (`delsafec config`) (Planned)
+### ✅ Phase 79: Configurable Toolchain Paths & User/Project Config (`delsafec config`) (Completed)
 
 > **Goal**: Allow optional user-level (`~/.delsafe/config.json`) and project-level (`delsafe.json`) toolchain path overrides while keeping automatic detection (`FPC`, `Pas2JS`, `MSYS2`, `GCC`, `Clang`, `Zig`, `Docker/Podman`, `vcpkg`) as the zero-config default ahead of `v0.6.0`.
 
-- [ ] **79.1 Unified Global & Project Toolchain Configuration (`uDelSafeConfig.pas`, `uDelSafeProject.pas`, `uDelSafeUpgrade.pas`)**:
-  - Centralize JSON config management over `~/.delsafe/config.json` (preserving `channel`) and optional `"toolchain"` blocks in `delsafe.json` (`fpc`, `pas2js`, `msys2`, `msys2_subsystem`, `gcc`, `clang`, `zig`, `docker`, `vcpkg`), accepting root directories, `bin/` folders, full executable paths, and project-relative paths (e.g., `./vendor/pas2js`) with precedence: `env` > `project (delsafe.json)` > `global (~/.delsafe/config.json)` > `auto-detection`.
-- [ ] **79.2 Smart Directory Resolution, Env Overrides & Cleanup (`uDelSafeToolchain.pas`)**:
-  - Derive `fppkg` and `units` from configured `fpc`, derive `gcc`/`clang`/`pkg-config`/`pacman`/`objdump`/`dlltool`/`ld.lld` from configured `msys2`, add environment variable overrides (`DELSAFE_FPC`/`FPC_EXE`, `DELSAFE_PAS2JS`/`PAS2JS_EXE`, `DELSAFE_MSYS2`/`MSYS2_ROOT`, `DELSAFE_GCC`, `DELSAFE_CLANG`, alongside `ZIG_EXE`, `DOCKER_EXE`, `VCPKG_EXE`/`VCPKG_ROOT`), and remove machine-specific hardcoded `pas2js` paths.
-- [ ] **79.3 `delsafec config` CLI & `--doctor` Provenance Diagnostics (`compiler/delsafec.lpr`, `uDelSafeToolchain.pas`)**:
-  - Add `delsafec config set|unset|list|path [--project]` with immediate binary validation and relative-path support, and upgrade `delsafec --doctor` to report source provenance (`[env]`, `[project]`, `[config]`, `[auto]`) and warn with graceful auto-fallback if a configured path is invalid or missing.
+- [x] **79.1 Unified Global & Project Toolchain Configuration (`uDelSafeConfig.pas`, `uDelSafeProject.pas`, `uDelSafeUpgrade.pas`)**:
+  - Centralize JSON config management over `~/.delsafe/config.json` (preserving `channel`) and optional `"toolchain"` blocks in `delsafe.json` (`fpc`, `pas2js`, `msys2`, `msys2_subsystem`, `gcc`, `clang`, `zig`, `docker`, `vcpkg`), accepting root directories, `bin/` folders, full executable paths, `~/`, and project-relative paths (e.g., `./vendor/pas2js`) with precedence: `env` > `project (delsafe.json)` > `workspace (delsafe.json)` > `global (~/.delsafe/config.json)` > `auto-detection`.
+- [x] **79.2 Smart Directory Resolution, Env Overrides & Cleanup (`uDelSafeToolchain.pas`)**:
+  - Derive `fppkg` and `units` from configured `fpc`, derive `gcc`/`clang`/`pkg-config`/`pacman`/`objdump`/`dlltool`/`ld.lld` from configured `msys2`, add environment variable overrides (`DELSAFE_FPC`/`FPC_EXE`, `DELSAFE_PAS2JS`/`PAS2JS_EXE`, `DELSAFE_MSYS2`/`MSYS2_ROOT`, `DELSAFE_MSYS2_SUBSYSTEM`, `DELSAFE_GCC`, `DELSAFE_CLANG`, alongside `ZIG_EXE`, `DOCKER_EXE`, `VCPKG_EXE`/`VCPKG_ROOT`), and remove machine-specific hardcoded `pas2js` paths.
+- [x] **79.3 `delsafec config` CLI & `--doctor` Provenance Diagnostics (`compiler/delsafec.lpr`, `uDelSafeToolchain.pas`)**:
+  - Add `delsafec config set|get|unset|list|show|path [--project] [--force]` with immediate binary validation and relative-path support, and upgrade `delsafec --doctor` to report source provenance (`[env: ...]`, `[project]`, `[config]`, `[auto]`) and warn with graceful auto-fallback if a configured path is invalid or missing.
 
 ---
 
-### 📋 Phase 80: Standard Library Completion & API Consistency Audit (`v0.7.0` Target) (Planned)
+### 📋 Phase 80: Standard Library Completion & API Consistency Audit (`v0.6.0` Target) (Planned)
 
-> **Goal**: Close the remaining universal standard-library gaps and audit `std/` APIs for consistent ergonomics across the ecosystem.
+> **Goal**: Close the remaining universal standard-library gaps and audit `std/` APIs for consistent ergonomics across the ecosystem ahead of `v0.6.0`.
 
 - [ ] **80.1 Portable Paths & Environment (`std/path.dels`, `std/env.dels`)**:
   - Add cross-platform path manipulation (`Join`, `DirName`, `BaseName`, `Extension`, `Normalize`, `IsAbsolute` handling Windows `\` and POSIX `/`) and typed helpers for environment variables, CWD, and temporary directories.
@@ -665,34 +665,42 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 81: Language & Compiler Edge-Case Polish + Real-World Dogfooding (`v0.8.0` Target) (Planned)
+### 📋 Phase 81: ABI Stability, Compiler Edge-Case Polish & Real-World Dogfooding (`v0.6.0` Target) (Planned)
 
-> **Goal**: Eliminate subtle dual-backend semantic/codegen edge cases uncovered by production systems and full-stack applications.
+> **Goal**: Lock down predictable C/Pascal ABI guarantees, unify internal monad layouts, eliminate dual-backend edge cases, and validate stability on real bare-metal and hosted projects ahead of `v0.6.0`.
 
-- [ ] **81.1 Language & Dual-Backend Edge-Case Hardening**:
-  - Resolve remaining FPC <-> C99 parity and semantic edge cases: fixed-size `array[N] of T` parameter passing semantics in C99 (avoiding C pointer decay or enforcing consistent `Span<T>` / wrapper semantics), case-insensitive type vs. variable shadowing (`ResolveTypeSymbol` vs. `Resolve`), nested generics, closures capturing `impl Drop` values, and `async` edge cases.
-- [ ] **81.2 Real-World Stress Validation (Systems + Web)**:
-  - **Bare-Metal / Systems Dogfooding — Kernel Safira (`C:\Users\Pichau\Documents\Kernel_Safira`)**: Stress-test `--freestanding` mode, zero-libc units, MMIO, interrupts/inline assembly, layout attributes, and bare-metal diagnostics on a real OS kernel.
-  - **Full-Stack Web Dogfooding — Sistema de Agenda no BlaiseVue**: Stress-test Pascal/BlaiseVue `--unit` / `--pascal-helpers` interop, Zephyr backend, `std/datetime`, `std/http`, `std/url`, `std/json`, LSP productivity, and multi-package workspaces in a real scheduling system.
+- [ ] **81.1 Unified Typed `Option<T>` / `Result<T, E>` Representation (`uDelSafeTypeChecker.pas`, `uDelSafeEmitterPascal.pas`, `uDelSafeEmitterC.pas`)**:
+  - Retire legacy `double`-backed `TDelSafeOption` / `DelSafeResult` representations so every `Option<T>` and `Result<T, E>` lowers to a single deterministic, lossless typed struct layout across Free Pascal and C99.
+- [ ] **81.2 Language, FFI Boundary & Dual-Backend Edge-Case Hardening**:
+  - Resolve remaining FPC <-> C99 parity and ABI edge cases: C99 fixed-size `array[N] of T` parameter pointer decay (consistent struct wrapper or explicit `Span<T>` / `var` semantics), case-insensitive type vs. variable shadowing (`ResolveTypeSymbol` vs. `Resolve`), compile-time rejection of non-C-ABI internal types (`map`, capturing closures `fn(...)`, `Task<T>`) on `export cdecl`/`export stdcall`/`extern c` boundaries, plus nested generics, closures capturing `impl Drop` values, and `async` edge cases.
+- [ ] **81.3 Automated ABI Regression Suite & Stability Policy (`tests/abi/`, `docs/technical/ABI_AND_STABILITY.md`)**:
+  - Add automated cross-backend ABI golden tests asserting identical `SizeOf`/`AlignOf`/`OffsetOf`, `@repr(C)`/`packed`/`@align` structs, `union` layouts, `Span<T>`, `cfn`, `emit-header` C99 compliance (`gcc -std=c99 -Wall -Wextra -fsyntax-only`), and `emit pascal --unit` interface snapshots in CI.
+  - Document formal ABI stability tiers (stable public C/Freestanding/Pascal FFI boundaries vs. opaque compiler-internal runtime representations).
+- [ ] **81.4 Real-World Stress Validation (Systems + Web/Interop)**:
+  - **Bare-Metal / Systems Dogfooding — Kernel Safira (`C:\Users\Pichau\Documents\Kernel_Safira`)**: Stress-test `--freestanding` mode, zero-libc units, MMIO, interrupts/inline assembly, layout attributes, and bare-metal diagnostics on a real OS kernel in active development.
+  - **Full-Stack / Pascal Interop Stress Testing (BlaiseVue / Zephyr)**: Stress-test `--unit` / `--pascal-helpers`, Zephyr backend compilation, `std/datetime`, `std/http`, `std/url`, `std/json`, LSP productivity, and multi-package workspaces.
 
 ---
 
-### 📋 Phase 82: Zero-Friction Distribution & Multi-OS Packaging (`v0.9.0` Target) (Planned)
+### 📋 Phase 82: Zero-Friction Distribution & Multi-OS Packaging (`v0.6.0` Target) (Planned)
 
-> **Goal**: Deliver effortless installation, marketplace tooling, and polished cross-platform packaging based on real-world feedback from Phase 81.
+> **Goal**: Deliver effortless installation, marketplace tooling, and polished cross-platform packaging for the `v0.6.0` release.
 
 - [ ] **82.1 Installers, Marketplace & Multi-OS CI Gate**:
   - Provide one-liner install scripts (`winget` / PowerShell on Windows, `curl | sh` on Linux/macOS), publish the `editors/vscode/` extension to the VS Code Marketplace, and keep `test --target=all`, `test --diff`, and sanitizer gates green across Windows, Linux, and macOS.
 - [ ] **82.2 Stability Evaluation (Post-Dogfooding)**:
-  - Review language semantics, `std/` API ergonomics, `delsafe.json`/`delsafe.lock` schemas, and FFI ABI feedback gathered from **Kernel Safira** and **Sistema de Agenda no BlaiseVue** before deciding future stabilization milestones.
+  - Review language semantics, `std/` API ergonomics, `delsafe.json`/`delsafe.lock` schemas, and FFI ABI feedback gathered from **Kernel Safira** and community dogfooding before cutting **`v0.6.0`**.
 
 ---
 
-## 🎯 Pre-1.0 Release Milestones (`v0.6.0` -> `v0.9.0`)
+## 🎯 Target Release: `v0.6.0`
 
-| Release | Target Phases | Focus |
+All remaining planned milestones (**Phases 78–82**) converge into the **`v0.6.0`** release alongside already completed Phases **75–77**:
+
+| Scope | Phases | Focus |
 | :--- | :--- | :--- |
-| **`v0.6.0`** | Phases 75–79 | Production stdlib, LSP/workspaces, deep borrow/lowering safety, ecosystem dogfooding, `delsafec config` |
-| **`v0.7.0`** | Phase 80 | Stdlib completion (`std/path`, `std/env`, `std/url`, `Sort`, `std/random`) & `std/` API consistency audit |
-| **`v0.8.0`** | Phase 81 | Compiler/language edge-case polish & real-world validation (**Kernel Safira** + **Agenda BlaiseVue**) |
-| **`v0.9.0`** | Phase 82 | Zero-friction installers, VS Code Marketplace, multi-OS packaging & post-dogfooding evaluation |
+| **Core, Stdlib, Tooling & Config** | Phases 75–77, 79 *(Done)* | Production stdlib (`bytes`, `crypto`, `process`, `cli`, `log`, `testing`), LSP & workspaces, branch-sensitive borrow flow, static contract/subrange proofs, shared `TDelSafeLowering`, configurable toolchain paths (`delsafec config`) |
+| **Community Ecosystem** | Phase 78 *(Planned)* | Official `delsafe-ecosystem` reference packages (`delsafe-sqlite`, `delsafe-jwt`, `delsafe-raylib`) |
+| **Stdlib Completion & API Audit** | Phase 80 *(Planned)* | `std/path`, `std/env`, `std/url`, `Sort`/`BinarySearch`, `std/random` & `std/` API consistency |
+| **ABI Stability & Real-World Stress** | Phase 81 *(Planned)* | Unified typed monads, FFI boundary guards, ABI golden tests, compiler edge-case polish & **Kernel Safira** validation |
+| **Distribution & Release Readiness** | Phase 82 *(Planned)* | Installers (`winget`/PowerShell, `curl | sh`), VS Code Marketplace, multi-OS CI & `v0.6.0` readiness review |

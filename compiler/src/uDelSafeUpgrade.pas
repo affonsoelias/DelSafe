@@ -6,7 +6,7 @@ interface
 
 uses
   SysUtils, Classes, Process, fpjson, jsonparser,
-  uDelSafeIncremental, uDelSafeRegistry;
+  uDelSafeConfig, uDelSafeIncremental, uDelSafeRegistry;
 
 type
   TUpgradeOptions = record
@@ -247,30 +247,13 @@ begin
 end;
 
 class function TDelSafeUpgrade.GetDelSafeConfigDir: string;
-var
-  HomeDir: string;
 begin
-  {$IFDEF MSWINDOWS}
-  HomeDir := SysUtils.GetEnvironmentVariable('USERPROFILE');
-  if HomeDir = '' then HomeDir := SysUtils.GetEnvironmentVariable('APPDATA');
-  {$ELSE}
-  HomeDir := SysUtils.GetEnvironmentVariable('HOME');
-  {$ENDIF}
-  if HomeDir = '' then
-    Result := ''
-  else
-    Result := IncludeTrailingPathDelimiter(HomeDir) + '.delsafe';
+  Result := uDelSafeConfig.GetDelSafeConfigDir;
 end;
 
 class function TDelSafeUpgrade.GetConfigFilePath: string;
-var
-  ConfigDir: string;
 begin
-  ConfigDir := GetDelSafeConfigDir;
-  if ConfigDir = '' then
-    Result := ''
-  else
-    Result := ConfigDir + PathDelim + 'config.json';
+  Result := uDelSafeConfig.GetDelSafeConfigFilePath;
 end;
 
 class function TDelSafeUpgrade.IsValidChannel(const ChannelName: string): Boolean;
@@ -282,50 +265,8 @@ begin
 end;
 
 class function TDelSafeUpgrade.GetConfiguredChannel(out SourceLabel: string): string;
-var
-  EnvVal, ConfigPath, FileVal: string;
-  SL: TStringList;
-  JSON: TJSONData;
-  Obj: TJSONObject;
 begin
-  Result := 'stable';
-  SourceLabel := 'default';
-
-  EnvVal := LowerCase(Trim(SysUtils.GetEnvironmentVariable('DELSAFE_CHANNEL')));
-  if (EnvVal <> '') and IsValidChannel(EnvVal) then
-  begin
-    Result := EnvVal;
-    SourceLabel := 'env (DELSAFE_CHANNEL)';
-    Exit;
-  end;
-
-  ConfigPath := GetConfigFilePath;
-  if (ConfigPath <> '') and FileExists(ConfigPath) then
-  begin
-    SL := TStringList.Create;
-    JSON := nil;
-    try
-      try
-        SL.LoadFromFile(ConfigPath);
-        JSON := GetJSON(SL.Text);
-        if (JSON <> nil) and (JSON.JSONType = jtObject) then
-        begin
-          Obj := TJSONObject(JSON);
-          FileVal := LowerCase(Trim(Obj.Get('channel', '')));
-          if IsValidChannel(FileVal) then
-          begin
-            Result := FileVal;
-            SourceLabel := ConfigPath;
-          end;
-        end;
-      except
-        // Malformed config.json falls back cleanly to default
-      end;
-    finally
-      JSON.Free;
-      SL.Free;
-    end;
-  end;
+  Result := uDelSafeConfig.ReadGlobalChannelSetting(SourceLabel);
 end;
 
 class function TDelSafeUpgrade.GetConfiguredChannel: string;
@@ -336,82 +277,8 @@ begin
 end;
 
 class function TDelSafeUpgrade.SetConfiguredChannel(const NewChannel: string; out ErrorMsg: string): Boolean;
-var
-  Norm, ConfigDir, ConfigPath: string;
-  SL: TStringList;
-  JSON: TJSONData;
-  Obj: TJSONObject;
-  Idx: Integer;
 begin
-  Result := False;
-  ErrorMsg := '';
-  Norm := LowerCase(Trim(NewChannel));
-
-  if not IsValidChannel(Norm) then
-  begin
-    ErrorMsg := Format('Invalid channel "%s". Valid channels: stable, nightly.', [NewChannel]);
-    Exit;
-  end;
-
-  ConfigDir := GetDelSafeConfigDir;
-  ConfigPath := GetConfigFilePath;
-  if (ConfigDir = '') or (ConfigPath = '') then
-  begin
-    ErrorMsg := 'Could not determine user home directory for ~/.delsafe/config.json.';
-    Exit;
-  end;
-
-  if not ForceDirectories(ConfigDir) then
-  begin
-    ErrorMsg := Format('Could not create configuration directory "%s".', [ConfigDir]);
-    Exit;
-  end;
-
-  Obj := nil;
-  JSON := nil;
-  SL := TStringList.Create;
-  try
-    if FileExists(ConfigPath) then
-    begin
-      try
-        SL.LoadFromFile(ConfigPath);
-        JSON := GetJSON(SL.Text);
-        if (JSON <> nil) and (JSON.JSONType = jtObject) then
-          Obj := TJSONObject(JSON)
-        else
-        begin
-          JSON.Free;
-          JSON := nil;
-        end;
-      except
-        JSON.Free;
-        JSON := nil;
-      end;
-    end;
-
-    if Obj = nil then
-      Obj := TJSONObject.Create;
-
-    Idx := Obj.IndexOfName('channel');
-    if Idx >= 0 then
-      Obj.Delete(Idx);
-    Obj.Add('channel', Norm);
-
-    SL.Text := Obj.FormatJSON;
-    SL.SaveToFile(ConfigPath);
-    Result := True;
-  except
-    on E: Exception do
-    begin
-      ErrorMsg := E.Message;
-      Result := False;
-    end;
-  end;
-  if JSON <> nil then
-    JSON.Free
-  else if Obj <> nil then
-    Obj.Free;
-  SL.Free;
+  Result := uDelSafeConfig.SetGlobalChannelSetting(NewChannel, ErrorMsg);
 end;
 
 class procedure TDelSafeUpgrade.HandleChannelCommand(const Action, Value: string);
