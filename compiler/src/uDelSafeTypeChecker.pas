@@ -4176,6 +4176,55 @@ begin
       Exit('Bool');
     end;
 
+    if Call.Callee = 'ReadFileBytes' then
+    begin
+      if Call.Args.Count <> 1 then
+        Error('E0061', 'Function "ReadFileBytes" expects 1 argument (String)', Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if ArgType <> 'String' then
+        Error('E0308', Format('Function "ReadFileBytes" expects String, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('array of UInt8');
+    end;
+
+    if Call.Callee = 'WriteFileBytes' then
+    begin
+      if Call.Args.Count <> 2 then
+        Error('E0061', 'Function "WriteFileBytes" expects 2 arguments (String, array of UInt8)', Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if ArgType <> 'String' then
+        Error('E0308', Format('First argument to "WriteFileBytes" must be String, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
+      if (not IsDynamicArrayType(ArgType, ElemType)) or ((ElemType <> 'UInt8') and (ElemType <> 'Byte')) then
+        Error('E0308', Format('Second argument to "WriteFileBytes" must be array of UInt8, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('Bool');
+    end;
+
+    if Call.Callee = 'OsRandomBytes' then
+    begin
+      if Call.Args.Count <> 1 then
+        Error('E0061', 'Function "OsRandomBytes" expects 1 argument (count: Int32)', Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if not IsIntegerType(ArgType) and (ArgType <> 'IntLiteral') then
+        Error('E0308', Format('Function "OsRandomBytes" expects integer type, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('array of UInt8');
+    end;
+
+    if Call.Callee = 'ExecProcess' then
+    begin
+      if Call.Args.Count <> 3 then
+        Error('E0061', 'Function "ExecProcess" expects 3 arguments (prog: String, args: array of String, cwd: String)', Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if ArgType <> 'String' then
+        Error('E0308', Format('First argument to "ExecProcess" must be String, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
+      if (not IsDynamicArrayType(ArgType, ElemType)) or (ElemType <> 'String') then
+        Error('E0308', Format('Second argument to "ExecProcess" must be array of String, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[2]).Expr));
+      if ArgType <> 'String' then
+        Error('E0308', Format('Third argument to "ExecProcess" must be String, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('array of String');
+    end;
+
     if (Call.Callee = 'CreateDir') or (Call.Callee = 'RemoveDir') or (Call.Callee = 'DeleteFile') or (Call.Callee = 'DirExists') then
     begin
       if Call.Args.Count <> 1 then
@@ -4444,6 +4493,32 @@ begin
       CheckExpr(TASTCallArg(Call.Args[0]).Expr);
       CheckExpr(TASTCallArg(Call.Args[1]).Expr);
       Exit('Int64');
+    end;
+
+    if Call.Callee = 'SocketSendBytes' then
+    begin
+      if Call.Args.Count <> 2 then
+        Error('E0061', 'Function "SocketSendBytes" expects 2 arguments (Fd: Int32, Data: array of UInt8)', Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if not IsIntegerType(ArgType) and (ArgType <> 'IntLiteral') then
+        Error('E0308', Format('First argument to "SocketSendBytes" must be integer type, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
+      if (not IsDynamicArrayType(ArgType, ElemType)) or ((ElemType <> 'UInt8') and (ElemType <> 'Byte')) then
+        Error('E0308', Format('Second argument to "SocketSendBytes" must be array of UInt8, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('Int32');
+    end;
+
+    if Call.Callee = 'SocketRecvBytes' then
+    begin
+      if Call.Args.Count <> 2 then
+        Error('E0061', 'Function "SocketRecvBytes" expects 2 arguments (Fd: Int32, MaxLen: Int32)', Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if not IsIntegerType(ArgType) and (ArgType <> 'IntLiteral') then
+        Error('E0308', Format('First argument to "SocketRecvBytes" must be integer type, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
+      if not IsIntegerType(ArgType) and (ArgType <> 'IntLiteral') then
+        Error('E0308', Format('Second argument to "SocketRecvBytes" must be integer type, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('array of UInt8');
     end;
 
     if SameText(Call.Callee, 'Free') or SameText(Call.Callee, 'Dispose') then

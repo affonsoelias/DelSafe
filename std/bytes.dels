@@ -1,0 +1,829 @@
+module Bytes;
+
+interface
+
+type
+    ByteBuf = record
+        data: array of UInt8;
+    end record;
+
+    ByteReader = record
+        data: array of UInt8;
+        pos: Int32;
+    end record;
+
+function NewBuf() return ByteBuf;
+function FromBytes(borrow src: array of UInt8) return ByteBuf;
+function FromStr(borrow s: String) return array of UInt8;
+function ToStr(borrow b: array of UInt8) return String;
+function BufLen(borrow buf: ByteBuf) return Int32;
+procedure BufClear(mut borrow buf: ByteBuf);
+function AsBytes(borrow buf: ByteBuf) return array of UInt8;
+
+procedure PutByte(mut borrow buf: ByteBuf; b: UInt8);
+procedure PutBytes(mut borrow buf: ByteBuf; borrow src: array of UInt8);
+procedure PutStr(mut borrow buf: ByteBuf; borrow s: String);
+procedure PutU16BE(mut borrow buf: ByteBuf; v: UInt16);
+procedure PutU16LE(mut borrow buf: ByteBuf; v: UInt16);
+procedure PutU32BE(mut borrow buf: ByteBuf; v: UInt32);
+procedure PutU32LE(mut borrow buf: ByteBuf; v: UInt32);
+procedure PutU64BE(mut borrow buf: ByteBuf; v: UInt64);
+procedure PutU64LE(mut borrow buf: ByteBuf; v: UInt64);
+
+function NewReader(borrow src: array of UInt8) return ByteReader;
+function Remaining(borrow r: ByteReader) return Int32;
+function ReadByte(mut borrow r: ByteReader) return Result<UInt8, String>;
+function ReadExact(mut borrow r: ByteReader; n: Int32) return Result<array of UInt8, String>;
+function ReadU16BE(mut borrow r: ByteReader) return Result<UInt16, String>;
+function ReadU16LE(mut borrow r: ByteReader) return Result<UInt16, String>;
+function ReadU32BE(mut borrow r: ByteReader) return Result<UInt32, String>;
+function ReadU32LE(mut borrow r: ByteReader) return Result<UInt32, String>;
+function ReadU64BE(mut borrow r: ByteReader) return Result<UInt64, String>;
+function ReadU64LE(mut borrow r: ByteReader) return Result<UInt64, String>;
+
+function SpanEquals(a, b: Span<UInt8>) return Bool;
+function SpanToHex(s: Span<UInt8>) return String;
+function SpanReadU16BE(s: Span<UInt8>; off: Int32) return Result<UInt16, String>;
+function SpanReadU32BE(s: Span<UInt8>; off: Int32) return Result<UInt32, String>;
+function SpanReadU32LE(s: Span<UInt8>; off: Int32) return Result<UInt32, String>;
+function SpanReadU64BE(s: Span<UInt8>; off: Int32) return Result<UInt64, String>;
+
+function EqualBytes(borrow a, b: array of UInt8) return Bool;
+function ConstantTimeEqual(borrow a, b: array of UInt8) return Bool;
+function Concat(borrow a, b: array of UInt8) return array of UInt8;
+function SliceBytes(borrow src: array of UInt8; start, count: Int32) return array of UInt8;
+
+function HexEncode(borrow src: array of UInt8) return String;
+function HexDecode(borrow hex: String) return Result<array of UInt8, String>;
+function Base64Encode(borrow src: array of UInt8) return String;
+function Base64Decode(borrow b64: String) return Result<array of UInt8, String>;
+function Base64UrlEncode(borrow src: array of UInt8) return String;
+function Base64UrlDecode(borrow b64: String) return Result<array of UInt8, String>;
+
+implementation
+
+function NewBuf() return ByteBuf is
+var
+    b: array of UInt8;
+begin
+    SetLength(b, 0);
+    return ByteBuf(data: b);
+end NewBuf;
+
+function FromBytes(borrow src: array of UInt8) return ByteBuf is
+var
+    b: array of UInt8;
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow src));
+    SetLength(b, n);
+    i := 0;
+    while i < n do
+        b[i] := src[i];
+        i := i + 1;
+    end while;
+    return ByteBuf(data: b);
+end FromBytes;
+
+function FromStr(borrow s: String) return array of UInt8 is
+var
+    b: array of UInt8;
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow s));
+    SetLength(b, n);
+    i := 0;
+    while i < n do
+        b[i] := UInt8(ByteAt(s, i));
+        i := i + 1;
+    end while;
+    return b;
+end FromStr;
+
+function ToStr(borrow b: array of UInt8) return String is
+var
+    out_s: String;
+    n, i: Int32;
+begin
+    out_s := "";
+    n := Int32(Length(borrow b));
+    i := 0;
+    while i < n do
+        out_s := out_s + CharFromByte(Int32(b[i]));
+        i := i + 1;
+    end while;
+    return out_s;
+end ToStr;
+
+function BufLen(borrow buf: ByteBuf) return Int32 is
+begin
+    return Int32(Length(borrow buf.data));
+end BufLen;
+
+procedure BufClear(mut borrow buf: ByteBuf) is
+begin
+    SetLength(buf.data, 0);
+end BufClear;
+
+function AsBytes(borrow buf: ByteBuf) return array of UInt8 is
+var
+    out_b: array of UInt8;
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow buf.data));
+    SetLength(out_b, n);
+    i := 0;
+    while i < n do
+        out_b[i] := buf.data[i];
+        i := i + 1;
+    end while;
+    return out_b;
+end AsBytes;
+
+procedure PutByte(mut borrow buf: ByteBuf; b: UInt8) is
+begin
+    buf.data.Push(b);
+end PutByte;
+
+procedure PutBytes(mut borrow buf: ByteBuf; borrow src: array of UInt8) is
+var
+    old_n, add_n, i: Int32;
+begin
+    old_n := Int32(Length(borrow buf.data));
+    add_n := Int32(Length(borrow src));
+    if add_n <= 0 then
+        return;
+    end if;
+    SetLength(buf.data, old_n + add_n);
+    i := 0;
+    while i < add_n do
+        buf.data[old_n + i] := src[i];
+        i := i + 1;
+    end while;
+end PutBytes;
+
+procedure PutStr(mut borrow buf: ByteBuf; borrow s: String) is
+var
+    old_n, add_n, i: Int32;
+begin
+    old_n := Int32(Length(borrow buf.data));
+    add_n := Int32(Length(borrow s));
+    if add_n <= 0 then
+        return;
+    end if;
+    SetLength(buf.data, old_n + add_n);
+    i := 0;
+    while i < add_n do
+        buf.data[old_n + i] := UInt8(ByteAt(s, i));
+        i := i + 1;
+    end while;
+end PutStr;
+
+procedure PutU16BE(mut borrow buf: ByteBuf; v: UInt16) is
+var
+    x: UInt32;
+begin
+    x := UInt32(v);
+    buf.data.Push(UInt8((x shr 8) and $FF));
+    buf.data.Push(UInt8(x and $FF));
+end PutU16BE;
+
+procedure PutU16LE(mut borrow buf: ByteBuf; v: UInt16) is
+var
+    x: UInt32;
+begin
+    x := UInt32(v);
+    buf.data.Push(UInt8(x and $FF));
+    buf.data.Push(UInt8((x shr 8) and $FF));
+end PutU16LE;
+
+procedure PutU32BE(mut borrow buf: ByteBuf; v: UInt32) is
+begin
+    buf.data.Push(UInt8((v shr 24) and $FF));
+    buf.data.Push(UInt8((v shr 16) and $FF));
+    buf.data.Push(UInt8((v shr 8) and $FF));
+    buf.data.Push(UInt8(v and $FF));
+end PutU32BE;
+
+procedure PutU32LE(mut borrow buf: ByteBuf; v: UInt32) is
+begin
+    buf.data.Push(UInt8(v and $FF));
+    buf.data.Push(UInt8((v shr 8) and $FF));
+    buf.data.Push(UInt8((v shr 16) and $FF));
+    buf.data.Push(UInt8((v shr 24) and $FF));
+end PutU32LE;
+
+procedure PutU64BE(mut borrow buf: ByteBuf; v: UInt64) is
+begin
+    buf.data.Push(UInt8((v shr 56) and UInt64($FF)));
+    buf.data.Push(UInt8((v shr 48) and UInt64($FF)));
+    buf.data.Push(UInt8((v shr 40) and UInt64($FF)));
+    buf.data.Push(UInt8((v shr 32) and UInt64($FF)));
+    buf.data.Push(UInt8((v shr 24) and UInt64($FF)));
+    buf.data.Push(UInt8((v shr 16) and UInt64($FF)));
+    buf.data.Push(UInt8((v shr 8) and UInt64($FF)));
+    buf.data.Push(UInt8(v and UInt64($FF)));
+end PutU64BE;
+
+procedure PutU64LE(mut borrow buf: ByteBuf; v: UInt64) is
+begin
+    buf.data.Push(UInt8(v and UInt64($FF)));
+    buf.data.Push(UInt8((v shr 8) and UInt64($FF)));
+    buf.data.Push(UInt8((v shr 16) and UInt64($FF)));
+    buf.data.Push(UInt8((v shr 24) and UInt64($FF)));
+    buf.data.Push(UInt8((v shr 32) and UInt64($FF)));
+    buf.data.Push(UInt8((v shr 40) and UInt64($FF)));
+    buf.data.Push(UInt8((v shr 48) and UInt64($FF)));
+    buf.data.Push(UInt8((v shr 56) and UInt64($FF)));
+end PutU64LE;
+
+function NewReader(borrow src: array of UInt8) return ByteReader is
+var
+    b: array of UInt8;
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow src));
+    SetLength(b, n);
+    i := 0;
+    while i < n do
+        b[i] := src[i];
+        i := i + 1;
+    end while;
+    return ByteReader(data: b, pos: 0);
+end NewReader;
+
+function Remaining(borrow r: ByteReader) return Int32 is
+var
+    n: Int32;
+begin
+    n := Int32(Length(borrow r.data));
+    if r.pos >= n then
+        return 0;
+    end if;
+    return n - r.pos;
+end Remaining;
+
+function ReadByte(mut borrow r: ByteReader) return Result<UInt8, String> is
+var
+    val: UInt8;
+begin
+    if Remaining(borrow r) < 1 then
+        return Err("EOF reading UInt8");
+    end if;
+    val := r.data[r.pos];
+    r.pos := r.pos + 1;
+    return Ok(val);
+end ReadByte;
+
+function ReadExact(mut borrow r: ByteReader; n: Int32) return Result<array of UInt8, String> is
+var
+    out_b: array of UInt8;
+    i: Int32;
+begin
+    if n < 0 then
+        return Err("Negative read length");
+    end if;
+    if Remaining(borrow r) < n then
+        return Err("Unexpected EOF in ReadExact");
+    end if;
+    SetLength(out_b, n);
+    i := 0;
+    while i < n do
+        out_b[i] := r.data[r.pos + i];
+        i := i + 1;
+    end while;
+    r.pos := r.pos + n;
+    return Ok(out_b);
+end ReadExact;
+
+function ReadU16BE(mut borrow r: ByteReader) return Result<UInt16, String> is
+var
+    p: Int32;
+    v: UInt16;
+begin
+    if Remaining(borrow r) < 2 then
+        return Err("EOF reading UInt16BE");
+    end if;
+    p := r.pos;
+    v := UInt16((UInt32(r.data[p]) shl 8) or UInt32(r.data[p + 1]));
+    r.pos := p + 2;
+    return Ok(v);
+end ReadU16BE;
+
+function ReadU16LE(mut borrow r: ByteReader) return Result<UInt16, String> is
+var
+    p: Int32;
+    v: UInt16;
+begin
+    if Remaining(borrow r) < 2 then
+        return Err("EOF reading UInt16LE");
+    end if;
+    p := r.pos;
+    v := UInt16(UInt32(r.data[p]) or (UInt32(r.data[p + 1]) shl 8));
+    r.pos := p + 2;
+    return Ok(v);
+end ReadU16LE;
+
+function ReadU32BE(mut borrow r: ByteReader) return Result<UInt32, String> is
+var
+    p: Int32;
+    v: UInt32;
+begin
+    if Remaining(borrow r) < 4 then
+        return Err("EOF reading UInt32BE");
+    end if;
+    p := r.pos;
+    v := (UInt32(r.data[p]) shl 24) or (UInt32(r.data[p + 1]) shl 16) or
+         (UInt32(r.data[p + 2]) shl 8) or UInt32(r.data[p + 3]);
+    r.pos := p + 4;
+    return Ok(v);
+end ReadU32BE;
+
+function ReadU32LE(mut borrow r: ByteReader) return Result<UInt32, String> is
+var
+    p: Int32;
+    v: UInt32;
+begin
+    if Remaining(borrow r) < 4 then
+        return Err("EOF reading UInt32LE");
+    end if;
+    p := r.pos;
+    v := UInt32(r.data[p]) or (UInt32(r.data[p + 1]) shl 8) or
+         (UInt32(r.data[p + 2]) shl 16) or (UInt32(r.data[p + 3]) shl 24);
+    r.pos := p + 4;
+    return Ok(v);
+end ReadU32LE;
+
+function ReadU64BE(mut borrow r: ByteReader) return Result<UInt64, String> is
+var
+    p: Int32;
+    hi, lo: UInt64;
+begin
+    if Remaining(borrow r) < 8 then
+        return Err("EOF reading UInt64BE");
+    end if;
+    p := r.pos;
+    hi := UInt64((UInt32(r.data[p]) shl 24) or (UInt32(r.data[p + 1]) shl 16) or
+                 (UInt32(r.data[p + 2]) shl 8) or UInt32(r.data[p + 3]));
+    lo := UInt64((UInt32(r.data[p + 4]) shl 24) or (UInt32(r.data[p + 5]) shl 16) or
+                 (UInt32(r.data[p + 6]) shl 8) or UInt32(r.data[p + 7]));
+    r.pos := p + 8;
+    return Ok((hi shl 32) or lo);
+end ReadU64BE;
+
+function ReadU64LE(mut borrow r: ByteReader) return Result<UInt64, String> is
+var
+    p: Int32;
+    lo, hi: UInt64;
+begin
+    if Remaining(borrow r) < 8 then
+        return Err("EOF reading UInt64LE");
+    end if;
+    p := r.pos;
+    lo := UInt64(UInt32(r.data[p]) or (UInt32(r.data[p + 1]) shl 8) or
+                 (UInt32(r.data[p + 2]) shl 16) or (UInt32(r.data[p + 3]) shl 24));
+    hi := UInt64(UInt32(r.data[p + 4]) or (UInt32(r.data[p + 5]) shl 8) or
+                 (UInt32(r.data[p + 6]) shl 16) or (UInt32(r.data[p + 7]) shl 24));
+    r.pos := p + 8;
+    return Ok((hi shl 32) or lo);
+end ReadU64LE;
+
+function HexNibbleChar(v: Int32) return String is
+var
+    n: Int32;
+begin
+    n := v and $F;
+    if n < 10 then
+        return CharFromByte(48 + n);
+    end if;
+    return CharFromByte(87 + n);
+end HexNibbleChar;
+
+function ParseHexNibble(ch: Int32) return Int32 is
+begin
+    if (ch >= 48) and (ch <= 57) then
+        return ch - 48;
+    else if (ch >= 97) and (ch <= 102) then
+        return ch - 87;
+    else if (ch >= 65) and (ch <= 70) then
+        return ch - 55;
+    end if;
+    return -1;
+end ParseHexNibble;
+
+function SpanEquals(a, b: Span<UInt8>) return Bool is
+var
+    na, nb, i: Int32;
+begin
+    na := Int32(Length(a));
+    nb := Int32(Length(b));
+    if na <> nb then
+        return false;
+    end if;
+    i := 0;
+    while i < na do
+        if a[i] <> b[i] then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end SpanEquals;
+
+function SpanToHex(s: Span<UInt8>) return String is
+var
+    out_s: String;
+    n, i, v: Int32;
+begin
+    out_s := "";
+    n := Int32(Length(s));
+    i := 0;
+    while i < n do
+        v := Int32(s[i]);
+        out_s := out_s + HexNibbleChar((v shr 4) and $F) + HexNibbleChar(v and $F);
+        i := i + 1;
+    end while;
+    return out_s;
+end SpanToHex;
+
+function SpanReadU16BE(s: Span<UInt8>; off: Int32) return Result<UInt16, String> is
+var
+    n: Int32;
+    v: UInt16;
+begin
+    n := Int32(Length(s));
+    if (off < 0) or ((off + 2) > n) then
+        return Err("SpanReadU16BE out of bounds");
+    end if;
+    v := UInt16((UInt32(s[off]) shl 8) or UInt32(s[off + 1]));
+    return Ok(v);
+end SpanReadU16BE;
+
+function SpanReadU32BE(s: Span<UInt8>; off: Int32) return Result<UInt32, String> is
+var
+    n: Int32;
+    v: UInt32;
+begin
+    n := Int32(Length(s));
+    if (off < 0) or ((off + 4) > n) then
+        return Err("SpanReadU32BE out of bounds");
+    end if;
+    v := (UInt32(s[off]) shl 24) or (UInt32(s[off + 1]) shl 16) or
+         (UInt32(s[off + 2]) shl 8) or UInt32(s[off + 3]);
+    return Ok(v);
+end SpanReadU32BE;
+
+function SpanReadU32LE(s: Span<UInt8>; off: Int32) return Result<UInt32, String> is
+var
+    n: Int32;
+    v: UInt32;
+begin
+    n := Int32(Length(s));
+    if (off < 0) or ((off + 4) > n) then
+        return Err("SpanReadU32LE out of bounds");
+    end if;
+    v := UInt32(s[off]) or (UInt32(s[off + 1]) shl 8) or
+         (UInt32(s[off + 2]) shl 16) or (UInt32(s[off + 3]) shl 24);
+    return Ok(v);
+end SpanReadU32LE;
+
+function SpanReadU64BE(s: Span<UInt8>; off: Int32) return Result<UInt64, String> is
+var
+    n: Int32;
+    hi, lo: UInt64;
+begin
+    n := Int32(Length(s));
+    if (off < 0) or ((off + 8) > n) then
+        return Err("SpanReadU64BE out of bounds");
+    end if;
+    hi := UInt64((UInt32(s[off]) shl 24) or (UInt32(s[off + 1]) shl 16) or
+                 (UInt32(s[off + 2]) shl 8) or UInt32(s[off + 3]));
+    lo := UInt64((UInt32(s[off + 4]) shl 24) or (UInt32(s[off + 5]) shl 16) or
+                 (UInt32(s[off + 6]) shl 8) or UInt32(s[off + 7]));
+    return Ok((hi shl 32) or lo);
+end SpanReadU64BE;
+
+function EqualBytes(borrow a, b: array of UInt8) return Bool is
+var
+    na, nb, i: Int32;
+begin
+    na := Int32(Length(borrow a));
+    nb := Int32(Length(borrow b));
+    if na <> nb then
+        return false;
+    end if;
+    i := 0;
+    while i < na do
+        if a[i] <> b[i] then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end EqualBytes;
+
+function ConstantTimeEqual(borrow a, b: array of UInt8) return Bool is
+var
+    na, nb, max_n, i: Int32;
+    diff: UInt32;
+    va, vb: UInt32;
+begin
+    na := Int32(Length(borrow a));
+    nb := Int32(Length(borrow b));
+    if na > nb then
+        max_n := na;
+    else
+        max_n := nb;
+    end if;
+    diff := UInt32(na xor nb);
+    i := 0;
+    while i < max_n do
+        if i < na then
+            va := UInt32(a[i]);
+        else
+            va := 0;
+        end if;
+        if i < nb then
+            vb := UInt32(b[i]);
+        else
+            vb := 0;
+        end if;
+        diff := diff or (va xor vb);
+        i := i + 1;
+    end while;
+    return diff = 0;
+end ConstantTimeEqual;
+
+function Concat(borrow a, b: array of UInt8) return array of UInt8 is
+var
+    na, nb, i: Int32;
+    res: array of UInt8;
+begin
+    na := Int32(Length(borrow a));
+    nb := Int32(Length(borrow b));
+    SetLength(res, na + nb);
+    i := 0;
+    while i < na do
+        res[i] := a[i];
+        i := i + 1;
+    end while;
+    i := 0;
+    while i < nb do
+        res[na + i] := b[i];
+        i := i + 1;
+    end while;
+    return res;
+end Concat;
+
+function SliceBytes(borrow src: array of UInt8; start, count: Int32) return array of UInt8 is
+var
+    n, s, c, i: Int32;
+    res: array of UInt8;
+begin
+    n := Int32(Length(borrow src));
+    s := start;
+    c := count;
+    if s < 0 then
+        c := c + s;
+        s := 0;
+    end if;
+    if (s >= n) or (c <= 0) then
+        SetLength(res, 0);
+    else
+        if (s + c) > n then
+            c := n - s;
+        end if;
+        SetLength(res, c);
+        i := 0;
+        while i < c do
+            res[i] := src[s + i];
+            i := i + 1;
+        end while;
+    end if;
+    return res;
+end SliceBytes;
+
+function HexEncode(borrow src: array of UInt8) return String is
+var
+    out_s: String;
+    n, i, v: Int32;
+begin
+    out_s := "";
+    n := Int32(Length(borrow src));
+    i := 0;
+    while i < n do
+        v := Int32(src[i]);
+        out_s := out_s + HexNibbleChar((v shr 4) and $F) + HexNibbleChar(v and $F);
+        i := i + 1;
+    end while;
+    return out_s;
+end HexEncode;
+
+function HexDecode(borrow hex: String) return Result<array of UInt8, String> is
+var
+    n, i, hi, lo: Int32;
+    res: array of UInt8;
+begin
+    n := Int32(Length(borrow hex));
+    if (n mod 2) <> 0 then
+        return Err("Hex string must have even length");
+    end if;
+    SetLength(res, n div 2);
+    i := 0;
+    while i < (n div 2) do
+        hi := ParseHexNibble(ByteAt(hex, i * 2));
+        lo := ParseHexNibble(ByteAt(hex, i * 2 + 1));
+        if (hi < 0) or (lo < 0) then
+            return Err("Invalid hex character");
+        end if;
+        res[i] := UInt8((hi shl 4) or lo);
+        i := i + 1;
+    end while;
+    return Ok(res);
+end HexDecode;
+
+function Base64Char(idx: Int32) return String is
+begin
+    if (idx >= 0) and (idx <= 25) then
+        return CharFromByte(65 + idx);
+    else if (idx >= 26) and (idx <= 51) then
+        return CharFromByte(97 + (idx - 26));
+    else if (idx >= 52) and (idx <= 61) then
+        return CharFromByte(48 + (idx - 52));
+    else if idx = 62 then
+        return "+";
+    else if idx = 63 then
+        return "/";
+    end if;
+    return "=";
+end Base64Char;
+
+function Base64Val(ch: Int32) return Int32 is
+begin
+    if (ch >= 65) and (ch <= 90) then
+        return ch - 65;
+    else if (ch >= 97) and (ch <= 122) then
+        return 26 + (ch - 97);
+    else if (ch >= 48) and (ch <= 57) then
+        return 52 + (ch - 48);
+    else if (ch = 43) or (ch = 45) then
+        return 62;
+    else if (ch = 47) or (ch = 95) then
+        return 63;
+    else if ch = 61 then
+        return -2;
+    end if;
+    return -1;
+end Base64Val;
+
+function Base64Encode(borrow src: array of UInt8) return String is
+var
+    out_s: String;
+    n, i: Int32;
+    b0, b1, b2, rem: Int32;
+begin
+    out_s := "";
+    n := Int32(Length(borrow src));
+    i := 0;
+    while (i + 3) <= n do
+        b0 := Int32(src[i]);
+        b1 := Int32(src[i + 1]);
+        b2 := Int32(src[i + 2]);
+        out_s := out_s + Base64Char((b0 shr 2) and $3F);
+        out_s := out_s + Base64Char(((b0 and $03) shl 4) or ((b1 shr 4) and $0F));
+        out_s := out_s + Base64Char(((b1 and $0F) shl 2) or ((b2 shr 6) and $03));
+        out_s := out_s + Base64Char(b2 and $3F);
+        i := i + 3;
+    end while;
+    rem := n - i;
+    if rem = 1 then
+        b0 := Int32(src[i]);
+        out_s := out_s + Base64Char((b0 shr 2) and $3F);
+        out_s := out_s + Base64Char((b0 and $03) shl 4);
+        out_s := out_s + "==";
+    else if rem = 2 then
+        b0 := Int32(src[i]);
+        b1 := Int32(src[i + 1]);
+        out_s := out_s + Base64Char((b0 shr 2) and $3F);
+        out_s := out_s + Base64Char(((b0 and $03) shl 4) or ((b1 shr 4) and $0F));
+        out_s := out_s + Base64Char((b1 and $0F) shl 2);
+        out_s := out_s + "=";
+    end if;
+    return out_s;
+end Base64Encode;
+
+function Base64DecodeInternal(borrow b64: String; allow_unpadded: Bool) return Result<array of UInt8, String> is
+var
+    n, i, v0, v1, v2, v3, c2, c3, pad_cnt: Int32;
+    norm: String;
+    res: array of UInt8;
+begin
+    norm := b64;
+    n := Int32(Length(borrow norm));
+    if n = 0 then
+        SetLength(res, 0);
+        return Ok(res);
+    end if;
+    if allow_unpadded then
+        while (Int32(Length(borrow norm)) mod 4) <> 0 do
+            norm := norm + "=";
+        end while;
+        n := Int32(Length(borrow norm));
+    end if;
+    if (n mod 4) <> 0 then
+        return Err("Invalid Base64 length");
+    end if;
+    SetLength(res, 0);
+    i := 0;
+    while i < n do
+        v0 := Base64Val(ByteAt(norm, i));
+        v1 := Base64Val(ByteAt(norm, i + 1));
+        c2 := ByteAt(norm, i + 2);
+        c3 := ByteAt(norm, i + 3);
+        v2 := Base64Val(c2);
+        v3 := Base64Val(c3);
+        if (v0 < 0) or (v1 < 0) then
+            return Err("Invalid Base64 data");
+        end if;
+        pad_cnt := 0;
+        if v2 = -2 then
+            if v3 <> -2 then
+                return Err("Invalid Base64 padding");
+            end if;
+            pad_cnt := 2;
+        else if v2 < 0 then
+            return Err("Invalid Base64 data");
+        else if v3 = -2 then
+            pad_cnt := 1;
+        else if v3 < 0 then
+            return Err("Invalid Base64 data");
+        end if;
+        if (pad_cnt > 0) and ((i + 4) < n) then
+            return Err("Unexpected Base64 padding before end");
+        end if;
+        res.Push(UInt8(((v0 shl 2) or (v1 shr 4)) and $FF));
+        if pad_cnt < 2 then
+            res.Push(UInt8((((v1 and $0F) shl 4) or (v2 shr 2)) and $FF));
+        end if;
+        if pad_cnt = 0 then
+            res.Push(UInt8((((v2 and $03) shl 6) or v3) and $FF));
+        end if;
+        i := i + 4;
+    end while;
+    return Ok(res);
+end Base64DecodeInternal;
+
+function Base64Decode(borrow b64: String) return Result<array of UInt8, String> is
+begin
+    return Base64DecodeInternal(borrow b64, false);
+end Base64Decode;
+
+function Base64UrlChar(idx: Int32) return String is
+begin
+    if idx = 62 then
+        return "-";
+    else if idx = 63 then
+        return "_";
+    end if;
+    return Base64Char(idx);
+end Base64UrlChar;
+
+function Base64UrlEncode(borrow src: array of UInt8) return String is
+var
+    out_s: String;
+    n, i, b0, b1, b2, rem: Int32;
+begin
+    out_s := "";
+    n := Int32(Length(borrow src));
+    i := 0;
+    while (i + 3) <= n do
+        b0 := Int32(src[i]);
+        b1 := Int32(src[i + 1]);
+        b2 := Int32(src[i + 2]);
+        out_s := out_s + Base64UrlChar((b0 shr 2) and $3F);
+        out_s := out_s + Base64UrlChar(((b0 and $03) shl 4) or ((b1 shr 4) and $0F));
+        out_s := out_s + Base64UrlChar(((b1 and $0F) shl 2) or ((b2 shr 6) and $03));
+        out_s := out_s + Base64UrlChar(b2 and $3F);
+        i := i + 3;
+    end while;
+    rem := n - i;
+    if rem = 1 then
+        b0 := Int32(src[i]);
+        out_s := out_s + Base64UrlChar((b0 shr 2) and $3F);
+        out_s := out_s + Base64UrlChar((b0 and $03) shl 4);
+    else if rem = 2 then
+        b0 := Int32(src[i]);
+        b1 := Int32(src[i + 1]);
+        out_s := out_s + Base64UrlChar((b0 shr 2) and $3F);
+        out_s := out_s + Base64UrlChar(((b0 and $03) shl 4) or ((b1 shr 4) and $0F));
+        out_s := out_s + Base64UrlChar((b1 and $0F) shl 2);
+    end if;
+    return out_s;
+end Base64UrlEncode;
+
+function Base64UrlDecode(borrow b64: String) return Result<array of UInt8, String> is
+begin
+    return Base64DecodeInternal(borrow b64, true);
+end Base64UrlDecode;
+
+end Bytes.

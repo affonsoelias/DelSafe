@@ -1192,11 +1192,15 @@ begin
   T := ResolveAliasType(Trim(AType));
   if (T = '') or (T = 'IntLiteral') or (T = 'FloatLiteral') or
      (T = 'GenericValue') or (T = 'GenericError') or (T = 'GenericNone') or
-     (T = 'Int8') or (T = 'Int16') or (T = 'Int32') or (T = 'Int64') or
-     (T = 'UInt8') or (T = 'UInt16') or (T = 'UInt32') or (T = 'UInt64') or
+     (T = 'Int8') or (T = 'Int16') or (T = 'Int32') or
+     (T = 'UInt8') or (T = 'UInt16') or (T = 'UInt32') or
      (T = 'Float32') or (T = 'Float64') or (T = 'Bool') or (T = 'Char') or
      (T = 'String') or (T = 'Pointer') or (Pos('^', T) = 1) or (Pos('Box<', T) = 1) then
     Exit(False);
+
+  if SameText(T, 'Int64') or SameText(T, 'UInt64') or
+     SameText(T, 'ISize') or SameText(T, 'USize') then
+    Exit(True);
 
   if (Pos('array of ', T) = 1) or (Pos('array[', T) = 1) or
      (Pos('Option<', T) = 1) or (Pos('Result<', T) = 1) or (Pos('fn(', T) = 1) or
@@ -3834,7 +3838,8 @@ begin
        SameText(Call.Callee, 'Trim') or SameText(Call.Callee, 'UpperCase') or SameText(Call.Callee, 'LowerCase') or SameText(Call.Callee, 'Replace') or
        SameText(Call.Callee, 'Join') or SameText(Call.Callee, 'PadLeft') or SameText(Call.Callee, 'PadRight') or
        SameText(Call.Callee, 'RepeatStr') or SameText(Call.Callee, 'ReadLn') or SameText(Call.Callee, 'GetEnv') then Exit('String');
-    if SameText(Call.Callee, 'Split') or SameText(Call.Callee, 'ListDir') then Exit('array of String');
+    if SameText(Call.Callee, 'Split') or SameText(Call.Callee, 'ListDir') or (Call.Callee = 'ExecProcess') then Exit('array of String');
+    if (Call.Callee = 'ReadFileBytes') or (Call.Callee = 'SocketRecvBytes') or (Call.Callee = 'OsRandomBytes') then Exit('array of UInt8');
     if SameText(Call.Callee, 'TryStrToInt') then Exit('Option<Int32>');
     if SameText(Call.Callee, 'TryStrToFloat') then Exit('Option<Float64>');
     if SameText(Call.Callee, 'NewChannel') and (Call.GenericArgs.Count = 1) then
@@ -3895,7 +3900,7 @@ begin
     if SameText(Call.Callee, 'Length') or SameText(Call.Callee, 'Count') or SameText(Call.Callee, 'Ord') or SameText(Call.Callee, 'SizeOf') or
        SameText(Call.Callee, 'IndexOf') or (Call.Callee = 'StrToInt') or SameText(Call.Callee, 'RandomInt') or (Call.Callee = 'SocketCreate') or
        (Call.Callee = 'SocketListen') or (Call.Callee = 'SocketAccept') or (Call.Callee = 'SocketConnect') or
-       (Call.Callee = 'SocketSend') or (Call.Callee = 'SocketSendHex') or (Call.Callee = 'ByteAt') or (Call.Callee = 'ParamCount') or
+       (Call.Callee = 'SocketSend') or (Call.Callee = 'SocketSendHex') or (Call.Callee = 'SocketSendBytes') or (Call.Callee = 'ByteAt') or (Call.Callee = 'ParamCount') or
        (Call.Callee = 'GetLocalUtcOffsetSeconds') then Exit('Int32');
     if SameText(Call.Callee, 'sin') or SameText(Call.Callee, 'cos') or SameText(Call.Callee, 'tan') or
        SameText(Call.Callee, 'sqrt') or SameText(Call.Callee, 'floor') or SameText(Call.Callee, 'ceil') or
@@ -3906,7 +3911,7 @@ begin
     if (Call.Callee = 'FileSize') or (Call.Callee = 'SocketSendFile') or (Call.Callee = 'GetUnixTimestampMs') then Exit('Int64');
     if SameText(Call.Callee, 'Contains') or SameText(Call.Callee, 'StartsWith') or SameText(Call.Callee, 'EndsWith') or
        SameText(Call.Callee, 'BitTest') or
-       (Call.Callee = 'FileExists') or (Call.Callee = 'WriteFile') or (Call.Callee = 'CreateDir') or (Call.Callee = 'RemoveDir') or
+       (Call.Callee = 'FileExists') or (Call.Callee = 'WriteFile') or (Call.Callee = 'WriteFileBytes') or (Call.Callee = 'CreateDir') or (Call.Callee = 'RemoveDir') or
        (Call.Callee = 'DeleteFile') or (Call.Callee = 'DirExists') or (Call.Callee = 'SocketSetTimeout') or
        SameText(Call.Callee, 'SetEnv') or SameText(Call.Callee, 'CopyFile') or SameText(Call.Callee, 'RenameFile') then Exit('Bool');
     if SameText(Call.Callee, 'BitMask') or SameText(Call.Callee, 'BitSet') or
@@ -5512,6 +5517,30 @@ begin
       Exit;
     end;
 
+    if Call.Callee = 'ReadFileBytes' then
+    begin
+      Result := 'DelSafeReadFileBytes(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
+      Exit;
+    end;
+
+    if Call.Callee = 'WriteFileBytes' then
+    begin
+      Result := 'DelSafeWriteFileBytes(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ')';
+      Exit;
+    end;
+
+    if Call.Callee = 'OsRandomBytes' then
+    begin
+      Result := 'DelSafeOsRandomBytes(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
+      Exit;
+    end;
+
+    if Call.Callee = 'ExecProcess' then
+    begin
+      Result := 'DelSafeExecProcess(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[2]).Expr) + ')';
+      Exit;
+    end;
+
     if Call.Callee = 'CreateDir' then
     begin
       Result := 'DelSafeCreateDir(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
@@ -5740,6 +5769,18 @@ begin
     if Call.Callee = 'SocketSendFile' then
     begin
       Result := 'DelSafeSocketSendFile(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ')';
+      Exit;
+    end;
+
+    if Call.Callee = 'SocketSendBytes' then
+    begin
+      Result := 'DelSafeSocketSendBytes(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ')';
+      Exit;
+    end;
+
+    if Call.Callee = 'SocketRecvBytes' then
+    begin
+      Result := 'DelSafeSocketRecvBytes(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ')';
       Exit;
     end;
 
@@ -8713,10 +8754,14 @@ begin
                 (Pos('DelSafeRemoveDir', ReachText) > 0) or (Pos('DelSafeDeleteFile', ReachText) > 0) or
                 (Pos('DelSafeDirExists', ReachText) > 0) or (Pos('DelSafeFileSize', ReachText) > 0) or
                 (Pos('DelSafeListDir', ReachText) > 0) or (Pos('DelSafeCopyFile', ReachText) > 0) or
-                (Pos('DelSafeRenameFile', ReachText) > 0);
+                (Pos('DelSafeRenameFile', ReachText) > 0) or (Pos('DelSafeReadFileBytes', ReachText) > 0) or
+                (Pos('DelSafeWriteFileBytes', ReachText) > 0);
   NeedJson := (Pos('DelSafeJson', ReachText) > 0);
   NeedDyn := (Pos('DelSafeDyn', ReachText) > 0) or (Pos('DelSafeStrSplit', ReachText) > 0) or
-             (Pos('DelSafeStrJoin', ReachText) > 0) or (Pos('DelSafeListDir', ReachText) > 0);
+             (Pos('DelSafeStrJoin', ReachText) > 0) or (Pos('DelSafeListDir', ReachText) > 0) or
+             (Pos('DelSafeReadFileBytes', ReachText) > 0) or (Pos('DelSafeWriteFileBytes', ReachText) > 0) or
+             (Pos('DelSafeSocketSendBytes', ReachText) > 0) or (Pos('DelSafeSocketRecvBytes', ReachText) > 0) or
+             (Pos('DelSafeOsRandomBytes', ReachText) > 0) or (Pos('DelSafeExecProcess', ReachText) > 0);
   NeedRaise := (Pos('DelSafeRaise', ReachText) > 0) or (Pos('g_delsafe_jmp_', ReachText) > 0);
   NeedTime := (Pos('DelSafeGetNanoseconds', ReachText) > 0) or (Pos('DelSafeSleepMs', ReachText) > 0) or
               (Pos('DelSafeGetUnixTimestampMs', ReachText) > 0) or (Pos('DelSafeGetLocalUtcOffsetSeconds', ReachText) > 0) or
@@ -8835,7 +8880,8 @@ begin
   if NeedTime then Emit('#include <time.h>');
   if NeedFileIO then Emit('#include <sys/stat.h>');
   if NeedRaise then Emit('#include <setjmp.h>');
-  if NeedSockets or NeedFileIO or NeedTime or NeedTask or NeedSync then
+  if NeedSockets or NeedFileIO or NeedTime or NeedTask or NeedSync or
+     (Pos('DelSafeOsRandomBytes', ReachText) > 0) or (Pos('DelSafeExecProcess', ReachText) > 0) then
   begin
     Emit('#ifdef _WIN32');
     Emit('#define WIN32_LEAN_AND_MEAN');
@@ -8867,6 +8913,14 @@ begin
       Emit('#include <pthread.h>');
       Emit('#include <sched.h>');
     end;
+    if Pos('DelSafeExecProcess', ReachText) > 0 then
+    begin
+      Emit('#include <sys/wait.h>');
+      Emit('#include <poll.h>');
+      Emit('#include <errno.h>');
+    end;
+    if Pos('DelSafeOsRandomBytes', ReachText) > 0 then
+      Emit('#include <fcntl.h>');
     Emit('#include <unistd.h>');
     Emit('#endif');
   end;
@@ -9757,6 +9811,8 @@ begin
     Emit('static inline char* DelSafeSocketPeerIP(int32_t fd) { (void)fd; char* b = (char*)malloc(10); if (b) memcpy(b, "127.0.0.1", 10); return b; }');
     Emit('static inline int32_t DelSafeSocketSendHex(int32_t fd, const char* h) { (void)fd; (void)h; return 0; }');
     Emit('static inline char* DelSafeSocketRecvHex(int32_t fd, int32_t m) { (void)fd; (void)m; char* b = (char*)malloc(1); if (b) b[0] = ''\0''; return b; }');
+    Emit('static inline int32_t DelSafeSocketSendBytes(int32_t fd, const uint8_t* data) { (void)fd; (void)data; return -1; }');
+    Emit('static inline uint8_t* DelSafeSocketRecvBytes(int32_t fd, int32_t max_len) { (void)fd; (void)max_len; return (uint8_t*)DelSafeDynSetLength(NULL, sizeof(uint8_t), 0); }');
     Emit('static inline int64_t DelSafeSocketSendFile(int32_t fd, const char* path) { (void)fd; (void)path; return -1; }');
     Emit('#else');
     Emit('#ifdef _WIN32');
@@ -9946,6 +10002,28 @@ begin
     Emit('    }');
     Emit('    free(buf);');
     Emit('    return out;');
+    Emit('}');
+    Emit('');
+    Emit('static inline int32_t DelSafeSocketSendBytes(int32_t fd, const uint8_t* data) {');
+    Emit('    if (fd < 0) return -1;');
+    Emit('    size_t n = DelSafeDynLen(data);');
+    Emit('    if (n == 0) return 0;');
+    Emit('    size_t off = 0;');
+    Emit('    while (off < n) {');
+    Emit('        int sent = send(fd, (const char*)(data + off), (int)(n - off), 0);');
+    Emit('        if (sent <= 0) return (off > 0) ? (int32_t)off : -1;');
+    Emit('        off += (size_t)sent;');
+    Emit('    }');
+    Emit('    return (int32_t)off;');
+    Emit('}');
+    Emit('');
+    Emit('static inline uint8_t* DelSafeSocketRecvBytes(int32_t fd, int32_t max_len) {');
+    Emit('    if (fd < 0) return (uint8_t*)DelSafeDynSetLength(NULL, sizeof(uint8_t), 0);');
+    Emit('    if (max_len <= 0) max_len = 4096;');
+    Emit('    uint8_t* res = (uint8_t*)DelSafeDynSetLength(NULL, sizeof(uint8_t), (size_t)max_len);');
+    Emit('    int got = recv(fd, (char*)res, max_len, 0);');
+    Emit('    if (got <= 0) return (uint8_t*)DelSafeDynSetLength(res, sizeof(uint8_t), 0);');
+    Emit('    return (uint8_t*)DelSafeDynSetLength(res, sizeof(uint8_t), (size_t)got);');
     Emit('}');
     Emit('');
     Emit('static inline int64_t DelSafeSocketSendFile(int32_t fd, const char* path) {');
@@ -10311,6 +10389,225 @@ begin
     Emit('    (void)oldp; (void)newp; return false;');
     Emit('#else');
     Emit('    return (oldp && newp) ? (rename(oldp, newp) == 0) : false;');
+    Emit('#endif');
+    Emit('}');
+    Emit('');
+  end;
+
+  if Pos('DelSafeReadFileBytes', ReachText) > 0 then
+  begin
+    Emit('static inline uint8_t* DelSafeReadFileBytes(const char* path) {');
+    Emit('    uint8_t* res = (uint8_t*)DelSafeDynSetLength(NULL, sizeof(uint8_t), 0);');
+    Emit('#if defined(__wasm__)');
+    Emit('    (void)path; return res;');
+    Emit('#else');
+    Emit('    if (!path || !path[0]) return res;');
+    Emit('    FILE* f = fopen(path, "rb");');
+    Emit('    if (!f) return res;');
+    Emit('    if (fseek(f, 0, SEEK_END) == 0) {');
+    Emit('        long sz = ftell(f);');
+    Emit('        if (sz > 0 && fseek(f, 0, SEEK_SET) == 0) {');
+    Emit('            res = (uint8_t*)DelSafeDynSetLength(res, sizeof(uint8_t), (size_t)sz);');
+    Emit('            size_t rd = fread(res, 1, (size_t)sz, f);');
+    Emit('            if (rd < (size_t)sz) res = (uint8_t*)DelSafeDynSetLength(res, sizeof(uint8_t), rd);');
+    Emit('        }');
+    Emit('    }');
+    Emit('    fclose(f);');
+    Emit('    return res;');
+    Emit('#endif');
+    Emit('}');
+    Emit('');
+  end;
+
+  if Pos('DelSafeWriteFileBytes', ReachText) > 0 then
+  begin
+    Emit('static inline bool DelSafeWriteFileBytes(const char* path, const uint8_t* data) {');
+    Emit('#if defined(__wasm__)');
+    Emit('    (void)path; (void)data; return false;');
+    Emit('#else');
+    Emit('    if (!path || !path[0]) return false;');
+    Emit('    FILE* f = fopen(path, "wb");');
+    Emit('    if (!f) return false;');
+    Emit('    size_t n = DelSafeDynLen(data);');
+    Emit('    bool ok = true;');
+    Emit('    if (n > 0) ok = (fwrite(data, 1, n, f) == n);');
+    Emit('    if (ferror(f)) ok = false;');
+    Emit('    fclose(f);');
+    Emit('    return ok;');
+    Emit('#endif');
+    Emit('}');
+    Emit('');
+  end;
+
+  if Pos('DelSafeOsRandomBytes', ReachText) > 0 then
+  begin
+    Emit('static inline uint8_t* DelSafeOsRandomBytes(int32_t count) {');
+    Emit('    uint8_t* res = (uint8_t*)DelSafeDynSetLength(NULL, sizeof(uint8_t), 0);');
+    Emit('#if defined(__wasm__)');
+    Emit('    (void)count; return res;');
+    Emit('#elif defined(_WIN32)');
+    Emit('    if (count <= 0) return res;');
+    Emit('    res = (uint8_t*)DelSafeDynSetLength(res, sizeof(uint8_t), (size_t)count);');
+    Emit('    HMODULE hLib = LoadLibraryA("advapi32.dll");');
+    Emit('    if (!hLib) return (uint8_t*)DelSafeDynSetLength(res, sizeof(uint8_t), 0);');
+    Emit('    typedef BOOLEAN (WINAPI *PFnRtlGenRandom)(PVOID, ULONG);');
+    Emit('    PFnRtlGenRandom fn = (PFnRtlGenRandom)(void*)GetProcAddress(hLib, "SystemFunction036");');
+    Emit('    bool ok = fn ? (fn(res, (ULONG)count) != 0) : false;');
+    Emit('    FreeLibrary(hLib);');
+    Emit('    if (!ok) return (uint8_t*)DelSafeDynSetLength(res, sizeof(uint8_t), 0);');
+    Emit('    return res;');
+    Emit('#else');
+    Emit('    if (count <= 0) return res;');
+    Emit('    int fd = open("/dev/urandom", O_RDONLY);');
+    Emit('    if (fd < 0) return res;');
+    Emit('    res = (uint8_t*)DelSafeDynSetLength(res, sizeof(uint8_t), (size_t)count);');
+    Emit('    size_t off = 0;');
+    Emit('    while (off < (size_t)count) {');
+    Emit('        ssize_t r = read(fd, res + off, (size_t)count - off);');
+    Emit('        if (r <= 0) { close(fd); return (uint8_t*)DelSafeDynSetLength(res, sizeof(uint8_t), 0); }');
+    Emit('        off += (size_t)r;');
+    Emit('    }');
+    Emit('    close(fd);');
+    Emit('    return res;');
+    Emit('#endif');
+    Emit('}');
+    Emit('');
+  end;
+
+  if Pos('DelSafeExecProcess', ReachText) > 0 then
+  begin
+    Emit('static inline char* DelSafeBufDupN(const char* buf, size_t len) {');
+    Emit('    char* s = (char*)malloc(len + 1);');
+    Emit('    if (!s) return NULL;');
+    Emit('    if (len > 0 && buf) memcpy(s, buf, len);');
+    Emit('    s[len] = ''\0'';');
+    Emit('    return s;');
+    Emit('}');
+    Emit('static inline void DelSafeBufAppend(char** buf, size_t* len, size_t* cap, const char* data, size_t n) {');
+    Emit('    if (*len + n + 1 > *cap) {');
+    Emit('        size_t nc = (*cap == 0) ? 4096 : *cap;');
+    Emit('        while (nc < *len + n + 1) nc *= 2;');
+    Emit('        *buf = (char*)realloc(*buf, nc);');
+    Emit('        *cap = nc;');
+    Emit('    }');
+    Emit('    memcpy(*buf + *len, data, n);');
+    Emit('    *len += n;');
+    Emit('    (*buf)[*len] = ''\0'';');
+    Emit('}');
+    Emit('static inline const char** DelSafeExecProcess(const char* prog, const char* const* args, const char* cwd) {');
+    Emit('    const char** res = (const char**)DelSafeDynSetLength(NULL, sizeof(const char*), 3);');
+    Emit('    res[0] = DelSafeBufDupN("-1", 2); res[1] = DelSafeBufDupN("", 0); res[2] = DelSafeBufDupN("", 0);');
+    Emit('#if defined(__wasm__)');
+    Emit('    (void)prog; (void)args; (void)cwd; return res;');
+    Emit('#elif defined(_WIN32)');
+    Emit('    if (!prog || !prog[0]) return res;');
+    Emit('    char* cmd = NULL; size_t clen = 0, ccap = 0;');
+    Emit('    size_t argc = DelSafeDynLen(args);');
+    Emit('    for (size_t a = 0; a <= argc; a++) {');
+    Emit('        const char* item = (a == 0) ? prog : (args[a - 1] ? args[a - 1] : "");');
+    Emit('        if (a > 0) DelSafeBufAppend(&cmd, &clen, &ccap, " ", 1);');
+    Emit('        DelSafeBufAppend(&cmd, &clen, &ccap, "\"", 1);');
+    Emit('        size_t il = strlen(item), bs = 0;');
+    Emit('        for (size_t j = 0; j < il; j++) {');
+    Emit('            char ch = item[j];');
+    Emit('            if (ch == ''\\'') { bs++; }');
+    Emit('            else if (ch == ''"'') {');
+    Emit('                for (size_t k = 0; k < bs * 2 + 1; k++) DelSafeBufAppend(&cmd, &clen, &ccap, "\\", 1);');
+    Emit('                DelSafeBufAppend(&cmd, &clen, &ccap, "\"", 1); bs = 0;');
+    Emit('            } else {');
+    Emit('                for (size_t k = 0; k < bs; k++) DelSafeBufAppend(&cmd, &clen, &ccap, "\\", 1);');
+    Emit('                bs = 0; DelSafeBufAppend(&cmd, &clen, &ccap, &ch, 1);');
+    Emit('            }');
+    Emit('        }');
+    Emit('        for (size_t k = 0; k < bs * 2; k++) DelSafeBufAppend(&cmd, &clen, &ccap, "\\", 1);');
+    Emit('        DelSafeBufAppend(&cmd, &clen, &ccap, "\"", 1);');
+    Emit('    }');
+    Emit('    SECURITY_ATTRIBUTES sa; memset(&sa, 0, sizeof(sa)); sa.nLength = sizeof(sa); sa.bInheritHandle = TRUE;');
+    Emit('    HANDLE outR = NULL, outW = NULL, errR = NULL, errW = NULL;');
+    Emit('    if (!CreatePipe(&outR, &outW, &sa, 0) || !CreatePipe(&errR, &errW, &sa, 0)) {');
+    Emit('        if (outR) CloseHandle(outR); if (outW) CloseHandle(outW); if (errR) CloseHandle(errR); if (errW) CloseHandle(errW);');
+    Emit('        free(cmd); return res;');
+    Emit('    }');
+    Emit('    SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0); SetHandleInformation(errR, HANDLE_FLAG_INHERIT, 0);');
+    Emit('    STARTUPINFOA si; memset(&si, 0, sizeof(si)); si.cb = sizeof(si);');
+    Emit('    si.dwFlags = STARTF_USESTDHANDLES; si.hStdInput = GetStdHandle(STD_INPUT_HANDLE); si.hStdOutput = outW; si.hStdError = errW;');
+    Emit('    PROCESS_INFORMATION pi; memset(&pi, 0, sizeof(pi));');
+    Emit('    const char* wd = (cwd && cwd[0]) ? cwd : NULL;');
+    Emit('    BOOL spawned = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0, NULL, wd, &si, &pi);');
+    Emit('    free(cmd); CloseHandle(outW); CloseHandle(errW);');
+    Emit('    if (!spawned) { CloseHandle(outR); CloseHandle(errR); res[2] = DelSafeBufDupN("Failed to spawn process", 23); return res; }');
+    Emit('    char* outB = NULL; size_t outL = 0, outC = 0; char* errB = NULL; size_t errL = 0, errC = 0;');
+    Emit('    char tmp[4096]; DWORD avail = 0, rd = 0;');
+    Emit('    for (;;) {');
+    Emit('        bool did = false;');
+    Emit('        while (PeekNamedPipe(outR, NULL, 0, NULL, &avail, NULL) && avail > 0) {');
+    Emit('            if (ReadFile(outR, tmp, sizeof(tmp), &rd, NULL) && rd > 0) { DelSafeBufAppend(&outB, &outL, &outC, tmp, rd); did = true; } else break;');
+    Emit('        }');
+    Emit('        while (PeekNamedPipe(errR, NULL, 0, NULL, &avail, NULL) && avail > 0) {');
+    Emit('            if (ReadFile(errR, tmp, sizeof(tmp), &rd, NULL) && rd > 0) { DelSafeBufAppend(&errB, &errL, &errC, tmp, rd); did = true; } else break;');
+    Emit('        }');
+    Emit('        DWORD wr = WaitForSingleObject(pi.hProcess, did ? 0 : 5);');
+    Emit('        if (wr == WAIT_OBJECT_0) {');
+    Emit('            while (PeekNamedPipe(outR, NULL, 0, NULL, &avail, NULL) && avail > 0 && ReadFile(outR, tmp, sizeof(tmp), &rd, NULL) && rd > 0) DelSafeBufAppend(&outB, &outL, &outC, tmp, rd);');
+    Emit('            while (PeekNamedPipe(errR, NULL, 0, NULL, &avail, NULL) && avail > 0 && ReadFile(errR, tmp, sizeof(tmp), &rd, NULL) && rd > 0) DelSafeBufAppend(&errB, &errL, &errC, tmp, rd);');
+    Emit('            break;');
+    Emit('        }');
+    Emit('    }');
+    Emit('    DWORD ec = 0; GetExitCodeProcess(pi.hProcess, &ec);');
+    Emit('    CloseHandle(outR); CloseHandle(errR); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);');
+    Emit('    char ebuf[32]; sprintf(ebuf, "%d", (int32_t)ec);');
+    Emit('    free((void*)res[0]); free((void*)res[1]); free((void*)res[2]);');
+    Emit('    res[0] = DelSafeBufDupN(ebuf, strlen(ebuf));');
+    Emit('    res[1] = outB ? outB : DelSafeBufDupN("", 0); res[2] = errB ? errB : DelSafeBufDupN("", 0);');
+    Emit('    return res;');
+    Emit('#else');
+    Emit('    if (!prog || !prog[0]) return res;');
+    Emit('    int outP[2], errP[2];');
+    Emit('    if (pipe(outP) != 0) return res;');
+    Emit('    if (pipe(errP) != 0) { close(outP[0]); close(outP[1]); return res; }');
+    Emit('    pid_t pid = fork();');
+    Emit('    if (pid < 0) { close(outP[0]); close(outP[1]); close(errP[0]); close(errP[1]); return res; }');
+    Emit('    if (pid == 0) {');
+    Emit('        if (cwd && cwd[0]) { if (chdir(cwd) != 0) _exit(127); }');
+    Emit('        dup2(outP[1], STDOUT_FILENO); dup2(errP[1], STDERR_FILENO);');
+    Emit('        close(outP[0]); close(outP[1]); close(errP[0]); close(errP[1]);');
+    Emit('        size_t argc = DelSafeDynLen(args);');
+    Emit('        char** argv = (char**)malloc((argc + 2) * sizeof(char*));');
+    Emit('        argv[0] = (char*)prog;');
+    Emit('        for (size_t i = 0; i < argc; i++) argv[i + 1] = (char*)(args[i] ? args[i] : "");');
+    Emit('        argv[argc + 1] = NULL;');
+    Emit('        execvp(prog, argv);');
+    Emit('        _exit(127);');
+    Emit('    }');
+    Emit('    close(outP[1]); close(errP[1]);');
+    Emit('    char* outB = NULL; size_t outL = 0, outC = 0; char* errB = NULL; size_t errL = 0, errC = 0;');
+    Emit('    bool oOpen = true, eOpen = true; char tmp[4096];');
+    Emit('    while (oOpen || eOpen) {');
+    Emit('        struct pollfd fds[2]; nfds_t nf = 0;');
+    Emit('        if (oOpen) { fds[nf].fd = outP[0]; fds[nf].events = POLLIN; fds[nf].revents = 0; nf++; }');
+    Emit('        if (eOpen) { fds[nf].fd = errP[0]; fds[nf].events = POLLIN; fds[nf].revents = 0; nf++; }');
+    Emit('        if (poll(fds, nf, 50) > 0) {');
+    Emit('            for (nfds_t i = 0; i < nf; i++) {');
+    Emit('                if (fds[i].revents & (POLLIN | POLLHUP | POLLERR)) {');
+    Emit('                    ssize_t r = read(fds[i].fd, tmp, sizeof(tmp));');
+    Emit('                    if (r > 0) {');
+    Emit('                        if (fds[i].fd == outP[0]) DelSafeBufAppend(&outB, &outL, &outC, tmp, (size_t)r);');
+    Emit('                        else DelSafeBufAppend(&errB, &errL, &errC, tmp, (size_t)r);');
+    Emit('                    } else {');
+    Emit('                        if (fds[i].fd == outP[0]) { oOpen = false; close(outP[0]); }');
+    Emit('                        else { eOpen = false; close(errP[0]); }');
+    Emit('                    }');
+    Emit('                }');
+    Emit('            }');
+    Emit('        }');
+    Emit('    }');
+    Emit('    int st = 0; waitpid(pid, &st, 0);');
+    Emit('    int ec = WIFEXITED(st) ? WEXITSTATUS(st) : -1;');
+    Emit('    char ebuf[32]; snprintf(ebuf, sizeof(ebuf), "%d", ec);');
+    Emit('    free((void*)res[0]); free((void*)res[1]); free((void*)res[2]);');
+    Emit('    res[0] = DelSafeBufDupN(ebuf, strlen(ebuf));');
+    Emit('    res[1] = outB ? outB : DelSafeBufDupN("", 0); res[2] = errB ? errB : DelSafeBufDupN("", 0);');
+    Emit('    return res;');
     Emit('#endif');
     Emit('}');
     Emit('');

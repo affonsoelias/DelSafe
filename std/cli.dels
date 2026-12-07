@@ -1,0 +1,212 @@
+module Cli;
+
+interface
+
+type
+    CliOption = record
+        name: String;
+        opt_val: String;
+        has_value: Bool;
+    end record;
+
+    CliArgs = record
+        program_name: String;
+        positionals: array of String;
+        options: array of CliOption;
+    end record;
+
+function ParseArgs(borrow argv: array of String) return CliArgs;
+function ParseArgsWithValueFlags(borrow argv: array of String; borrow value_flags: array of String) return CliArgs;
+function ParseSystemArgs() return CliArgs;
+
+function HasFlag(borrow args: CliArgs; borrow name: String) return Bool;
+function GetOption(borrow args: CliArgs; borrow name: String) return Option<String>;
+function GetOptionOr(borrow args: CliArgs; borrow name, fallback: String) return String;
+function GetOptionInt(borrow args: CliArgs; borrow name: String; fallback: Int32) return Int32;
+function PositionalCount(borrow args: CliArgs) return Int32;
+function PositionalAt(borrow args: CliArgs; index: Int32) return Option<String>;
+
+implementation
+
+function IsInList(borrow target: String; borrow items: array of String) return Bool is
+var
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow items));
+    i := 0;
+    while i < n do
+        if items[i] = target then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end IsInList;
+
+procedure UpsertOption(mut borrow opts: array of CliOption; borrow key, val: String; has_v: Bool) is
+var
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow opts));
+    i := 0;
+    while i < n do
+        if opts[i].name = key then
+            opts[i].opt_val := val;
+            opts[i].has_value := has_v;
+            return;
+        end if;
+        i := i + 1;
+    end while;
+    opts.Push(CliOption(name: key, opt_val: val, has_value: has_v));
+end UpsertOption;
+
+function ParseArgsWithValueFlags(borrow argv: array of String; borrow value_flags: array of String) return CliArgs is
+var
+    pos: array of String;
+    opts: array of CliOption;
+    prog, tok, body, key, val: String;
+    n, i, eq_idx, tok_len: Int32;
+    after_dashdash: Bool;
+begin
+    SetLength(pos, 0);
+    SetLength(opts, 0);
+    n := Int32(Length(borrow argv));
+    prog := "";
+    if n > 0 then
+        prog := argv[0];
+    end if;
+    after_dashdash := false;
+    i := 1;
+    while i < n do
+        tok := argv[i];
+        tok_len := Int32(Length(borrow tok));
+        if after_dashdash then
+            pos.Push(tok);
+        else if tok = "--" then
+            after_dashdash := true;
+        else if StartsWith(borrow tok, "--") and (tok_len > 2) then
+            body := Substring(borrow tok, 2, UInt32(tok_len - 2));
+            eq_idx := IndexOf(borrow body, "=");
+            if eq_idx >= 0 then
+                key := Substring(borrow body, 0, UInt32(eq_idx));
+                val := Substring(borrow body, UInt32(eq_idx + 1), UInt32(Int32(Length(borrow body)) - eq_idx - 1));
+                UpsertOption(mut borrow opts, borrow key, borrow val, true);
+            else if IsInList(borrow body, borrow value_flags) and ((i + 1) < n) then
+                i := i + 1;
+                UpsertOption(mut borrow opts, borrow body, borrow argv[i], true);
+            else
+                UpsertOption(mut borrow opts, borrow body, "", false);
+            end if;
+        else if StartsWith(borrow tok, "-") and (tok_len > 1) then
+            key := Substring(borrow tok, 1, UInt32(tok_len - 1));
+            if (tok_len = 2) and IsInList(borrow key, borrow value_flags) and ((i + 1) < n) then
+                i := i + 1;
+                UpsertOption(mut borrow opts, borrow key, borrow argv[i], true);
+            else
+                UpsertOption(mut borrow opts, borrow key, "", false);
+            end if;
+        else
+            pos.Push(tok);
+        end if;
+        i := i + 1;
+    end while;
+    return CliArgs(program_name: prog, positionals: pos, options: opts);
+end ParseArgsWithValueFlags;
+
+function ParseArgs(borrow argv: array of String) return CliArgs is
+var
+    empty_vf: array of String;
+begin
+    SetLength(empty_vf, 0);
+    return ParseArgsWithValueFlags(borrow argv, borrow empty_vf);
+end ParseArgs;
+
+function ParseSystemArgs() return CliArgs is
+var
+    cnt, i: Int32;
+    argv: array of String;
+begin
+    cnt := ParamCount();
+    SetLength(argv, cnt + 1);
+    i := 0;
+    while i <= cnt do
+        argv[i] := ParamStr(i);
+        i := i + 1;
+    end while;
+    return ParseArgs(borrow argv);
+end ParseSystemArgs;
+
+function HasFlag(borrow args: CliArgs; borrow name: String) return Bool is
+var
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow args.options));
+    i := 0;
+    while i < n do
+        if args.options[i].name = name then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end HasFlag;
+
+function GetOption(borrow args: CliArgs; borrow name: String) return Option<String> is
+var
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow args.options));
+    i := 0;
+    while i < n do
+        if (args.options[i].name = name) and args.options[i].has_value then
+            return Some(args.options[i].opt_val);
+        end if;
+        i := i + 1;
+    end while;
+    return None;
+end GetOption;
+
+function GetOptionOr(borrow args: CliArgs; borrow name, fallback: String) return String is
+var
+    opt: Option<String>;
+begin
+    opt := GetOption(borrow args, borrow name);
+    if opt.is_some then
+        return opt.value;
+    end if;
+    return fallback;
+end GetOptionOr;
+
+function GetOptionInt(borrow args: CliArgs; borrow name: String; fallback: Int32) return Int32 is
+var
+    opt: Option<String>;
+    parsed: Option<Int32>;
+begin
+    opt := GetOption(borrow args, borrow name);
+    if not opt.is_some then
+        return fallback;
+    end if;
+    parsed := TryStrToInt(opt.value);
+    if parsed.is_some then
+        return parsed.value;
+    end if;
+    return fallback;
+end GetOptionInt;
+
+function PositionalCount(borrow args: CliArgs) return Int32 is
+begin
+    return Int32(Length(borrow args.positionals));
+end PositionalCount;
+
+function PositionalAt(borrow args: CliArgs; index: Int32) return Option<String> is
+var
+    n: Int32;
+begin
+    n := Int32(Length(borrow args.positionals));
+    if (index < 0) or (index >= n) then
+        return None;
+    end if;
+    return Some(args.positionals[index]);
+end PositionalAt;
+
+end Cli.

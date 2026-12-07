@@ -1,0 +1,86 @@
+module stdlib_crypto_test;
+
+import Bytes;
+import Crypto;
+
+program Main;
+var
+    k1, d1, k2, d2, pw, salt, pb1, pb2, r1, r2: array of UInt8;
+    i: Int32;
+    pw_hash, jwt, tampered: String;
+    jwt_res: Result<String, String>;
+    any_nz: Bool;
+begin
+    // 1. NIST SHA-256 vectors
+    Assert(Crypto.Sha256Str("") = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    Assert(Crypto.Sha256Str("abc") = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    Assert(Crypto.Sha256Str("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") =
+           "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+
+    // 2. NIST SHA-512 vectors
+    Assert(Crypto.Sha512Str("") =
+           "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e");
+    Assert(Crypto.Sha512Str("abc") =
+           "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
+
+    // 3. RFC 4231 HMAC-SHA256 & HMAC-SHA512 vectors
+    SetLength(k1, 20);
+    i := 0;
+    while i < 20 do
+        k1[i] := $0b;
+        i := i + 1;
+    end while;
+    d1 := Bytes.FromStr("Hi There");
+    Assert(Crypto.HmacSha256Hex(borrow k1, borrow d1) =
+           "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+    Assert(Crypto.HmacSha512Hex(borrow k1, borrow d1) =
+           "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854");
+
+    k2 := Bytes.FromStr("Jefe");
+    d2 := Bytes.FromStr("what do ya want for nothing?");
+    Assert(Crypto.HmacSha256Hex(borrow k2, borrow d2) =
+           "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+
+    // 4. RFC 6070 PBKDF2-HMAC-SHA256 vectors
+    pw := Bytes.FromStr("password");
+    salt := Bytes.FromStr("salt");
+    pb1 := Crypto.Pbkdf2Sha256(borrow pw, borrow salt, 1, 32);
+    Assert(Bytes.HexEncode(borrow pb1) =
+           "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
+    pb2 := Crypto.Pbkdf2Sha256(borrow pw, borrow salt, 2, 32);
+    Assert(Bytes.HexEncode(borrow pb2) =
+           "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43");
+
+    // 5. Salted Password Hashing + Constant-Time Verify
+    pw_hash := Crypto.HashPassword("s3cr3t-delsafe", 2000);
+    Assert(StartsWith(borrow pw_hash, "pbkdf2_sha256$2000$"));
+    Assert(Crypto.VerifyPassword("s3cr3t-delsafe", borrow pw_hash));
+    Assert(not Crypto.VerifyPassword("wrong-pass", borrow pw_hash));
+
+    // 6. JWT HS256 Sign & Verify
+    jwt := Crypto.JwtSignHS256("{\"sub\":42,\"role\":\"admin\"}", "super-secret-key");
+    jwt_res := Crypto.JwtVerifyHS256(borrow jwt, "super-secret-key");
+    Assert(jwt_res.is_ok and (jwt_res.value = "{\"sub\":42,\"role\":\"admin\"}"));
+    Assert(Crypto.JwtVerifyHS256(borrow jwt, "wrong-secret").is_err);
+    tampered := jwt + "x";
+    Assert(Crypto.JwtVerifyHS256(borrow tampered, "super-secret-key").is_err);
+
+    // 7. OS CSPRNG RandomBytes
+    r1 := Crypto.RandomBytes(32);
+    r2 := Crypto.RandomBytes(32);
+    Assert(Int32(Length(borrow r1)) = 32);
+    Assert(Int32(Length(borrow r2)) = 32);
+    any_nz := false;
+    i := 0;
+    while i < 32 do
+        if r1[i] <> 0 then
+            any_nz := true;
+        end if;
+        i := i + 1;
+    end while;
+    Assert(any_nz);
+    Assert(not Crypto.CryptoEqual(borrow r1, borrow r2));
+    Assert(Int32(Length(Crypto.RandomHex(16))) = 32);
+
+    PrintLn("=== PHASE 75.2 TEST PASSED (SHA256/512, HMAC, PBKDF2, JWT, CSPRNG) ===");
+end stdlib_crypto_test.

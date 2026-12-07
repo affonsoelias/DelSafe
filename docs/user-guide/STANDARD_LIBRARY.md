@@ -8,6 +8,15 @@ Import any standard library module using `import <Module>;` (for example, `impor
 
 ## 1. Standard Library Modules (`std/*.dels`)
 
+### `Bytes` (`std/bytes.dels`)
+- **Types:** `ByteBuf`, `ByteReader`
+- **Buffers, Endianness & Readers:** `NewBuf`, `FromBytes`, `FromStr`, `ToStr`, `BufLen`, `BufClear`, `AsBytes`, `PutByte`, `PutBytes`, `PutStr`, `PutU16BE`, `PutU16LE`, `PutU32BE`, `PutU32LE`, `PutU64BE`, `PutU64LE`, `NewReader`, `Remaining`, `ReadByte`, `ReadExact`, `ReadU16BE`, `ReadU16LE`, `ReadU32BE`, `ReadU32LE`, `ReadU64BE`, `ReadU64LE` (returning `Result<..., String>`)
+- **`Span<UInt8>` & Encodings:** `SpanEquals`, `SpanToHex`, `SpanReadU16BE`, `SpanReadU32BE`, `SpanReadU32LE`, `SpanReadU64BE`, `EqualBytes`, `ConstantTimeEqual`, `Concat`, `SliceBytes`, `HexEncode`, `HexDecode`, `Base64Encode`, `Base64Decode`, `Base64UrlEncode`, `Base64UrlDecode`
+
+### `Cli` (`std/cli.dels`)
+- **Types:** `CliOption`, `CliArgs`
+- **Routines:** `ParseArgs`, `ParseArgsWithValueFlags`, `ParseSystemArgs`, `HasFlag`, `GetOption`, `GetOptionOr`, `GetOptionInt`, `PositionalCount`, `PositionalAt` (supports `--flag`, `-f`, `--key=val`, value flags, and `--` separator)
+
 ### `Collections` (`std/collections.dels`)
 - **Types:** `FixedBuffer { capacity: UInt32; count: UInt32; }`, `StringBuilder { buffer: String; length: UInt32; }`
 - **Routines:**
@@ -19,6 +28,10 @@ Import any standard library module using `import <Module>;` (for example, `impor
   - `Append(mut borrow sb: StringBuilder; borrow text: String)`
   - `ToString(borrow sb: StringBuilder) return String`
 
+### `Crypto` (`std/crypto.dels`)
+- **Hashing & KDF (NIST / RFC 4231 / RFC 6070):** `Sha256`, `Sha256Hex`, `Sha256Str`, `Sha512`, `Sha512Hex`, `Sha512Str`, `HmacSha256`, `HmacSha256Hex`, `HmacSha512`, `HmacSha512Hex`, `Pbkdf2Sha256`
+- **Passwords, JWT, Equality & OS CSPRNG:** `HashPassword`, `VerifyPassword`, `JwtSignHS256`, `JwtVerifyHS256`, `CryptoEqual`, `ConstantTimeEqualStr`, `RandomBytes`, `RandomHex`, `RandomUInt64` (backed by `OsRandomBytes`)
+
 ### `DateTime` (`std/datetime.dels`)
 - **Types:**
   - `DateTime { year, month, day, hour, minute, second, millisecond, offset_seconds: Int32 }`
@@ -29,25 +42,16 @@ Import any standard library module using `import <Module>;` (for example, `impor
 - **ISO-8601 Formatting & Parsing:** `FormatDate(borrow dt)`, `FormatTime(borrow dt)`, `FormatIso8601(borrow dt)`, `FormatIso8601Millis(borrow dt)`, `ParseIso8601(borrow s) return Result<DateTime, String>`
 
 ### `FS` (`std/fs.dels`)
-- **Types:** `FileInfo { path: String; size_bytes: Int64; exists: Bool; is_dir: Bool; }`
+- **Types:** `FileInfo { path: String; size_bytes: Int64; exists: Bool; is_dir: Bool; }`, `FsError = enum NotFound, AlreadyExists, ReadFailed, WriteFailed, InvalidPath end enum;`
 - **Routines:**
-  - `MakeDir(borrow path: String) return Bool`
-  - `DeleteDir(borrow path: String) return Bool`
-  - `RemoveFile(borrow path: String) return Bool`
-  - `HasDir(borrow path: String) return Bool`
-  - `GetFileSize(borrow path: String) return Int64`
-  - `ReadDir(borrow path: String) return array of String`
-  - `CopyFileTo(borrow src, dst: String) return Bool`
-  - `MoveFile(borrow old_path, new_path: String) return Bool`
-  - `GetFileInfo(borrow path: String) return FileInfo`
+  - `MakeDir`, `DeleteDir`, `RemoveFile`, `HasDir`, `GetFileSize`, `ReadDir`, `CopyFileTo`, `MoveFile`, `GetFileInfo`
+  - **Result & Binary APIs:** `ReadBytes`, `WriteBytes`, `ReadText`, `WriteText`, `EnsureDir`, `RemoveFileSafe` (returning `Result<..., FsError>`)
 
 ### `IO` (`std/io.dels`)
 - **Types:** `IOError = enum FileNotFound, PermissionDenied, DiskError end enum;`
 - **Routines:**
-  - `LogInfo(borrow message: String)` / `WriteOut(borrow text: String)` / `ReadLine() return String`
-  - `GetEnvVar(borrow name: String) return String` / `SetEnvVar(borrow name, value: String) return Bool`
-  - `Exists(borrow path: String) return Bool`
-  - `ReadAll(borrow path: String) return String` / `WriteAll(borrow path, content: String) return Bool`
+  - `LogInfo`, `WriteOut`, `ReadLine`, `GetEnvVar`, `SetEnvVar`, `Exists`, `ReadAll`, `WriteAll`
+  - **Result & Binary APIs:** `TryReadAll`, `TryWriteAll`, `TryReadBytes`, `TryWriteBytes` (returning `Result<..., IOError>`)
 
 ### `JSON` (`std/json.dels`)
 - **Types:** `JsonBuilder { buffer: String; count: UInt32; }`
@@ -59,16 +63,24 @@ Import any standard library module using `import <Module>;` (for example, `impor
   - `ArrayLength(borrow json_array: String) return Int32`
   - `ArrayGet`, `ArrayGetString`, `ArrayGetInt`, `ArrayGetFloat`
 
+### `Log` (`std/log.dels`) *(import as alias, e.g. `import Log as Logger;`, when also calling built-in math `Log()`)*
+- **Types:** `LogLevel`, `LogFormat` (`Text`, `Json`), `LogField`, `Logger`
+- **Routines:** `NewLogger`, `LevelToString`, `LevelRank`, `ShouldLog`, `Field`, `FieldInt`, `FieldBool`, `FormatEntry`, `LogWith`, `LogTrace`, `LogDebug`, `LogInfo`, `LogWarn`, `LogError`
+
 ### `Math` (`std/math.dels`)
 - **Types:** `MathError = enum DivisionByZero, InvalidDomain end enum;`
 - **Routines:** `Abs`, `Max`, `Min`, `Clamp` (with `require min_val <= max_val`), `SqrtSafe(borrow x: Float64) return Result<Float64, MathError>`
+
+### `Process` (`std/process.dels`)
+- **Types:** `ProcessError`, `ProcessOutput { exit_code: Int32; stdout_text, stderr_text: String; }`
+- **Routines:** `Run(prog, args)`, `RunInDir(prog, args, cwd)`, `RunChecked(prog, args)`, `RunCheckedInDir(prog, args, cwd)`, `OutputSuccess` (backed by `ExecProcess` without shell invocation)
 
 ### `Strings` (`std/strings.dels`)
 - **Routines:** `IsEmpty`, `Equals`, `PrintMessage`, `StrLen`, `GetChar`, `Substr`, `SplitBy`, `JoinWith`, `PadStart`, `PadEnd`, `RepeatText`, `ParseFloat`, `TryParseInt`, `TryParseFloat`
 
 ### `Net` (`std/net.dels`) & `HTTP` (`std/http.dels`)
-- **`Net` Types:** `Socket`, `HttpRequest`, `HttpResponse`
-- **`Net` Routines:** `NewSocket`, `Connect`, `SendData`, `CloseSocket`, `SocketListenServer`, `SocketAcceptClient`, `SocketConnectClient`, `SocketSendString`, `SocketRecvString`, `SocketCloseHandle`, `SocketSetTimeoutMs`, `SocketGetPeerIP`, `SocketSendRawHex`, `SocketRecvRawHex`, `BuildHttpRequest`, `BuildHttpResponse`, `ParseHttpRequest`, `ParseHttpResponse`
+- **`Net` Types:** `Socket`, `HttpRequest`, `HttpResponse`, `NetError`
+- **`Net` Routines:** `NewSocket`, `Connect`, `SendData`, `CloseSocket`, `SocketListenServer`, `SocketAcceptClient`, `SocketConnectClient`, `SocketSendString`, `SocketRecvString`, `SocketCloseHandle`, `SocketSetTimeoutMs`, `SocketGetPeerIP`, `SocketSendRawHex`, `SocketRecvRawHex`, `BuildHttpRequest`, `BuildHttpResponse`, `ParseHttpRequest`, `ParseHttpResponse`, plus `Result`-returning `Listen`, `Accept`, `ConnectTo`, `SendBytes`, `RecvBytes`, `SendText`, `RecvText` (`Result<..., NetError>`)
 - **`HTTP` Server & Local Types/Routines:** `Client`, `Server`, `NewClient`, `Get`, `Post`, `NewServer`, `AcceptRequest`, `SendResponse`, `StopServer`
 - **`HTTP` Outbound HTTPS Client (`libcurl` FFI, default-on TLS verification):**
   - **Types:** `HttpHeader { name, hdr_val: String }`, `HttpsOptions { timeout_ms, connect_timeout_ms: Int32; verify_tls, follow_redirects: Bool; ca_bundle_path, no_proxy, user_agent: String; max_response_bytes: Int32; headers: array of HttpHeader; }`, `HttpsResponse { status_code: UInt32; content_type, body, headers_raw, effective_url: String; }`
@@ -79,6 +91,10 @@ Import any standard library module using `import <Module>;` (for example, `impor
 - **Types:** `AtomicInt32`, `Mutex`
 - **Atomics:** `NewAtomic`, `AtomicLoad`, `AtomicStore`, `AtomicFetchAdd`, `AtomicAdd`, `AtomicCompareExchange`, `AtomicDestroy`
 - **Mutexes:** `NewMutex`, `Lock`, `Unlock`, `IsLocked`, `MutexLock`, `MutexTryLock`, `MutexUnlock`, `MutexDestroy`
+
+### `Testing` (`std/testing.dels`)
+- **Types:** `TestContext`
+- **Routines:** `NewSuite`, `BeginCase`, `EndCase`, `RecordFailure`, `ExpectTrue`, `ExpectFalse`, `ExpectEqInt`, `ExpectEqStr`, `ExpectEqBool`, `ExpectNear`, `ExpectContains`, `ExpectBytesEq`, `ExpectOkStr`, `ExpectErrStr`, `ExpectOkInt`, `ExpectErrInt`, `FailureCount`, `AllPassed`, `FormatReport`, `FinishSuite`
 
 ### `Time` (`std/time.dels`)
 - **Types:** `Timer { start_ns: UInt64; stop_ns: UInt64; is_running: Bool; }`
@@ -99,7 +115,7 @@ These intrinsics are available globally without extra imports:
 - **Strings & Conversions:** `Length(s)`, `CharAt(s, idx)`, `Substring(s, start, count)`, `Trim`, `UpperCase`, `LowerCase`, `StartsWith`, `EndsWith`, `Contains`, `IndexOf`, `Replace`, `Split`, `Join`, `PadLeft`, `PadRight`, `RepeatStr`, `IntToStr`, `FloatToStr`, `StrToInt`, `StrToFloat`, `TryStrToInt`, `TryStrToFloat`, `Ord(ch)`, `Chr(n)`
 - **Math:** `Abs`, `Min`, `Max`, `Clamp`, `Sqrt`, `Floor`, `Ceil`, `Round`, `Pow`, `Exp`, `Log`, `Sin`, `Cos`, `Tan`, `Atan2`, `RandomInt`, `RandomFloat`
 - **Dynamic Arrays (`array of T`) & Maps (`map[K]V`):** `SetLength`, `Length`, `.Push()`, `.Pop()`, `.Clear()`, `.Insert()`, `.Delete()`, `.Slice()`, `.Contains()`, `.Remove()`, `.Count()`
-- **File System & Environment:** `FileExists`, `ReadFile`, `WriteFile`, `CreateDir`, `RemoveDir`, `DeleteFile`, `DirExists`, `ListDir`, `CopyFile`, `RenameFile`, `GetEnv`, `SetEnv`
+- **File System, Binary I/O, Sockets, Crypto & Process (hosted):** `FileExists`, `ReadFile`, `WriteFile`, `ReadFileBytes`, `WriteFileBytes`, `CreateDir`, `RemoveDir`, `DeleteFile`, `DirExists`, `ListDir`, `CopyFile`, `RenameFile`, `GetEnv`, `SetEnv`, `SocketSendBytes`, `SocketRecvBytes`, `OsRandomBytes`, `ExecProcess`
 - **Memory & Concurrency:** `Box(val)`, `Free(x)`, `Dispose(x)`, `Default(T)`, `SizeOf(T)`, `Inc(x)`, `Dec(x)`, `NewChannel<T>(cap)`, `Send`, `Recv`, `TrySend`, `TryRecv`, `CloseChannel`, `IsChannelEmpty`, `IsChannelClosed`, `ChannelLen`, `DestroyChannel`
 - **Low-Level Memory, Layout, Views & Bit Intrinsics (`--freestanding` safe):** `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `VolatileRead<T>(ptr)`, `VolatileWrite<T>(ptr, val)`, `AlignOf(T)` / `AlignOf<T>()`, `OffsetOf(Rec, field)`, `SpanFromPtr<T>(ptr, len)`, `SpanFromArray(arr)` / `arr.AsSpan()`, `SubSpan(s, start, len)` / `s.SubSpan(...)`, `BitMask(w)`, `BitTest(v, bit)`, `BitSet(v, bit)`, `BitClear(v, bit)`, `BitExtract(v, lsb, w)`, `BitInsert(v, lsb, w, val)`
 - **FFI & C-String Boundaries (hosted-only):** `CStrToString(cs)` (fresh owned copy from `CStr`, `nil` -> `""`), `StringAsCStr(borrow s)` (borrowed null-terminated `CStr` view; implicit `CStr -> String` raises `E0308`)

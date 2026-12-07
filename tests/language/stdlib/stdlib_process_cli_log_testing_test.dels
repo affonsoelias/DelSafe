@@ -1,0 +1,105 @@
+module stdlib_process_cli_log_testing_test;
+
+import Process;
+import Cli;
+import Log as LoggerMod;
+import Testing;
+import Bytes;
+
+program Main;
+var
+    args, bad_args, spawn_args: array of String;
+    proc_res: Result<Process.ProcessOutput, Process.ProcessError>;
+    cli_argv, vflags: array of String;
+    parsed: Cli.CliArgs;
+    p0, p1: Option<String>;
+    logger_txt, logger_json: LoggerMod.Logger;
+    fields: array of LoggerMod.LogField;
+    txt_line, json_line: String;
+    neg_ctx, suite: Testing.TestContext;
+    ba, bb: array of UInt8;
+begin
+    // 1. Process execution (git --version, NonZeroExit, SpawnFailed)
+    SetLength(args, 1);
+    args[0] := "--version";
+    proc_res := Process.Run("git", borrow args);
+    Assert(proc_res.is_ok and Process.OutputSuccess(borrow proc_res.value) and Contains(borrow proc_res.value.stdout_text, "git version"));
+
+    SetLength(bad_args, 2);
+    bad_args[0] := "status";
+    bad_args[1] := "--definitely-invalid-flag-75";
+    proc_res := Process.RunChecked("git", borrow bad_args);
+    Assert(proc_res.is_err and (proc_res.error = Process.ProcessError.NonZeroExit));
+
+    SetLength(spawn_args, 0);
+    proc_res := Process.Run("definitely_nonexistent_delsafe_bin_xyz_75", borrow spawn_args);
+    Assert(proc_res.is_err and (proc_res.error = Process.ProcessError.SpawnFailed));
+
+    // 2. Cli parser (subcommands, --flag, --key=val, value_flags, -f, -- separator)
+    SetLength(cli_argv, 9);
+    cli_argv[0] := "mytool";
+    cli_argv[1] := "build";
+    cli_argv[2] := "--verbose";
+    cli_argv[3] := "--port=8080";
+    cli_argv[4] := "--out";
+    cli_argv[5] := "dist.bin";
+    cli_argv[6] := "-f";
+    cli_argv[7] := "--";
+    cli_argv[8] := "--literal-pos";
+
+    SetLength(vflags, 1);
+    vflags[0] := "out";
+    parsed := Cli.ParseArgsWithValueFlags(borrow cli_argv, borrow vflags);
+
+    Assert(parsed.program_name = "mytool");
+    Assert(Cli.HasFlag(borrow parsed, "verbose"));
+    Assert(Cli.HasFlag(borrow parsed, "f"));
+    Assert(not Cli.HasFlag(borrow parsed, "missing"));
+    Assert(Cli.GetOptionInt(borrow parsed, "port", 80) = 8080);
+    Assert(Cli.GetOptionOr(borrow parsed, "out", "") = "dist.bin");
+    Assert(Cli.PositionalCount(borrow parsed) = 2);
+    p0 := Cli.PositionalAt(borrow parsed, 0);
+    Assert(p0.is_some and (p0.value = "build"));
+    p1 := Cli.PositionalAt(borrow parsed, 1);
+    Assert(p1.is_some and (p1.value = "--literal-pos"));
+
+    // 3. Log formatting (level filter, Text & JSON escaping)
+    logger_txt := LoggerMod.NewLogger("api", LoggerMod.LogLevel.Info, LoggerMod.LogFormat.Text, false);
+    Assert(not LoggerMod.ShouldLog(borrow logger_txt, LoggerMod.LogLevel.Debug));
+    Assert(LoggerMod.ShouldLog(borrow logger_txt, LoggerMod.LogLevel.Info));
+    Assert(LoggerMod.ShouldLog(borrow logger_txt, LoggerMod.LogLevel.Error));
+
+    SetLength(fields, 2);
+    fields[0] := LoggerMod.FieldInt("status", 200);
+    fields[1] := LoggerMod.Field("path", "/v1/health");
+    txt_line := LoggerMod.FormatEntry(borrow logger_txt, LoggerMod.LogLevel.Info, "ready", borrow fields);
+    Assert(txt_line = "[INFO] [api] ready status=200 path=\"/v1/health\"");
+
+    logger_json := LoggerMod.NewLogger("api", LoggerMod.LogLevel.Info, LoggerMod.LogFormat.Json, false);
+    json_line := LoggerMod.FormatEntry(borrow logger_json, LoggerMod.LogLevel.Warn, "quote \"x\"", borrow fields);
+    Assert(Contains(borrow json_line, "\"level\":\"WARN\""));
+    Assert(Contains(borrow json_line, "\"msg\":\"quote \\\"x\\\"\""));
+    Assert(Contains(borrow json_line, "\"status\":200"));
+
+    // 4. Testing module (accumulates failures without aborting, reports diff)
+    neg_ctx := Testing.NewSuite("neg_check");
+    Testing.BeginCase(mut borrow neg_ctx, "math");
+    Testing.ExpectEqInt(mut borrow neg_ctx, 2 + 2, 4, "sum");
+    Testing.ExpectEqInt(mut borrow neg_ctx, 2 + 2, 5, "bad_sum");
+    Testing.EndCase(mut borrow neg_ctx);
+    Assert(Testing.FailureCount(borrow neg_ctx) = 1);
+    Assert(not Testing.AllPassed(borrow neg_ctx));
+    Assert(Contains(Testing.FormatReport(borrow neg_ctx), "expected 5, got 4"));
+
+    suite := Testing.NewSuite("phase75_meta");
+    Testing.BeginCase(mut borrow suite, "bytes_and_str");
+    ba := Bytes.FromStr("ab");
+    bb := Bytes.FromStr("ab");
+    Testing.ExpectBytesEq(mut borrow suite, borrow ba, borrow bb, "bytes");
+    Testing.ExpectContains(mut borrow suite, "DelSafe", "Safe", "substr");
+    Testing.ExpectNear(mut borrow suite, 3.1415, 3.14, 0.01, "pi");
+    Testing.EndCase(mut borrow suite);
+    Testing.FinishSuite(borrow suite);
+
+    PrintLn("=== PHASE 75.3 + 75.4 TEST PASSED (PROCESS, CLI, LOG, TESTING) ===");
+end stdlib_process_cli_log_testing_test.

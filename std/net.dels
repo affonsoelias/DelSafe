@@ -1,6 +1,7 @@
 module Net;
 
 import Strings;
+import Bytes;
 
 interface
 
@@ -24,6 +25,16 @@ type
         body: String;
     end record;
 
+    NetError = enum
+        NotConnected,
+        BindFailed,
+        AcceptFailed,
+        ConnectFailed,
+        SendFailed,
+        RecvFailed,
+        InvalidArgument
+    end enum;
+
 function NewSocket(borrow h: String; borrow p: UInt32) return Socket;
 function Connect(mut borrow s: Socket) return Bool;
 function SendData(borrow s: Socket; borrow payload: String) return UInt32;
@@ -42,6 +53,14 @@ function BuildHttpRequest(borrow method, host, path: String) return String;
 function BuildHttpResponse(borrow status_code: UInt32; borrow content_type, body: String) return String;
 function ParseHttpRequest(borrow raw_request: String; mut borrow out_req: HttpRequest) return Bool;
 function ParseHttpResponse(borrow raw_response: String; mut borrow out_resp: HttpResponse) return Bool;
+
+function Listen(p: UInt32; backlog: Int32) return Result<Socket, NetError>;
+function Accept(borrow server: Socket) return Result<Socket, NetError>;
+function ConnectTo(borrow host: String; p: UInt32) return Result<Socket, NetError>;
+function SendBytes(borrow s: Socket; borrow payload: array of UInt8) return Result<Int32, NetError>;
+function RecvBytes(borrow s: Socket; max_len: Int32) return Result<array of UInt8, NetError>;
+function SendText(borrow s: Socket; borrow payload: String) return Result<Int32, NetError>;
+function RecvText(borrow s: Socket; max_len: Int32) return Result<String, NetError>;
 
 implementation
 
@@ -262,5 +281,97 @@ begin
     out_resp.body := raw_response;
     return true;
 end ParseHttpResponse;
+
+function Listen(p: UInt32; backlog: Int32) return Result<Socket, NetError> is
+var
+    fd: Int32;
+begin
+    if backlog <= 0 then
+        return Err(NetError.InvalidArgument);
+    end if;
+    fd := SocketListen(p, backlog);
+    if fd < 0 then
+        return Err(NetError.BindFailed);
+    end if;
+    return Ok(Socket(fd: fd, port: p, host: "0.0.0.0", is_open: true));
+end Listen;
+
+function Accept(borrow server: Socket) return Result<Socket, NetError> is
+var
+    client_fd: Int32;
+begin
+    if (not server.is_open) or (server.fd < 0) then
+        return Err(NetError.NotConnected);
+    end if;
+    client_fd := SocketAccept(server.fd);
+    if client_fd < 0 then
+        return Err(NetError.AcceptFailed);
+    end if;
+    return Ok(Socket(fd: client_fd, port: server.port, host: "client", is_open: true));
+end Accept;
+
+function ConnectTo(borrow host: String; p: UInt32) return Result<Socket, NetError> is
+var
+    conn_fd: Int32;
+begin
+    if Length(borrow host) = 0 then
+        return Err(NetError.InvalidArgument);
+    end if;
+    conn_fd := SocketConnect(host, p);
+    if conn_fd < 0 then
+        return Err(NetError.ConnectFailed);
+    end if;
+    return Ok(Socket(fd: conn_fd, port: p, host: host, is_open: true));
+end ConnectTo;
+
+function SendBytes(borrow s: Socket; borrow payload: array of UInt8) return Result<Int32, NetError> is
+var
+    sent: Int32;
+begin
+    if (not s.is_open) or (s.fd < 0) then
+        return Err(NetError.NotConnected);
+    end if;
+    sent := SocketSendBytes(s.fd, borrow payload);
+    if sent < 0 then
+        return Err(NetError.SendFailed);
+    end if;
+    return Ok(sent);
+end SendBytes;
+
+function RecvBytes(borrow s: Socket; max_len: Int32) return Result<array of UInt8, NetError> is
+var
+    buf: array of UInt8;
+begin
+    if (not s.is_open) or (s.fd < 0) then
+        return Err(NetError.NotConnected);
+    end if;
+    if max_len <= 0 then
+        return Err(NetError.InvalidArgument);
+    end if;
+    buf := SocketRecvBytes(s.fd, max_len);
+    if Int32(Length(borrow buf)) = 0 then
+        return Err(NetError.RecvFailed);
+    end if;
+    return Ok(buf);
+end RecvBytes;
+
+function SendText(borrow s: Socket; borrow payload: String) return Result<Int32, NetError> is
+var
+    raw: array of UInt8;
+begin
+    raw := FromStr(borrow payload);
+    return SendBytes(borrow s, borrow raw);
+end SendText;
+
+function RecvText(borrow s: Socket; max_len: Int32) return Result<String, NetError> is
+var
+    res: Result<array of UInt8, NetError>;
+begin
+    res := RecvBytes(borrow s, max_len);
+    if res.is_ok then
+        return Ok(ToStr(borrow res.value));
+    end if;
+    return Err(res.error);
+end RecvText;
 
 end Net.

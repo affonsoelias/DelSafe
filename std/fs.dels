@@ -10,6 +10,14 @@ type
         is_dir: Bool;
     end record;
 
+    FsError = enum
+        NotFound,
+        AlreadyExists,
+        ReadFailed,
+        WriteFailed,
+        InvalidPath
+    end enum;
+
 function MakeDir(borrow path: String) return Bool;
 function DeleteDir(borrow path: String) return Bool;
 function RemoveFile(borrow path: String) return Bool;
@@ -19,6 +27,13 @@ function ReadDir(borrow path: String) return array of String;
 function CopyFileTo(borrow src, dst: String) return Bool;
 function MoveFile(borrow old_path, new_path: String) return Bool;
 function GetFileInfo(borrow path: String) return FileInfo;
+
+function ReadBytes(borrow path: String) return Result<array of UInt8, FsError>;
+function WriteBytes(borrow path: String; borrow data: array of UInt8) return Result<Bool, FsError>;
+function ReadText(borrow path: String) return Result<String, FsError>;
+function WriteText(borrow path, content: String) return Result<Bool, FsError>;
+function EnsureDir(borrow path: String) return Result<Bool, FsError>;
+function RemoveFileSafe(borrow path: String) return Result<Bool, FsError>;
 
 implementation
 
@@ -77,5 +92,80 @@ begin
     end if;
     return FileInfo(path: path, size_bytes: sz, exists: ex, is_dir: is_d);
 end GetFileInfo;
+
+function ReadBytes(borrow path: String) return Result<array of UInt8, FsError> is
+var
+    data: array of UInt8;
+begin
+    if Length(borrow path) = 0 then
+        return Err(FsError.InvalidPath);
+    end if;
+    if not FileExists(borrow path) then
+        return Err(FsError.NotFound);
+    end if;
+    data := ReadFileBytes(borrow path);
+    return Ok(data);
+end ReadBytes;
+
+function WriteBytes(borrow path: String; borrow data: array of UInt8) return Result<Bool, FsError> is
+begin
+    if Length(borrow path) = 0 then
+        return Err(FsError.InvalidPath);
+    end if;
+    if not WriteFileBytes(borrow path, borrow data) then
+        return Err(FsError.WriteFailed);
+    end if;
+    return Ok(true);
+end WriteBytes;
+
+function ReadText(borrow path: String) return Result<String, FsError> is
+begin
+    if Length(borrow path) = 0 then
+        return Err(FsError.InvalidPath);
+    end if;
+    if not FileExists(borrow path) then
+        return Err(FsError.NotFound);
+    end if;
+    return Ok(ReadFile(borrow path));
+end ReadText;
+
+function WriteText(borrow path, content: String) return Result<Bool, FsError> is
+begin
+    if Length(borrow path) = 0 then
+        return Err(FsError.InvalidPath);
+    end if;
+    if not WriteFile(borrow path, borrow content) then
+        return Err(FsError.WriteFailed);
+    end if;
+    return Ok(true);
+end WriteText;
+
+function EnsureDir(borrow path: String) return Result<Bool, FsError> is
+begin
+    if Length(borrow path) = 0 then
+        return Err(FsError.InvalidPath);
+    end if;
+    if DirExists(borrow path) then
+        return Ok(true);
+    end if;
+    if not CreateDir(borrow path) then
+        return Err(FsError.WriteFailed);
+    end if;
+    return Ok(true);
+end EnsureDir;
+
+function RemoveFileSafe(borrow path: String) return Result<Bool, FsError> is
+begin
+    if Length(borrow path) = 0 then
+        return Err(FsError.InvalidPath);
+    end if;
+    if not FileExists(borrow path) then
+        return Err(FsError.NotFound);
+    end if;
+    if not DeleteFile(borrow path) then
+        return Err(FsError.WriteFailed);
+    end if;
+    return Ok(true);
+end RemoveFileSafe;
 
 end FS.

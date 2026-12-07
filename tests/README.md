@@ -19,10 +19,10 @@ This directory holds the automated test suite executed by `delsafec test` across
 ## Running Tests
 
 ```bash
-# Run the full test suite across both Free Pascal and C99 (FPC 65/65 | C99 67/67)
+# Run the full test suite across both Free Pascal and C99 (FPC 68/68 | C99 70/70)
 delsafec test --target=all
 
-# Run Dual-Backend Differential Testing (65/65 identical | 0 diverged | 2 skipped)
+# Run Dual-Backend Differential Testing (68/68 identical | 0 diverged | 2 skipped)
 delsafec test --diff
 
 # Run the C99 test suite under UndefinedBehaviorSanitizer (or --sanitize=all on Linux/macOS)

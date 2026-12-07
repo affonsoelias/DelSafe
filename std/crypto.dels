@@ -1,0 +1,696 @@
+module Crypto;
+
+import Bytes;
+
+interface
+
+function Sha256(borrow data: array of UInt8) return array of UInt8;
+function Sha256Hex(borrow data: array of UInt8) return String;
+function Sha256Str(borrow text: String) return String;
+
+function Sha512(borrow data: array of UInt8) return array of UInt8;
+function Sha512Hex(borrow data: array of UInt8) return String;
+function Sha512Str(borrow text: String) return String;
+
+function HmacSha256(borrow key, msg: array of UInt8) return array of UInt8;
+function HmacSha256Hex(borrow key, msg: array of UInt8) return String;
+function HmacSha512(borrow key, msg: array of UInt8) return array of UInt8;
+function HmacSha512Hex(borrow key, msg: array of UInt8) return String;
+
+function Pbkdf2Sha256(borrow password, salt: array of UInt8; iterations, dk_len: Int32) return array of UInt8;
+
+function CryptoEqual(borrow a, b: array of UInt8) return Bool;
+function ConstantTimeEqualStr(borrow a, b: String) return Bool;
+
+function RandomBytes(count: Int32) return array of UInt8;
+function RandomHex(byte_count: Int32) return String;
+function RandomUInt64() return UInt64;
+
+function HashPassword(borrow password: String; iterations: Int32) return String;
+function VerifyPassword(borrow password, encoded_hash: String) return Bool;
+
+function JwtSignHS256(borrow payload_json, secret: String) return String;
+function JwtVerifyHS256(borrow token, secret: String) return Result<String, String>;
+
+implementation
+
+function U64(hi, lo: UInt32) return UInt64 is
+begin
+    return (UInt64(hi) shl 32) or UInt64(lo);
+end U64;
+
+function Add32(a, b: UInt32) return UInt32 is
+begin
+    return UInt32((UInt64(a) + UInt64(b)) and UInt64($FFFFFFFF));
+end Add32;
+
+function RoR32(x: UInt32; n: Int32) return UInt32 is
+begin
+    return ((x shr n) or (x shl (32 - n))) and $FFFFFFFF;
+end RoR32;
+
+function RoR64(x: UInt64; n: Int32) return UInt64 is
+begin
+    return (x shr n) or (x shl (64 - n));
+end RoR64;
+
+function K256At(i: Int32) return UInt32 is
+var
+    k: array[64] of UInt32;
+begin
+    k[0]  := $428a2f98; k[1]  := $71374491; k[2]  := $b5c0fbcf; k[3]  := $e9b5dba5;
+    k[4]  := $3956c25b; k[5]  := $59f111f1; k[6]  := $923f82a4; k[7]  := $ab1c5ed5;
+    k[8]  := $d807aa98; k[9]  := $12835b01; k[10] := $243185be; k[11] := $550c7dc3;
+    k[12] := $72be5d74; k[13] := $80deb1fe; k[14] := $9bdc06a7; k[15] := $c19bf174;
+    k[16] := $e49b69c1; k[17] := $efbe4786; k[18] := $0fc19dc6; k[19] := $240ca1cc;
+    k[20] := $2de92c6f; k[21] := $4a7484aa; k[22] := $5cb0a9dc; k[23] := $76f988da;
+    k[24] := $983e5152; k[25] := $a831c66d; k[26] := $b00327c8; k[27] := $bf597fc7;
+    k[28] := $c6e00bf3; k[29] := $d5a79147; k[30] := $06ca6351; k[31] := $14292967;
+    k[32] := $27b70a85; k[33] := $2e1b2138; k[34] := $4d2c6dfc; k[35] := $53380d13;
+    k[36] := $650a7354; k[37] := $766a0abb; k[38] := $81c2c92e; k[39] := $92722c85;
+    k[40] := $a2bfe8a1; k[41] := $a81a664b; k[42] := $c24b8b70; k[43] := $c76c51a3;
+    k[44] := $d192e819; k[45] := $d6990624; k[46] := $f40e3585; k[47] := $106aa070;
+    k[48] := $19a4c116; k[49] := $1e376c08; k[50] := $2748774c; k[51] := $34b0bcb5;
+    k[52] := $391c0cb3; k[53] := $4ed8aa4a; k[54] := $5b9cca4f; k[55] := $682e6ff3;
+    k[56] := $748f82ee; k[57] := $78a5636f; k[58] := $84c87814; k[59] := $8cc70208;
+    k[60] := $90befffa; k[61] := $a4506ceb; k[62] := $bef9a3f7; k[63] := $c67178f2;
+    return k[i];
+end K256At;
+
+function Sha256(borrow data: array of UInt8) return array of UInt8 is
+var
+    n, padded_len, blk, i, off: Int32;
+    bit_len: UInt64;
+    padded: array of UInt8;
+    h: array[8] of UInt32;
+    w: array[64] of UInt32;
+    a, b, c, d, e, f, g, hh: UInt32;
+    s0, s1, ch, maj, temp1, temp2, kval: UInt32;
+    digest: array of UInt8;
+begin
+    n := Int32(Length(borrow data));
+    padded_len := ((n + 9 + 63) div 64) * 64;
+    SetLength(padded, padded_len);
+    i := 0;
+    while i < padded_len do
+        padded[i] := 0;
+        i := i + 1;
+    end while;
+    i := 0;
+    while i < n do
+        padded[i] := data[i];
+        i := i + 1;
+    end while;
+    padded[n] := $80;
+
+    bit_len := UInt64(n) * UInt64(8);
+    padded[padded_len - 8] := UInt8((bit_len shr 56) and UInt64($FF));
+    padded[padded_len - 7] := UInt8((bit_len shr 48) and UInt64($FF));
+    padded[padded_len - 6] := UInt8((bit_len shr 40) and UInt64($FF));
+    padded[padded_len - 5] := UInt8((bit_len shr 32) and UInt64($FF));
+    padded[padded_len - 4] := UInt8((bit_len shr 24) and UInt64($FF));
+    padded[padded_len - 3] := UInt8((bit_len shr 16) and UInt64($FF));
+    padded[padded_len - 2] := UInt8((bit_len shr 8) and UInt64($FF));
+    padded[padded_len - 1] := UInt8(bit_len and UInt64($FF));
+
+    h[0] := $6a09e667; h[1] := $bb67ae85; h[2] := $3c6ef372; h[3] := $a54ff53a;
+    h[4] := $510e527f; h[5] := $9b05688c; h[6] := $1f83d9ab; h[7] := $5be0cd19;
+
+    blk := 0;
+    while blk < padded_len do
+        i := 0;
+        while i < 16 do
+            off := blk + i * 4;
+            w[i] := (UInt32(padded[off]) shl 24) or (UInt32(padded[off + 1]) shl 16) or
+                    (UInt32(padded[off + 2]) shl 8) or UInt32(padded[off + 3]);
+            i := i + 1;
+        end while;
+        while i < 64 do
+            s0 := RoR32(w[i - 15], 7) xor RoR32(w[i - 15], 18) xor (w[i - 15] shr 3);
+            s1 := RoR32(w[i - 2], 17) xor RoR32(w[i - 2], 19) xor (w[i - 2] shr 10);
+            w[i] := Add32(Add32(w[i - 16], s0), Add32(w[i - 7], s1));
+            i := i + 1;
+        end while;
+
+        a := h[0]; b := h[1]; c := h[2]; d := h[3];
+        e := h[4]; f := h[5]; g := h[6]; hh := h[7];
+
+        i := 0;
+        while i < 64 do
+            s1 := RoR32(e, 6) xor RoR32(e, 11) xor RoR32(e, 25);
+            ch := (e and f) xor ((e xor $FFFFFFFF) and g);
+            kval := K256At(i);
+            temp1 := Add32(Add32(hh, s1), Add32(ch, Add32(kval, w[i])));
+            s0 := RoR32(a, 2) xor RoR32(a, 13) xor RoR32(a, 22);
+            maj := (a and b) xor (a and c) xor (b and c);
+            temp2 := Add32(s0, maj);
+
+            hh := g; g := f; f := e; e := Add32(d, temp1);
+            d := c; c := b; b := a; a := Add32(temp1, temp2);
+            i := i + 1;
+        end while;
+
+        h[0] := Add32(h[0], a); h[1] := Add32(h[1], b); h[2] := Add32(h[2], c); h[3] := Add32(h[3], d);
+        h[4] := Add32(h[4], e); h[5] := Add32(h[5], f); h[6] := Add32(h[6], g); h[7] := Add32(h[7], hh);
+        blk := blk + 64;
+    end while;
+
+    SetLength(digest, 32);
+    i := 0;
+    while i < 8 do
+        digest[i * 4]     := UInt8((h[i] shr 24) and $FF);
+        digest[i * 4 + 1] := UInt8((h[i] shr 16) and $FF);
+        digest[i * 4 + 2] := UInt8((h[i] shr 8) and $FF);
+        digest[i * 4 + 3] := UInt8(h[i] and $FF);
+        i := i + 1;
+    end while;
+    return digest;
+end Sha256;
+
+function Sha256Hex(borrow data: array of UInt8) return String is
+var
+    d: array of UInt8;
+begin
+    d := Sha256(borrow data);
+    return Bytes.HexEncode(borrow d);
+end Sha256Hex;
+
+function Sha256Str(borrow text: String) return String is
+var
+    raw: array of UInt8;
+begin
+    raw := Bytes.FromStr(borrow text);
+    return Sha256Hex(borrow raw);
+end Sha256Str;
+
+function K512At(i: Int32) return UInt64 is
+var
+    hi, lo: array[80] of UInt32;
+begin
+    hi[0]  := $428a2f98; lo[0]  := $d728ae22; hi[1]  := $71374491; lo[1]  := $23ef65cd;
+    hi[2]  := $b5c0fbcf; lo[2]  := $ec4d3b2f; hi[3]  := $e9b5dba5; lo[3]  := $8189dbbc;
+    hi[4]  := $3956c25b; lo[4]  := $f348b538; hi[5]  := $59f111f1; lo[5]  := $b605d019;
+    hi[6]  := $923f82a4; lo[6]  := $af194f9b; hi[7]  := $ab1c5ed5; lo[7]  := $da6d8118;
+    hi[8]  := $d807aa98; lo[8]  := $a3030242; hi[9]  := $12835b01; lo[9]  := $45706fbe;
+    hi[10] := $243185be; lo[10] := $4ee4b28c; hi[11] := $550c7dc3; lo[11] := $d5ffb4e2;
+    hi[12] := $72be5d74; lo[12] := $f27b896f; hi[13] := $80deb1fe; lo[13] := $3b1696b1;
+    hi[14] := $9bdc06a7; lo[14] := $25c71235; hi[15] := $c19bf174; lo[15] := $cf692694;
+    hi[16] := $e49b69c1; lo[16] := $9ef14ad2; hi[17] := $efbe4786; lo[17] := $384f25e3;
+    hi[18] := $0fc19dc6; lo[18] := $8b8cd5b5; hi[19] := $240ca1cc; lo[19] := $77ac9c65;
+    hi[20] := $2de92c6f; lo[20] := $592b0275; hi[21] := $4a7484aa; lo[21] := $6ea6e483;
+    hi[22] := $5cb0a9dc; lo[22] := $bd41fbd4; hi[23] := $76f988da; lo[23] := $831153b5;
+    hi[24] := $983e5152; lo[24] := $ee66dfab; hi[25] := $a831c66d; lo[25] := $2db43210;
+    hi[26] := $b00327c8; lo[26] := $98fb213f; hi[27] := $bf597fc7; lo[27] := $beef0ee4;
+    hi[28] := $c6e00bf3; lo[28] := $3da88fc2; hi[29] := $d5a79147; lo[29] := $930aa725;
+    hi[30] := $06ca6351; lo[30] := $e003826f; hi[31] := $14292967; lo[31] := $0a0e6e70;
+    hi[32] := $27b70a85; lo[32] := $46d22ffc; hi[33] := $2e1b2138; lo[33] := $5c26c926;
+    hi[34] := $4d2c6dfc; lo[34] := $5ac42aed; hi[35] := $53380d13; lo[35] := $9d95b3df;
+    hi[36] := $650a7354; lo[36] := $8baf63de; hi[37] := $766a0abb; lo[37] := $3c77b2a8;
+    hi[38] := $81c2c92e; lo[38] := $47edaee6; hi[39] := $92722c85; lo[39] := $1482353b;
+    hi[40] := $a2bfe8a1; lo[40] := $4cf10364; hi[41] := $a81a664b; lo[41] := $bc423001;
+    hi[42] := $c24b8b70; lo[42] := $d0f89791; hi[43] := $c76c51a3; lo[43] := $0654be30;
+    hi[44] := $d192e819; lo[44] := $d6ef5218; hi[45] := $d6990624; lo[45] := $5565a910;
+    hi[46] := $f40e3585; lo[46] := $5771202a; hi[47] := $106aa070; lo[47] := $32bbd1b8;
+    hi[48] := $19a4c116; lo[48] := $b8d2d0c8; hi[49] := $1e376c08; lo[49] := $5141ab53;
+    hi[50] := $2748774c; lo[50] := $df8eeb99; hi[51] := $34b0bcb5; lo[51] := $e19b48a8;
+    hi[52] := $391c0cb3; lo[52] := $c5c95a63; hi[53] := $4ed8aa4a; lo[53] := $e3418acb;
+    hi[54] := $5b9cca4f; lo[54] := $7763e373; hi[55] := $682e6ff3; lo[55] := $d6b2b8a3;
+    hi[56] := $748f82ee; lo[56] := $5defb2fc; hi[57] := $78a5636f; lo[57] := $43172f60;
+    hi[58] := $84c87814; lo[58] := $a1f0ab72; hi[59] := $8cc70208; lo[59] := $1a6439ec;
+    hi[60] := $90befffa; lo[60] := $23631e28; hi[61] := $a4506ceb; lo[61] := $de82bde9;
+    hi[62] := $bef9a3f7; lo[62] := $b2c67915; hi[63] := $c67178f2; lo[63] := $e372532b;
+    hi[64] := $ca273ece; lo[64] := $ea26619c; hi[65] := $d186b8c7; lo[65] := $21c0c207;
+    hi[66] := $eada7dd6; lo[66] := $cde0eb1e; hi[67] := $f57d4f7f; lo[67] := $ee6ed178;
+    hi[68] := $06f067aa; lo[68] := $72176fba; hi[69] := $0a637dc5; lo[69] := $a2c898a6;
+    hi[70] := $113f9804; lo[70] := $bef90dae; hi[71] := $1b710b35; lo[71] := $131c471b;
+    hi[72] := $28db77f5; lo[72] := $23047d84; hi[73] := $32caab7b; lo[73] := $40c72493;
+    hi[74] := $3c9ebe0a; lo[74] := $15c9bebc; hi[75] := $431d67c4; lo[75] := $9c100d4c;
+    hi[76] := $4cc5d4be; lo[76] := $cb3e42b6; hi[77] := $597f299c; lo[77] := $fc657e2a;
+    hi[78] := $5fcb6fab; lo[78] := $3ad6faec; hi[79] := $6c44198c; lo[79] := $4a475817;
+    return U64(hi[i], lo[i]);
+end K512At;
+
+function Sha512(borrow data: array of UInt8) return array of UInt8 is
+var
+    n, padded_len, blk, i, off: Int32;
+    bit_len, hiw, low, all_ones: UInt64;
+    padded: array of UInt8;
+    h: array[8] of UInt64;
+    w: array[80] of UInt64;
+    a, b, c, d, e, f, g, hh: UInt64;
+    s0, s1, ch, maj, temp1, temp2, kval: UInt64;
+    digest: array of UInt8;
+begin
+    n := Int32(Length(borrow data));
+    padded_len := ((n + 17 + 127) div 128) * 128;
+    SetLength(padded, padded_len);
+    i := 0;
+    while i < padded_len do
+        padded[i] := 0;
+        i := i + 1;
+    end while;
+    i := 0;
+    while i < n do
+        padded[i] := data[i];
+        i := i + 1;
+    end while;
+    padded[n] := $80;
+
+    bit_len := UInt64(n) * UInt64(8);
+    padded[padded_len - 8] := UInt8((bit_len shr 56) and UInt64($FF));
+    padded[padded_len - 7] := UInt8((bit_len shr 48) and UInt64($FF));
+    padded[padded_len - 6] := UInt8((bit_len shr 40) and UInt64($FF));
+    padded[padded_len - 5] := UInt8((bit_len shr 32) and UInt64($FF));
+    padded[padded_len - 4] := UInt8((bit_len shr 24) and UInt64($FF));
+    padded[padded_len - 3] := UInt8((bit_len shr 16) and UInt64($FF));
+    padded[padded_len - 2] := UInt8((bit_len shr 8) and UInt64($FF));
+    padded[padded_len - 1] := UInt8(bit_len and UInt64($FF));
+
+    h[0] := U64($6a09e667, $f3bcc908);
+    h[1] := U64($bb67ae85, $84caa73b);
+    h[2] := U64($3c6ef372, $fe94f82b);
+    h[3] := U64($a54ff53a, $5f1d36f1);
+    h[4] := U64($510e527f, $ade682d1);
+    h[5] := U64($9b05688c, $2b3e6c1f);
+    h[6] := U64($1f83d9ab, $fb41bd6b);
+    h[7] := U64($5be0cd19, $137e2179);
+    all_ones := U64($FFFFFFFF, $FFFFFFFF);
+
+    blk := 0;
+    while blk < padded_len do
+        i := 0;
+        while i < 16 do
+            off := blk + i * 8;
+            hiw := UInt64((UInt32(padded[off]) shl 24) or (UInt32(padded[off + 1]) shl 16) or
+                          (UInt32(padded[off + 2]) shl 8) or UInt32(padded[off + 3]));
+            low := UInt64((UInt32(padded[off + 4]) shl 24) or (UInt32(padded[off + 5]) shl 16) or
+                          (UInt32(padded[off + 6]) shl 8) or UInt32(padded[off + 7]));
+            w[i] := (hiw shl 32) or low;
+            i := i + 1;
+        end while;
+        while i < 80 do
+            s0 := RoR64(w[i - 15], 1) xor RoR64(w[i - 15], 8) xor (w[i - 15] shr 7);
+            s1 := RoR64(w[i - 2], 19) xor RoR64(w[i - 2], 61) xor (w[i - 2] shr 6);
+            w[i] := w[i - 16] + s0 + w[i - 7] + s1;
+            i := i + 1;
+        end while;
+
+        a := h[0]; b := h[1]; c := h[2]; d := h[3];
+        e := h[4]; f := h[5]; g := h[6]; hh := h[7];
+
+        i := 0;
+        while i < 80 do
+            s1 := RoR64(e, 14) xor RoR64(e, 18) xor RoR64(e, 41);
+            ch := (e and f) xor ((e xor all_ones) and g);
+            kval := K512At(i);
+            temp1 := hh + s1 + ch + kval + w[i];
+            s0 := RoR64(a, 28) xor RoR64(a, 34) xor RoR64(a, 39);
+            maj := (a and b) xor (a and c) xor (b and c);
+            temp2 := s0 + maj;
+
+            hh := g; g := f; f := e; e := d + temp1;
+            d := c; c := b; b := a; a := temp1 + temp2;
+            i := i + 1;
+        end while;
+
+        h[0] := h[0] + a; h[1] := h[1] + b; h[2] := h[2] + c; h[3] := h[3] + d;
+        h[4] := h[4] + e; h[5] := h[5] + f; h[6] := h[6] + g; h[7] := h[7] + hh;
+        blk := blk + 128;
+    end while;
+
+    SetLength(digest, 64);
+    i := 0;
+    while i < 8 do
+        digest[i * 8]     := UInt8((h[i] shr 56) and UInt64($FF));
+        digest[i * 8 + 1] := UInt8((h[i] shr 48) and UInt64($FF));
+        digest[i * 8 + 2] := UInt8((h[i] shr 40) and UInt64($FF));
+        digest[i * 8 + 3] := UInt8((h[i] shr 32) and UInt64($FF));
+        digest[i * 8 + 4] := UInt8((h[i] shr 24) and UInt64($FF));
+        digest[i * 8 + 5] := UInt8((h[i] shr 16) and UInt64($FF));
+        digest[i * 8 + 6] := UInt8((h[i] shr 8) and UInt64($FF));
+        digest[i * 8 + 7] := UInt8(h[i] and UInt64($FF));
+        i := i + 1;
+    end while;
+    return digest;
+end Sha512;
+
+function Sha512Hex(borrow data: array of UInt8) return String is
+var
+    d: array of UInt8;
+begin
+    d := Sha512(borrow data);
+    return Bytes.HexEncode(borrow d);
+end Sha512Hex;
+
+function Sha512Str(borrow text: String) return String is
+var
+    raw: array of UInt8;
+begin
+    raw := Bytes.FromStr(borrow text);
+    return Sha512Hex(borrow raw);
+end Sha512Str;
+
+function HmacSha256(borrow key, msg: array of UInt8) return array of UInt8 is
+var
+    k0, ipad, opad, inner_in, inner_hash, outer_in: array of UInt8;
+    kn, mn, i: Int32;
+begin
+    SetLength(k0, 64);
+    i := 0;
+    while i < 64 do
+        k0[i] := 0;
+        i := i + 1;
+    end while;
+
+    kn := Int32(Length(borrow key));
+    if kn > 64 then
+        inner_hash := Sha256(borrow key);
+        i := 0;
+        while i < 32 do
+            k0[i] := inner_hash[i];
+            i := i + 1;
+        end while;
+    else
+        i := 0;
+        while i < kn do
+            k0[i] := key[i];
+            i := i + 1;
+        end while;
+    end if;
+
+    SetLength(ipad, 64);
+    SetLength(opad, 64);
+    i := 0;
+    while i < 64 do
+        ipad[i] := UInt8(Int32(k0[i]) xor $36);
+        opad[i] := UInt8(Int32(k0[i]) xor $5C);
+        i := i + 1;
+    end while;
+
+    mn := Int32(Length(borrow msg));
+    SetLength(inner_in, 64 + mn);
+    i := 0;
+    while i < 64 do
+        inner_in[i] := ipad[i];
+        i := i + 1;
+    end while;
+    i := 0;
+    while i < mn do
+        inner_in[64 + i] := msg[i];
+        i := i + 1;
+    end while;
+    inner_hash := Sha256(borrow inner_in);
+
+    SetLength(outer_in, 64 + 32);
+    i := 0;
+    while i < 64 do
+        outer_in[i] := opad[i];
+        i := i + 1;
+    end while;
+    i := 0;
+    while i < 32 do
+        outer_in[64 + i] := inner_hash[i];
+        i := i + 1;
+    end while;
+    return Sha256(borrow outer_in);
+end HmacSha256;
+
+function HmacSha256Hex(borrow key, msg: array of UInt8) return String is
+var
+    d: array of UInt8;
+begin
+    d := HmacSha256(borrow key, borrow msg);
+    return Bytes.HexEncode(borrow d);
+end HmacSha256Hex;
+
+function HmacSha512(borrow key, msg: array of UInt8) return array of UInt8 is
+var
+    k0, ipad, opad, inner_in, inner_hash, outer_in: array of UInt8;
+    kn, mn, i: Int32;
+begin
+    SetLength(k0, 128);
+    i := 0;
+    while i < 128 do
+        k0[i] := 0;
+        i := i + 1;
+    end while;
+
+    kn := Int32(Length(borrow key));
+    if kn > 128 then
+        inner_hash := Sha512(borrow key);
+        i := 0;
+        while i < 64 do
+            k0[i] := inner_hash[i];
+            i := i + 1;
+        end while;
+    else
+        i := 0;
+        while i < kn do
+            k0[i] := key[i];
+            i := i + 1;
+        end while;
+    end if;
+
+    SetLength(ipad, 128);
+    SetLength(opad, 128);
+    i := 0;
+    while i < 128 do
+        ipad[i] := UInt8(Int32(k0[i]) xor $36);
+        opad[i] := UInt8(Int32(k0[i]) xor $5C);
+        i := i + 1;
+    end while;
+
+    mn := Int32(Length(borrow msg));
+    SetLength(inner_in, 128 + mn);
+    i := 0;
+    while i < 128 do
+        inner_in[i] := ipad[i];
+        i := i + 1;
+    end while;
+    i := 0;
+    while i < mn do
+        inner_in[128 + i] := msg[i];
+        i := i + 1;
+    end while;
+    inner_hash := Sha512(borrow inner_in);
+
+    SetLength(outer_in, 128 + 64);
+    i := 0;
+    while i < 128 do
+        outer_in[i] := opad[i];
+        i := i + 1;
+    end while;
+    i := 0;
+    while i < 64 do
+        outer_in[128 + i] := inner_hash[i];
+        i := i + 1;
+    end while;
+    return Sha512(borrow outer_in);
+end HmacSha512;
+
+function HmacSha512Hex(borrow key, msg: array of UInt8) return String is
+var
+    d: array of UInt8;
+begin
+    d := HmacSha512(borrow key, borrow msg);
+    return Bytes.HexEncode(borrow d);
+end HmacSha512Hex;
+
+function Pbkdf2Sha256(borrow password, salt: array of UInt8; iterations, dk_len: Int32) return array of UInt8 is
+var
+    blocks, blk, sn, it, j, out_pos: Int32;
+    salt_be, u, t, dk: array of UInt8;
+begin
+    SetLength(dk, 0);
+    if (iterations > 0) and (dk_len > 0) then
+        SetLength(dk, dk_len);
+        blocks := (dk_len + 31) div 32;
+        sn := Int32(Length(borrow salt));
+        SetLength(salt_be, sn + 4);
+        j := 0;
+        while j < sn do
+            salt_be[j] := salt[j];
+            j := j + 1;
+        end while;
+
+        blk := 1;
+        out_pos := 0;
+        while blk <= blocks do
+            salt_be[sn]     := UInt8((blk shr 24) and $FF);
+            salt_be[sn + 1] := UInt8((blk shr 16) and $FF);
+            salt_be[sn + 2] := UInt8((blk shr 8) and $FF);
+            salt_be[sn + 3] := UInt8(blk and $FF);
+
+            u := HmacSha256(borrow password, borrow salt_be);
+            SetLength(t, 32);
+            j := 0;
+            while j < 32 do
+                t[j] := u[j];
+                j := j + 1;
+            end while;
+
+            it := 2;
+            while it <= iterations do
+                u := HmacSha256(borrow password, borrow u);
+                j := 0;
+                while j < 32 do
+                    t[j] := UInt8(Int32(t[j]) xor Int32(u[j]));
+                    j := j + 1;
+                end while;
+                it := it + 1;
+            end while;
+
+            j := 0;
+            while (j < 32) and (out_pos < dk_len) do
+                dk[out_pos] := t[j];
+                out_pos := out_pos + 1;
+                j := j + 1;
+            end while;
+            blk := blk + 1;
+        end while;
+    end if;
+    return dk;
+end Pbkdf2Sha256;
+
+function CryptoEqual(borrow a, b: array of UInt8) return Bool is
+begin
+    return Bytes.ConstantTimeEqual(borrow a, borrow b);
+end CryptoEqual;
+
+function ConstantTimeEqualStr(borrow a, b: String) return Bool is
+var
+    ba, bb: array of UInt8;
+begin
+    ba := Bytes.FromStr(borrow a);
+    bb := Bytes.FromStr(borrow b);
+    return Bytes.ConstantTimeEqual(borrow ba, borrow bb);
+end ConstantTimeEqualStr;
+
+function RandomBytes(count: Int32) return array of UInt8 is
+begin
+    return OsRandomBytes(count);
+end RandomBytes;
+
+function RandomHex(byte_count: Int32) return String is
+var
+    b: array of UInt8;
+begin
+    b := OsRandomBytes(byte_count);
+    return Bytes.HexEncode(borrow b);
+end RandomHex;
+
+function RandomUInt64() return UInt64 is
+var
+    b: array of UInt8;
+    hi, lo: UInt64;
+begin
+    b := OsRandomBytes(8);
+    if Int32(Length(borrow b)) < 8 then
+        return 0;
+    end if;
+    hi := UInt64((UInt32(b[0]) shl 24) or (UInt32(b[1]) shl 16) or (UInt32(b[2]) shl 8) or UInt32(b[3]));
+    lo := UInt64((UInt32(b[4]) shl 24) or (UInt32(b[5]) shl 16) or (UInt32(b[6]) shl 8) or UInt32(b[7]));
+    return (hi shl 32) or lo;
+end RandomUInt64;
+
+function HashPassword(borrow password: String; iterations: Int32) return String is
+var
+    iters: Int32;
+    pw_bytes, salt, dk: array of UInt8;
+begin
+    iters := iterations;
+    if iters < 1000 then
+        iters := 10000;
+    end if;
+    pw_bytes := Bytes.FromStr(borrow password);
+    salt := OsRandomBytes(16);
+    dk := Pbkdf2Sha256(borrow pw_bytes, borrow salt, iters, 32);
+    return "pbkdf2_sha256$" + IntToStr(iters) + "$" +
+           Bytes.Base64UrlEncode(borrow salt) + "$" +
+           Bytes.Base64UrlEncode(borrow dk);
+end HashPassword;
+
+function VerifyPassword(borrow password, encoded_hash: String) return Bool is
+var
+    parts: array of String;
+    iters: Int32;
+    parsed_iters: Option<Int32>;
+    salt_res, expected_res: Result<array of UInt8, String>;
+    salt, expected, pw_bytes, actual: array of UInt8;
+begin
+    parts := Split(borrow encoded_hash, "$");
+    if Int32(Length(borrow parts)) <> 4 then
+        return false;
+    end if;
+    if parts[0] <> "pbkdf2_sha256" then
+        return false;
+    end if;
+    parsed_iters := TryStrToInt(parts[1]);
+    if not parsed_iters.is_some then
+        return false;
+    end if;
+    iters := parsed_iters.value;
+    if iters <= 0 then
+        return false;
+    end if;
+    salt_res := Bytes.Base64UrlDecode(borrow parts[2]);
+    if not salt_res.is_ok then
+        return false;
+    end if;
+    salt := salt_res.value;
+    expected_res := Bytes.Base64UrlDecode(borrow parts[3]);
+    if not expected_res.is_ok then
+        return false;
+    end if;
+    expected := expected_res.value;
+    pw_bytes := Bytes.FromStr(borrow password);
+    actual := Pbkdf2Sha256(borrow pw_bytes, borrow salt, iters, Int32(Length(borrow expected)));
+    return Bytes.ConstantTimeEqual(borrow actual, borrow expected);
+end VerifyPassword;
+
+function JwtSignHS256(borrow payload_json, secret: String) return String is
+var
+    hdr_raw, pay_raw, sig_input, key_raw, sig_raw: array of UInt8;
+    signing_str: String;
+begin
+    hdr_raw := Bytes.FromStr("{\"alg\":\"HS256\",\"typ\":\"JWT\"}");
+    pay_raw := Bytes.FromStr(borrow payload_json);
+    signing_str := Bytes.Base64UrlEncode(borrow hdr_raw) + "." + Bytes.Base64UrlEncode(borrow pay_raw);
+    sig_input := Bytes.FromStr(borrow signing_str);
+    key_raw := Bytes.FromStr(borrow secret);
+    sig_raw := HmacSha256(borrow key_raw, borrow sig_input);
+    return signing_str + "." + Bytes.Base64UrlEncode(borrow sig_raw);
+end JwtSignHS256;
+
+function JwtVerifyHS256(borrow token, secret: String) return Result<String, String> is
+var
+    parts: array of String;
+    signing_str: String;
+    sig_input, key_raw, expected_sig, actual_sig, pay_bytes: array of UInt8;
+    sig_res, pay_res: Result<array of UInt8, String>;
+begin
+    parts := Split(borrow token, ".");
+    if Int32(Length(borrow parts)) <> 3 then
+        return Err("Invalid JWT format");
+    end if;
+    sig_res := Bytes.Base64UrlDecode(borrow parts[2]);
+    if not sig_res.is_ok then
+        return Err("Invalid JWT signature encoding");
+    end if;
+    actual_sig := sig_res.value;
+    signing_str := parts[0] + "." + parts[1];
+    sig_input := Bytes.FromStr(borrow signing_str);
+    key_raw := Bytes.FromStr(borrow secret);
+    expected_sig := HmacSha256(borrow key_raw, borrow sig_input);
+    if not Bytes.ConstantTimeEqual(borrow actual_sig, borrow expected_sig) then
+        return Err("Invalid JWT signature");
+    end if;
+    pay_res := Bytes.Base64UrlDecode(borrow parts[1]);
+    if not pay_res.is_ok then
+        return Err("Invalid JWT payload encoding");
+    end if;
+    pay_bytes := pay_res.value;
+    return Ok(Bytes.ToStr(borrow pay_bytes));
+end JwtVerifyHS256;
+
+end Crypto.

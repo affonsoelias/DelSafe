@@ -1,0 +1,234 @@
+module Log;
+
+import DateTime;
+
+interface
+
+type
+    LogLevel = enum
+        Trace,
+        Debug,
+        Info,
+        Warn,
+        Error
+    end enum;
+
+    LogFormat = enum
+        Text,
+        Json
+    end enum;
+
+    LogField = record
+        key: String;
+        field_val: String;
+        is_raw: Bool;
+    end record;
+
+    Logger = record
+        name: String;
+        min_level: LogLevel;
+        fmt: LogFormat;
+        include_timestamp: Bool;
+    end record;
+
+function NewLogger(borrow name: String; min_level: LogLevel; fmt: LogFormat; include_timestamp: Bool) return Logger;
+function LevelToString(lvl: LogLevel) return String;
+function LevelRank(lvl: LogLevel) return Int32;
+function ShouldLog(borrow l: Logger; lvl: LogLevel) return Bool;
+
+function Field(borrow key, val: String) return LogField;
+function FieldInt(borrow key: String; val: Int64) return LogField;
+function FieldBool(borrow key: String; val: Bool) return LogField;
+
+function FormatEntry(borrow l: Logger; lvl: LogLevel; borrow msg: String; borrow fields: array of LogField) return String;
+procedure LogWith(borrow l: Logger; lvl: LogLevel; borrow msg: String; borrow fields: array of LogField);
+procedure LogTrace(borrow l: Logger; borrow msg: String);
+procedure LogDebug(borrow l: Logger; borrow msg: String);
+procedure LogInfo(borrow l: Logger; borrow msg: String);
+procedure LogWarn(borrow l: Logger; borrow msg: String);
+procedure LogError(borrow l: Logger; borrow msg: String);
+
+implementation
+
+function NewLogger(borrow name: String; min_level: LogLevel; fmt: LogFormat; include_timestamp: Bool) return Logger is
+begin
+    return Logger(name: name, min_level: min_level, fmt: fmt, include_timestamp: include_timestamp);
+end NewLogger;
+
+function LevelRank(lvl: LogLevel) return Int32 is
+begin
+    match lvl do
+        LogLevel.Trace => return 0;
+        LogLevel.Debug => return 1;
+        LogLevel.Info  => return 2;
+        LogLevel.Warn  => return 3;
+        LogLevel.Error => return 4;
+    end match;
+end LevelRank;
+
+function LevelToString(lvl: LogLevel) return String is
+begin
+    match lvl do
+        LogLevel.Trace => return "TRACE";
+        LogLevel.Debug => return "DEBUG";
+        LogLevel.Info  => return "INFO";
+        LogLevel.Warn  => return "WARN";
+        LogLevel.Error => return "ERROR";
+    end match;
+end LevelToString;
+
+function ShouldLog(borrow l: Logger; lvl: LogLevel) return Bool is
+begin
+    return LevelRank(lvl) >= LevelRank(l.min_level);
+end ShouldLog;
+
+function Field(borrow key, val: String) return LogField is
+begin
+    return LogField(key: key, field_val: val, is_raw: false);
+end Field;
+
+function FieldInt(borrow key: String; val: Int64) return LogField is
+begin
+    return LogField(key: key, field_val: IntToStr(Int32(val)), is_raw: true);
+end FieldInt;
+
+function FieldBool(borrow key: String; val: Bool) return LogField is
+begin
+    if val then
+        return LogField(key: key, field_val: "true", is_raw: true);
+    end if;
+    return LogField(key: key, field_val: "false", is_raw: true);
+end FieldBool;
+
+function EscapeJsonString(borrow s: String) return String is
+var
+    out_s: String;
+    n, i, b: Int32;
+begin
+    out_s := "";
+    n := Int32(Length(borrow s));
+    i := 0;
+    while i < n do
+        b := ByteAt(s, i);
+        if b = 34 then
+            out_s := out_s + "\\\"";
+        else if b = 92 then
+            out_s := out_s + "\\\\";
+        else if b = 10 then
+            out_s := out_s + "\\n";
+        else if b = 13 then
+            out_s := out_s + "\\r";
+        else if b = 9 then
+            out_s := out_s + "\\t";
+        else
+            out_s := out_s + CharFromByte(b);
+        end if;
+        i := i + 1;
+    end while;
+    return out_s;
+end EscapeJsonString;
+
+function FormatEntry(borrow l: Logger; lvl: LogLevel; borrow msg: String; borrow fields: array of LogField) return String is
+var
+    ts, lvl_s, line: String;
+    n, i: Int32;
+begin
+    lvl_s := LevelToString(lvl);
+    ts := "";
+    if l.include_timestamp then
+        ts := FormatIso8601(NowUtc());
+    end if;
+    n := Int32(Length(borrow fields));
+
+    if l.fmt = LogFormat.Json then
+        line := "{";
+        if l.include_timestamp then
+            line := line + "\"ts\":\"" + EscapeJsonString(borrow ts) + "\",";
+        end if;
+        line := line + "\"level\":\"" + lvl_s + "\"";
+        if Length(borrow l.name) > 0 then
+            line := line + ",\"logger\":\"" + EscapeJsonString(borrow l.name) + "\"";
+        end if;
+        line := line + ",\"msg\":\"" + EscapeJsonString(borrow msg) + "\"";
+        i := 0;
+        while i < n do
+            if fields[i].is_raw then
+                line := line + ",\"" + EscapeJsonString(borrow fields[i].key) + "\":" + fields[i].field_val;
+            else
+                line := line + ",\"" + EscapeJsonString(borrow fields[i].key) + "\":\"" + EscapeJsonString(borrow fields[i].field_val) + "\"";
+            end if;
+            i := i + 1;
+        end while;
+        return line + "}";
+    end if;
+
+    line := "";
+    if l.include_timestamp then
+        line := ts + " ";
+    end if;
+    line := line + "[" + lvl_s + "]";
+    if Length(borrow l.name) > 0 then
+        line := line + " [" + l.name + "]";
+    end if;
+    line := line + " " + msg;
+    i := 0;
+    while i < n do
+        if fields[i].is_raw then
+            line := line + " " + fields[i].key + "=" + fields[i].field_val;
+        else
+            line := line + " " + fields[i].key + "=\"" + fields[i].field_val + "\"";
+        end if;
+        i := i + 1;
+    end while;
+    return line;
+end FormatEntry;
+
+procedure LogWith(borrow l: Logger; lvl: LogLevel; borrow msg: String; borrow fields: array of LogField) is
+begin
+    if not ShouldLog(borrow l, lvl) then
+        return;
+    end if;
+    PrintLn("%s", FormatEntry(borrow l, lvl, borrow msg, borrow fields));
+end LogWith;
+
+procedure LogTrace(borrow l: Logger; borrow msg: String) is
+var
+    empty_f: array of LogField;
+begin
+    SetLength(empty_f, 0);
+    LogWith(borrow l, LogLevel.Trace, borrow msg, borrow empty_f);
+end LogTrace;
+
+procedure LogDebug(borrow l: Logger; borrow msg: String) is
+var
+    empty_f: array of LogField;
+begin
+    SetLength(empty_f, 0);
+    LogWith(borrow l, LogLevel.Debug, borrow msg, borrow empty_f);
+end LogDebug;
+
+procedure LogInfo(borrow l: Logger; borrow msg: String) is
+var
+    empty_f: array of LogField;
+begin
+    SetLength(empty_f, 0);
+    LogWith(borrow l, LogLevel.Info, borrow msg, borrow empty_f);
+end LogInfo;
+
+procedure LogWarn(borrow l: Logger; borrow msg: String) is
+var
+    empty_f: array of LogField;
+begin
+    SetLength(empty_f, 0);
+    LogWith(borrow l, LogLevel.Warn, borrow msg, borrow empty_f);
+end LogWarn;
+
+procedure LogError(borrow l: Logger; borrow msg: String) is
+var
+    empty_f: array of LogField;
+begin
+    SetLength(empty_f, 0);
+    LogWith(borrow l, LogLevel.Error, borrow msg, borrow empty_f);
+end LogError;
+
+end Log.

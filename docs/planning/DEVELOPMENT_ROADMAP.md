@@ -586,19 +586,19 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 75: Production Standard Library Expansion & Idiomatic Binary I/O (Planned)
+### ✅ Phase 75: Production Standard Library Expansion & Idiomatic Binary I/O (Completed)
 
 > **Goal**: Evolve `std/` into a production-ready systems/backend battery with idiomatic binary buffers, typed `Result` errors, cryptography, subprocess control, and rich testing utilities.
 
-- [ ] **75.1 Binary Buffers (`std/bytes.dels`) & Idiomatic `Result` I/O (`std/net`, `std/fs`, `std/io`)**:
-  - Add `std/bytes.dels` providing binary buffers, `Span<UInt8>` readers/writers, endianness conversions, Hex, and Base64 encoding/decoding.
-  - Modernize `std/net.dels`, `std/fs.dels`, and `std/io.dels` to operate natively over byte slices/buffers and return typed `Result<T, NetError>` / `IoError` values instead of raw-hex/sentinel strings and `Bool`/`-1` return codes.
-- [ ] **75.2 Standard Cryptography (`std/crypto.dels`)**:
-  - Provide OS-backed CSPRNG, SHA-256 / SHA-512, HMAC, constant-time comparisons, and password hashing / JWT primitives via audited native/FFI implementations.
-- [ ] **75.3 Process Control, CLI Parsing & Structured Logging (`std/process`, `std/cli`, `std/log`)**:
-  - Add `std/process.dels` for spawning subprocesses with argument lists and captured stdout/stderr/exit codes, `std/cli.dels` for ergonomic flag/subcommand parsing, and `std/log.dels` for leveled and structured JSON logging.
-- [ ] **75.4 Test Framework Module (`std/testing.dels`)**:
-  - Provide rich diff assertions (`AssertEq`, `AssertErr`, `AssertNear`) and multi-test routine reporting without aborting on the first failed assertion.
+- [x] **75.1 Binary Buffers (`std/bytes.dels`) & Idiomatic `Result` I/O (`std/fs`, `std/io`, `std/net`)**:
+  - Added hosted binary I/O and raw socket intrinsics (`ReadFileBytes`, `WriteFileBytes`, `SocketSendBytes`, `SocketRecvBytes`) across FPC and C99, plus typed 64-bit integer monad precision (`Int64`/`UInt64`/`ISize`/`USize` in `IsCompoundMonadType`).
+  - Added `std/bytes.dels` (`ByteBuf`, `ByteReader`, BE/LE 16/32/64-bit read/write, `Span<UInt8>` helpers, constant-time equality, Hex, Base64, Base64URL) and modernized `std/fs.dels` (`FsError`, `ReadBytes`/`WriteBytes`/`ReadText`/`WriteText`/`EnsureDir`/`RemoveFileSafe`), `std/io.dels` (`TryReadAll`/`TryWriteAll`/`TryReadBytes`/`TryWriteBytes`), and `std/net.dels` (`NetError`, `Listen`/`Accept`/`ConnectTo`/`SendBytes`/`RecvBytes`/`SendText`/`RecvText`) (`tests/language/stdlib/stdlib_bytes_io_net_test.dels`).
+- [x] **75.2 Standard Cryptography (`std/crypto.dels`)**:
+  - Added OS CSPRNG intrinsic (`OsRandomBytes` via `advapi32.dll!SystemFunction036` on Windows and `/dev/urandom` on POSIX) plus pure-DelSafe FIPS 180-4 `Sha256`/`Sha512`, RFC 2104 `HmacSha256`/`HmacSha512`, RFC 2898 `Pbkdf2Sha256`, salted `HashPassword`/`VerifyPassword`, `JwtSignHS256`/`JwtVerifyHS256`, `ConstantTimeEqualStr`, and `RandomBytes`/`RandomHex`/`RandomUInt64` verified against NIST, RFC 4231, and RFC 6070 vectors (`tests/language/stdlib/stdlib_crypto_test.dels`).
+- [x] **75.3 Process Control, CLI Parsing & Structured Logging (`std/process`, `std/cli`, `std/log`)**:
+  - Added `ExecProcess` cross-platform direct subprocess spawning (`TProcess` in FPC; Win32 `CreateProcessA` / POSIX `fork`+`execvp`+`poll` without shell injection or pipe deadlock), `std/process.dels` (`Run`/`RunInDir`/`RunChecked`/`RunCheckedInDir`), `std/cli.dels` (`ParseArgs`/`ParseArgsWithValueFlags`/`ParseSystemArgs`), and `std/log.dels` (`Text` and escaped `Json` leveled structured logging).
+- [x] **75.4 Test Framework Module (`std/testing.dels`)**:
+  - Added `TestContext` (`NewSuite`, `BeginCase`/`EndCase`, non-aborting failure accumulation, `ExpectTrue`/`False`/`EqInt`/`EqStr`/`EqBool`/`Near`/`Contains`/`BytesEq`/`OkStr`/`ErrStr`/`OkInt`/`ErrInt`, `FormatReport`, `FinishSuite`) (`tests/language/stdlib/stdlib_process_cli_log_testing_test.dels`).
 
 ---
 

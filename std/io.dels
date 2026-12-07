@@ -18,6 +18,11 @@ function Exists(borrow path: String) return Bool;
 function ReadAll(borrow path: String) return String;
 function WriteAll(borrow path, content: String) return Bool;
 
+function TryReadAll(borrow path: String) return Result<String, IOError>;
+function TryWriteAll(borrow path, content: String) return Result<Bool, IOError>;
+function TryReadBytes(borrow path: String) return Result<array of UInt8, IOError>;
+function TryWriteBytes(borrow path: String; borrow data: array of UInt8) return Result<Bool, IOError>;
+
 implementation
 
 procedure LogInfo(borrow message: String) is
@@ -59,5 +64,40 @@ function WriteAll(borrow path, content: String) return Bool is
 begin
     return WriteFile(borrow path, borrow content);
 end WriteAll;
+
+function TryReadAll(borrow path: String) return Result<String, IOError> is
+begin
+    if not FileExists(borrow path) then
+        return Err(IOError.FileNotFound);
+    end if;
+    return Ok(ReadFile(borrow path));
+end TryReadAll;
+
+function TryWriteAll(borrow path, content: String) return Result<Bool, IOError> is
+begin
+    if not WriteFile(borrow path, borrow content) then
+        return Err(IOError.DiskError);
+    end if;
+    return Ok(true);
+end TryWriteAll;
+
+function TryReadBytes(borrow path: String) return Result<array of UInt8, IOError> is
+var
+    data: array of UInt8;
+begin
+    if not FileExists(borrow path) then
+        return Err(IOError.FileNotFound);
+    end if;
+    data := ReadFileBytes(borrow path);
+    return Ok(data);
+end TryReadBytes;
+
+function TryWriteBytes(borrow path: String; borrow data: array of UInt8) return Result<Bool, IOError> is
+begin
+    if not WriteFileBytes(borrow path, borrow data) then
+        return Err(IOError.DiskError);
+    end if;
+    return Ok(true);
+end TryWriteBytes;
 
 end IO.

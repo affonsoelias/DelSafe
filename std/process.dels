@@ -1,0 +1,105 @@
+module Process;
+
+interface
+
+type
+    ProcessError = enum
+        InvalidCommand,
+        SpawnFailed,
+        NonZeroExit
+    end enum;
+
+    ProcessOutput = record
+        exit_code: Int32;
+        stdout_text: String;
+        stderr_text: String;
+    end record;
+
+function Run(borrow prog: String; borrow args: array of String) return Result<ProcessOutput, ProcessError>;
+function RunInDir(borrow prog: String; borrow args: array of String; borrow cwd: String) return Result<ProcessOutput, ProcessError>;
+function RunChecked(borrow prog: String; borrow args: array of String) return Result<ProcessOutput, ProcessError>;
+function RunCheckedInDir(borrow prog: String; borrow args: array of String; borrow cwd: String) return Result<ProcessOutput, ProcessError>;
+function OutputSuccess(borrow outp: ProcessOutput) return Bool;
+
+implementation
+
+function CopyStrArgs(borrow args: array of String) return array of String is
+var
+    out_a: array of String;
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow args));
+    SetLength(out_a, n);
+    i := 0;
+    while i < n do
+        out_a[i] := args[i];
+        i := i + 1;
+    end while;
+    return out_a;
+end CopyStrArgs;
+
+function RunInDir(borrow prog: String; borrow args: array of String; borrow cwd: String) return Result<ProcessOutput, ProcessError> is
+var
+    raw: array of String;
+    owned_args: array of String;
+    ec: Int32;
+    parsed_ec: Option<Int32>;
+begin
+    if Length(borrow prog) = 0 then
+        return Err(ProcessError.InvalidCommand);
+    end if;
+    owned_args := CopyStrArgs(borrow args);
+    raw := ExecProcess(prog, owned_args, cwd);
+    if Int32(Length(borrow raw)) < 3 then
+        return Err(ProcessError.SpawnFailed);
+    end if;
+    parsed_ec := TryStrToInt(raw[0]);
+    if not parsed_ec.is_some then
+        return Err(ProcessError.SpawnFailed);
+    end if;
+    ec := parsed_ec.value;
+    if ec < 0 then
+        return Err(ProcessError.SpawnFailed);
+    end if;
+    return Ok(ProcessOutput(exit_code: ec, stdout_text: raw[1], stderr_text: raw[2]));
+end RunInDir;
+
+function Run(borrow prog: String; borrow args: array of String) return Result<ProcessOutput, ProcessError> is
+begin
+    return RunInDir(borrow prog, borrow args, "");
+end Run;
+
+function RunCheckedInDir(borrow prog: String; borrow args: array of String; borrow cwd: String) return Result<ProcessOutput, ProcessError> is
+var
+    res: Result<ProcessOutput, ProcessError>;
+    outp: ProcessOutput;
+begin
+    if Length(borrow prog) = 0 then
+        return Err(ProcessError.InvalidCommand);
+    end if;
+    res := RunInDir(borrow prog, borrow args, borrow cwd);
+    if res.is_ok then
+        outp := ProcessOutput(
+            exit_code: res.value.exit_code,
+            stdout_text: res.value.stdout_text,
+            stderr_text: res.value.stderr_text
+        );
+        if outp.exit_code <> 0 then
+            return Err(ProcessError.NonZeroExit);
+        end if;
+        return Ok(outp);
+    end if;
+    return Err(ProcessError.SpawnFailed);
+end RunCheckedInDir;
+
+function RunChecked(borrow prog: String; borrow args: array of String) return Result<ProcessOutput, ProcessError> is
+begin
+    return RunCheckedInDir(borrow prog, borrow args, "");
+end RunChecked;
+
+function OutputSuccess(borrow outp: ProcessOutput) return Bool is
+begin
+    return outp.exit_code = 0;
+end OutputSuccess;
+
+end Process.

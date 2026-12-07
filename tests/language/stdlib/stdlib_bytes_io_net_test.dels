@@ -1,0 +1,150 @@
+module stdlib_bytes_io_net_test;
+
+import Bytes;
+import FS;
+import IO;
+import Net;
+
+program Main;
+var
+    hex_res, b64_res, b64u_res: Result<array of UInt8, String>;
+    bb: Bytes.ByteBuf;
+    raw, out_b, bin_data: array of UInt8;
+    r: Bytes.ByteReader;
+    u16be_r, u16le_r: Result<UInt16, String>;
+    u32be_r, u32le_r: Result<UInt32, String>;
+    u64be_r, u64le_r: Result<UInt64, String>;
+    b_eof: Result<UInt8, String>;
+    sp: Span<UInt8>;
+    bin_path, txt_path, io_path: String;
+    fs_read_res, io_read_res: Result<array of UInt8, FS.FsError>;
+    fs_miss, fs_txt: Result<String, FS.FsError>;
+    io_bin_res: Result<array of UInt8, IO.IOError>;
+    srv_res, cli_res, acc_res: Result<Net.Socket, Net.NetError>;
+    srv, cli, acc: Net.Socket;
+    send_res: Result<Int32, Net.NetError>;
+    recv_b_res: Result<array of UInt8, Net.NetError>;
+    recv_t_res: Result<String, Net.NetError>;
+    ct_a, ct_b: array of UInt8;
+    port, candidate: Int32;
+    bound: Bool;
+begin
+    // 1. ByteBuf & BE/LE encoding/decoding
+    bb := Bytes.NewBuf();
+    Bytes.PutByte(mut borrow bb, UInt8($AA));
+    Bytes.PutU16BE(mut borrow bb, UInt16($1234));
+    Bytes.PutU16LE(mut borrow bb, UInt16($5678));
+    Bytes.PutU32BE(mut borrow bb, UInt32($DEADBEEF));
+    Bytes.PutU32LE(mut borrow bb, UInt32($CAFEBABE));
+    Bytes.PutU64BE(mut borrow bb, (UInt64($01020304) shl 32) or UInt64($05060708));
+    Bytes.PutU64LE(mut borrow bb, (UInt64($11223344) shl 32) or UInt64($55667788));
+    Assert(Bytes.BufLen(borrow bb) = 29);
+
+    raw := Bytes.AsBytes(borrow bb);
+    r := Bytes.NewReader(borrow raw);
+    b_eof := Bytes.ReadByte(mut borrow r);
+    Assert(b_eof.is_ok and (b_eof.value = UInt8($AA)));
+    u16be_r := Bytes.ReadU16BE(mut borrow r);
+    Assert(u16be_r.is_ok and (u16be_r.value = UInt16($1234)));
+    u16le_r := Bytes.ReadU16LE(mut borrow r);
+    Assert(u16le_r.is_ok and (u16le_r.value = UInt16($5678)));
+    u32be_r := Bytes.ReadU32BE(mut borrow r);
+    Assert(u32be_r.is_ok and (u32be_r.value = UInt32($DEADBEEF)));
+    u32le_r := Bytes.ReadU32LE(mut borrow r);
+    Assert(u32le_r.is_ok and (u32le_r.value = UInt32($CAFEBABE)));
+    u64be_r := Bytes.ReadU64BE(mut borrow r);
+    Assert(u64be_r.is_ok and (u64be_r.value = ((UInt64($01020304) shl 32) or UInt64($05060708))));
+    u64le_r := Bytes.ReadU64LE(mut borrow r);
+    Assert(u64le_r.is_ok and (u64le_r.value = ((UInt64($11223344) shl 32) or UInt64($55667788))));
+    Assert(Bytes.Remaining(borrow r) = 0);
+    b_eof := Bytes.ReadByte(mut borrow r);
+    Assert(b_eof.is_err);
+
+    // 2. Span helpers
+    sp := SpanFromArray(raw);
+    u16be_r := Bytes.SpanReadU16BE(sp, 1);
+    Assert(u16be_r.is_ok and (u16be_r.value = UInt16($1234)));
+    u32be_r := Bytes.SpanReadU32BE(sp, 5);
+    Assert(u32be_r.is_ok and (u32be_r.value = UInt32($DEADBEEF)));
+    Assert(Bytes.SpanEquals(sp, SpanFromArray(raw)));
+
+    // 3. Hex & Base64 / Base64URL roundtrips
+    SetLength(bin_data, 5);
+    bin_data[0] := $00; bin_data[1] := $FF; bin_data[2] := $10; bin_data[3] := $80; bin_data[4] := $7F;
+    Assert(Bytes.HexEncode(borrow bin_data) = "00ff10807f");
+    hex_res := Bytes.HexDecode("00FF10807f");
+    Assert(hex_res.is_ok and Bytes.EqualBytes(borrow hex_res.value, borrow bin_data));
+
+    out_b := Bytes.FromStr("Hello, DelSafe!");
+    Assert(Bytes.Base64Encode(borrow out_b) = "SGVsbG8sIERlbFNhZmUh");
+    b64_res := Bytes.Base64Decode("SGVsbG8sIERlbFNhZmUh");
+    Assert(b64_res.is_ok and (Bytes.ToStr(borrow b64_res.value) = "Hello, DelSafe!"));
+
+    b64u_res := Bytes.Base64UrlDecode(Bytes.Base64UrlEncode(borrow bin_data));
+    Assert(b64u_res.is_ok and Bytes.EqualBytes(borrow b64u_res.value, borrow bin_data));
+
+    // ConstantTimeEqual
+    ct_a := Bytes.FromStr("secret-token");
+    ct_b := Bytes.FromStr("secret-token");
+    Assert(Bytes.ConstantTimeEqual(borrow ct_a, borrow ct_b));
+    Assert(not Bytes.ConstantTimeEqual(borrow ct_a, borrow bin_data));
+
+    // 4. FS & IO binary roundtrip preserving embedded 0x00 NUL bytes
+    bin_path := "p75_bin_test.tmp";
+    txt_path := "p75_txt_test.tmp";
+    io_path  := "p75_io_test.tmp";
+
+    Assert(FS.WriteBytes(borrow bin_path, borrow bin_data).is_ok);
+    fs_read_res := FS.ReadBytes(borrow bin_path);
+    Assert(fs_read_res.is_ok and Bytes.EqualBytes(borrow fs_read_res.value, borrow bin_data));
+    Assert(FS.RemoveFileSafe(borrow bin_path).is_ok);
+
+    fs_miss := FS.ReadText("nonexistent_phase75_file_xyz.txt");
+    Assert(fs_miss.is_err and (fs_miss.error = FS.FsError.NotFound));
+
+    Assert(IO.TryWriteBytes(borrow io_path, borrow bin_data).is_ok);
+    io_bin_res := IO.TryReadBytes(borrow io_path);
+    Assert(io_bin_res.is_ok and Bytes.EqualBytes(borrow io_bin_res.value, borrow bin_data));
+    Assert(FS.RemoveFileSafe(borrow io_path).is_ok);
+
+    Assert(FS.WriteText(borrow txt_path, "Phase 75 text").is_ok);
+    fs_txt := FS.ReadText(borrow txt_path);
+    Assert(fs_txt.is_ok and Contains(borrow fs_txt.value, "Phase 75 text"));
+    Assert(FS.RemoveFileSafe(borrow txt_path).is_ok);
+
+    // 5. Net Result-returning binary & text loopback
+    bound := false;
+    port := 19475;
+    for candidate := 19475 to 19485 do
+        srv_res := Net.Listen(UInt32(candidate), 4);
+        if srv_res.is_ok then
+            srv := srv_res.value;
+            port := candidate;
+            bound := true;
+            break;
+        end if;
+    end for;
+    Assert(bound);
+
+    cli_res := Net.ConnectTo("127.0.0.1", UInt32(port));
+    Assert(cli_res.is_ok);
+    cli := cli_res.value;
+    acc_res := Net.Accept(borrow srv);
+    Assert(acc_res.is_ok);
+    acc := acc_res.value;
+
+    send_res := Net.SendBytes(borrow cli, borrow bin_data);
+    Assert(send_res.is_ok and (send_res.value = 5));
+    recv_b_res := Net.RecvBytes(borrow acc, 64);
+    Assert(recv_b_res.is_ok and Bytes.EqualBytes(borrow recv_b_res.value, borrow bin_data));
+
+    Assert(Net.SendText(borrow acc, "PONG_75").is_ok);
+    recv_t_res := Net.RecvText(borrow cli, 64);
+    Assert(recv_t_res.is_ok and (recv_t_res.value = "PONG_75"));
+
+    Net.CloseSocket(mut borrow cli);
+    Net.CloseSocket(mut borrow acc);
+    Net.CloseSocket(mut borrow srv);
+
+    PrintLn("=== PHASE 75.1 TEST PASSED (BYTES, BIN IO/FS & RESULT NET) ===");
+end stdlib_bytes_io_net_test.

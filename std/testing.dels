@@ -1,0 +1,260 @@
+module Testing;
+
+import Bytes;
+
+interface
+
+type
+    TestContext = record
+        suite_name: String;
+        current_case: String;
+        cases_run: Int32;
+        passed: Int32;
+        failed: Int32;
+        case_failed: Bool;
+        failures: array of String;
+    end record;
+
+function NewSuite(borrow name: String) return TestContext;
+procedure BeginCase(mut borrow ctx: TestContext; borrow case_name: String);
+procedure EndCase(mut borrow ctx: TestContext);
+procedure RecordFailure(mut borrow ctx: TestContext; borrow msg_label, detail: String);
+
+procedure ExpectTrue(mut borrow ctx: TestContext; cond: Bool; borrow msg_label: String);
+procedure ExpectFalse(mut borrow ctx: TestContext; cond: Bool; borrow msg_label: String);
+procedure ExpectEqInt(mut borrow ctx: TestContext; actual, expected: Int64; borrow msg_label: String);
+procedure ExpectEqStr(mut borrow ctx: TestContext; borrow actual, expected, msg_label: String);
+procedure ExpectEqBool(mut borrow ctx: TestContext; actual, expected: Bool; borrow msg_label: String);
+procedure ExpectNear(mut borrow ctx: TestContext; actual, expected, tol: Float64; borrow msg_label: String);
+procedure ExpectContains(mut borrow ctx: TestContext; borrow haystack, needle, msg_label: String);
+procedure ExpectBytesEq(mut borrow ctx: TestContext; borrow actual, expected: array of UInt8; borrow msg_label: String);
+procedure ExpectOkStr(mut borrow ctx: TestContext; borrow res: Result<String, String>; borrow expected, msg_label: String);
+procedure ExpectErrStr(mut borrow ctx: TestContext; borrow res: Result<String, String>; borrow msg_label: String);
+procedure ExpectOkInt(mut borrow ctx: TestContext; borrow res: Result<Int32, String>; expected: Int32; borrow msg_label: String);
+procedure ExpectErrInt(mut borrow ctx: TestContext; borrow res: Result<Int32, String>; borrow msg_label: String);
+
+function FailureCount(borrow ctx: TestContext) return Int32;
+function AllPassed(borrow ctx: TestContext) return Bool;
+function FormatReport(borrow ctx: TestContext) return String;
+procedure FinishSuite(borrow ctx: TestContext);
+
+implementation
+
+function NewSuite(borrow name: String) return TestContext is
+var
+    f: array of String;
+begin
+    SetLength(f, 0);
+    return TestContext(
+        suite_name: name,
+        current_case: "",
+        cases_run: 0,
+        passed: 0,
+        failed: 0,
+        case_failed: false,
+        failures: f
+    );
+end NewSuite;
+
+procedure BeginCase(mut borrow ctx: TestContext; borrow case_name: String) is
+begin
+    ctx.current_case := case_name;
+    ctx.cases_run := ctx.cases_run + 1;
+    ctx.case_failed := false;
+end BeginCase;
+
+procedure EndCase(mut borrow ctx: TestContext) is
+begin
+    ctx.current_case := "";
+    ctx.case_failed := false;
+end EndCase;
+
+procedure RecordFailure(mut borrow ctx: TestContext; borrow msg_label, detail: String) is
+var
+    prefix: String;
+begin
+    ctx.failed := ctx.failed + 1;
+    ctx.case_failed := true;
+    prefix := "";
+    if Length(borrow ctx.current_case) > 0 then
+        prefix := "[" + ctx.current_case + "] ";
+    end if;
+    ctx.failures.Push(prefix + msg_label + ": " + detail);
+end RecordFailure;
+
+procedure ExpectTrue(mut borrow ctx: TestContext; cond: Bool; borrow msg_label: String) is
+begin
+    if cond then
+        ctx.passed := ctx.passed + 1;
+    else
+        RecordFailure(mut borrow ctx, borrow msg_label, "expected true, got false");
+    end if;
+end ExpectTrue;
+
+procedure ExpectFalse(mut borrow ctx: TestContext; cond: Bool; borrow msg_label: String) is
+begin
+    if not cond then
+        ctx.passed := ctx.passed + 1;
+    else
+        RecordFailure(mut borrow ctx, borrow msg_label, "expected false, got true");
+    end if;
+end ExpectFalse;
+
+procedure ExpectEqInt(mut borrow ctx: TestContext; actual, expected: Int64; borrow msg_label: String) is
+begin
+    if actual = expected then
+        ctx.passed := ctx.passed + 1;
+    else
+        RecordFailure(mut borrow ctx, borrow msg_label, "expected " + IntToStr(Int32(expected)) + ", got " + IntToStr(Int32(actual)));
+    end if;
+end ExpectEqInt;
+
+procedure ExpectEqStr(mut borrow ctx: TestContext; borrow actual, expected, msg_label: String) is
+begin
+    if actual = expected then
+        ctx.passed := ctx.passed + 1;
+    else
+        RecordFailure(mut borrow ctx, borrow msg_label, "expected \"" + expected + "\", got \"" + actual + "\"");
+    end if;
+end ExpectEqStr;
+
+procedure ExpectEqBool(mut borrow ctx: TestContext; actual, expected: Bool; borrow msg_label: String) is
+begin
+    if actual = expected then
+        ctx.passed := ctx.passed + 1;
+    else
+        RecordFailure(mut borrow ctx, borrow msg_label, "expected " + BoolToStr(expected) + ", got " + BoolToStr(actual));
+    end if;
+end ExpectEqBool;
+
+procedure ExpectNear(mut borrow ctx: TestContext; actual, expected, tol: Float64; borrow msg_label: String) is
+var
+    diff: Float64;
+begin
+    diff := actual - expected;
+    if diff < 0.0 then
+        diff := -diff;
+    end if;
+    if diff <= tol then
+        ctx.passed := ctx.passed + 1;
+    else
+        RecordFailure(mut borrow ctx, borrow msg_label, "expected " + FloatToStr(expected) + " +/- " + FloatToStr(tol) + ", got " + FloatToStr(actual));
+    end if;
+end ExpectNear;
+
+procedure ExpectContains(mut borrow ctx: TestContext; borrow haystack, needle, msg_label: String) is
+begin
+    if Contains(borrow haystack, borrow needle) then
+        ctx.passed := ctx.passed + 1;
+    else
+        RecordFailure(mut borrow ctx, borrow msg_label, "expected substring \"" + needle + "\" in \"" + haystack + "\"");
+    end if;
+end ExpectContains;
+
+function ByteHex(v: UInt8) return String is
+var
+    one: array of UInt8;
+begin
+    SetLength(one, 1);
+    one[0] := v;
+    return "0x" + Bytes.HexEncode(borrow one);
+end ByteHex;
+
+procedure ExpectBytesEq(mut borrow ctx: TestContext; borrow actual, expected: array of UInt8; borrow msg_label: String) is
+var
+    na, nb, min_n, i: Int32;
+begin
+    na := Int32(Length(borrow actual));
+    nb := Int32(Length(borrow expected));
+    if Bytes.EqualBytes(borrow actual, borrow expected) then
+        ctx.passed := ctx.passed + 1;
+        return;
+    end if;
+    if na <> nb then
+        RecordFailure(mut borrow ctx, borrow msg_label, "byte length mismatch: expected " + IntToStr(nb) + ", got " + IntToStr(na));
+        return;
+    end if;
+    min_n := na;
+    i := 0;
+    while i < min_n do
+        if actual[i] <> expected[i] then
+            RecordFailure(mut borrow ctx, borrow msg_label, "byte[" + IntToStr(i) + "] expected " + ByteHex(expected[i]) + ", got " + ByteHex(actual[i]));
+            return;
+        end if;
+        i := i + 1;
+    end while;
+end ExpectBytesEq;
+
+procedure ExpectOkStr(mut borrow ctx: TestContext; borrow res: Result<String, String>; borrow expected, msg_label: String) is
+begin
+    if res.is_ok then
+        ExpectEqStr(mut borrow ctx, borrow res.value, borrow expected, borrow msg_label);
+    else
+        RecordFailure(mut borrow ctx, borrow msg_label, "expected Ok, got Err(\"" + res.error + "\")");
+    end if;
+end ExpectOkStr;
+
+procedure ExpectErrStr(mut borrow ctx: TestContext; borrow res: Result<String, String>; borrow msg_label: String) is
+begin
+    if res.is_err then
+        ctx.passed := ctx.passed + 1;
+    else
+        RecordFailure(mut borrow ctx, borrow msg_label, "expected Err, got Ok(\"" + res.value + "\")");
+    end if;
+end ExpectErrStr;
+
+procedure ExpectOkInt(mut borrow ctx: TestContext; borrow res: Result<Int32, String>; expected: Int32; borrow msg_label: String) is
+begin
+    if res.is_ok then
+        ExpectEqInt(mut borrow ctx, Int64(res.value), Int64(expected), borrow msg_label);
+    else
+        RecordFailure(mut borrow ctx, borrow msg_label, "expected Ok, got Err(\"" + res.error + "\")");
+    end if;
+end ExpectOkInt;
+
+procedure ExpectErrInt(mut borrow ctx: TestContext; borrow res: Result<Int32, String>; borrow msg_label: String) is
+begin
+    if res.is_err then
+        ctx.passed := ctx.passed + 1;
+    else
+        RecordFailure(mut borrow ctx, borrow msg_label, "expected Err, got Ok(" + IntToStr(res.value) + ")");
+    end if;
+end ExpectErrInt;
+
+function FailureCount(borrow ctx: TestContext) return Int32 is
+begin
+    return ctx.failed;
+end FailureCount;
+
+function AllPassed(borrow ctx: TestContext) return Bool is
+begin
+    return ctx.failed = 0;
+end AllPassed;
+
+function FormatReport(borrow ctx: TestContext) return String is
+var
+    out_s: String;
+    i, n: Int32;
+begin
+    out_s := "[Testing] " + ctx.suite_name + ": " +
+             IntToStr(ctx.passed) + " passed, " +
+             IntToStr(ctx.failed) + " failed (" +
+             IntToStr(ctx.cases_run) + " case(s))";
+    n := Int32(Length(borrow ctx.failures));
+    i := 0;
+    while i < n do
+        out_s := out_s + "\n  FAIL: " + ctx.failures[i];
+        i := i + 1;
+    end while;
+    return out_s;
+end FormatReport;
+
+procedure FinishSuite(borrow ctx: TestContext) is
+begin
+    if ctx.failed > 0 then
+        PrintLn("%s", FormatReport(borrow ctx));
+    end if;
+    Assert(ctx.failed = 0);
+end FinishSuite;
+
+end Testing.

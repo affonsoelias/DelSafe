@@ -326,6 +326,10 @@ begin
   FGlobalScope.Define(TSymbol.Create('FileExists', skFunction, 'Bool', 0, 0));
   FGlobalScope.Define(TSymbol.Create('ReadFile', skFunction, 'String', 0, 0));
   FGlobalScope.Define(TSymbol.Create('WriteFile', skFunction, 'Bool', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('ReadFileBytes', skFunction, 'array of UInt8', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('WriteFileBytes', skFunction, 'Bool', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('OsRandomBytes', skFunction, 'array of UInt8', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('ExecProcess', skFunction, 'array of String', 0, 0));
   FGlobalScope.Define(TSymbol.Create('CreateDir', skFunction, 'Bool', 0, 0));
   FGlobalScope.Define(TSymbol.Create('RemoveDir', skFunction, 'Bool', 0, 0));
   FGlobalScope.Define(TSymbol.Create('DeleteFile', skFunction, 'Bool', 0, 0));
@@ -366,6 +370,8 @@ begin
   FGlobalScope.Define(TSymbol.Create('SocketPeerIP', skFunction, 'String', 0, 0));
   FGlobalScope.Define(TSymbol.Create('SocketSendHex', skFunction, 'Int32', 0, 0));
   FGlobalScope.Define(TSymbol.Create('SocketRecvHex', skFunction, 'String', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SocketSendBytes', skFunction, 'Int32', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SocketRecvBytes', skFunction, 'array of UInt8', 0, 0));
   FGlobalScope.Define(TSymbol.Create('SocketSendFile', skFunction, 'Int64', 0, 0));
 
   // OS Threading & Synchronization Primitives (Phase 53)

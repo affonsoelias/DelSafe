@@ -1767,12 +1767,16 @@ Begin
   T := ResolveAliasType(Trim(AType));
   If (T = '') Or (T = 'IntLiteral') Or (T = 'FloatLiteral') Or
      (T = 'GenericValue') Or (T = 'GenericError') Or (T = 'GenericNone') Or
-     (T = 'Int8') Or (T = 'Int16') Or (T = 'Int32') Or (T = 'Int64') Or
-     (T = 'UInt8') Or (T = 'UInt16') Or (T = 'UInt32') Or (T = 'UInt64') Or
+     (T = 'Int8') Or (T = 'Int16') Or (T = 'Int32') Or
+     (T = 'UInt8') Or (T = 'UInt16') Or (T = 'UInt32') Or
      (T = 'Float32') Or (T = 'Float64') Or (T = 'Bool') Or (T = 'Char') Or
      (T = 'String') Or (T = 'Pointer') Or (Pos('^', T) = 1) Or (Pos('Box<', T) =
      1) Then
     Exit(False);
+
+  If SameText(T, 'Int64') Or SameText(T, 'UInt64') Or
+     SameText(T, 'ISize') Or SameText(T, 'USize') Then
+    Exit(True);
 
   If (Pos('array of ', T) = 1) Or (Pos('array[', T) = 1) Or (Pos('fn(', T) = 1)
      Or
@@ -4037,8 +4041,12 @@ Begin
      SameText(Call.Callee, 'PadRight') Or
      SameText(Call.Callee, 'RepeatStr') Or SameText(Call.Callee, 'ReadLn') Or
      SameText(Call.Callee, 'GetEnv') Then Exit('String');
-  If SameText(Call.Callee, 'Split') Or SameText(Call.Callee, 'ListDir') Then
+  If SameText(Call.Callee, 'Split') Or SameText(Call.Callee, 'ListDir') Or
+     (Call.Callee = 'ExecProcess') Then
     Exit('array of String');
+  If (Call.Callee = 'ReadFileBytes') Or (Call.Callee = 'SocketRecvBytes') Or
+     (Call.Callee = 'OsRandomBytes') Then
+    Exit('array of UInt8');
   If SameText(Call.Callee, 'TryStrToInt') Then Exit('Option<Int32>');
   If SameText(Call.Callee, 'TryStrToFloat') Then Exit('Option<Float64>');
   If SameText(Call.Callee, 'NewChannel') And (Call.GenericArgs.Count = 1) Then
@@ -4122,9 +4130,9 @@ Begin
      Call.Callee, 'RandomInt') Or (Call.Callee = 'SocketCreate') Or
      (Call.Callee = 'SocketListen') Or (Call.Callee = 'SocketAccept') Or (Call.
      Callee = 'SocketConnect') Or
-     (Call.Callee = 'SocketSend') Or (Call.Callee = 'SocketSendHex') Or (Call.
-     Callee = 'ByteAt') Or (Call.Callee = 'ParamCount') Or
-     (Call.Callee = 'GetLocalUtcOffsetSeconds') Then Exit('Int32');
+     (Call.Callee = 'SocketSend') Or (Call.Callee = 'SocketSendHex') Or
+     (Call.Callee = 'SocketSendBytes') Or (Call.Callee = 'ByteAt') Or
+     (Call.Callee = 'ParamCount') Or (Call.Callee = 'GetLocalUtcOffsetSeconds') Then Exit('Int32');
   If SameText(Call.Callee, 'sin') Or SameText(Call.Callee, 'cos') Or SameText(
      Call.Callee, 'tan') Or
      SameText(Call.Callee, 'sqrt') Or SameText(Call.Callee, 'floor') Or SameText
@@ -4143,10 +4151,10 @@ Begin
      (Call.Callee = 'GetUnixTimestampMs') Then Exit('Int64');
   If SameText(Call.Callee, 'Contains') Or SameText(Call.Callee, 'StartsWith') Or
      SameText(Call.Callee, 'EndsWith') Or SameText(Call.Callee, 'BitTest') Or
-     (Call.Callee = 'FileExists') Or (Call.Callee = 'WriteFile') Or (Call.Callee
-     = 'CreateDir') Or (Call.Callee = 'RemoveDir') Or
-     (Call.Callee = 'DeleteFile') Or (Call.Callee = 'DirExists') Or (Call.Callee
-     = 'SocketSetTimeout') Or
+     (Call.Callee = 'FileExists') Or (Call.Callee = 'WriteFile') Or
+     (Call.Callee = 'WriteFileBytes') Or (Call.Callee = 'CreateDir') Or
+     (Call.Callee = 'RemoveDir') Or (Call.Callee = 'DeleteFile') Or
+     (Call.Callee = 'DirExists') Or (Call.Callee = 'SocketSetTimeout') Or
      SameText(Call.Callee, 'SetEnv') Or SameText(Call.Callee, 'CopyFile') Or
      SameText(Call.Callee, 'RenameFile') Then Exit('Bool');
   If SameText(Call.Callee, 'BitMask') Or SameText(Call.Callee, 'BitSet') Or
@@ -5906,6 +5914,30 @@ Begin
           Exit;
         End;
 
+      If Call.Callee = 'ReadFileBytes' Then
+        Begin
+          Result := 'DelSafeReadFileBytes(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
+          Exit;
+        End;
+
+      If Call.Callee = 'WriteFileBytes' Then
+        Begin
+          Result := 'DelSafeWriteFileBytes(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ')';
+          Exit;
+        End;
+
+      If Call.Callee = 'OsRandomBytes' Then
+        Begin
+          Result := 'DelSafeOsRandomBytes(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
+          Exit;
+        End;
+
+      If Call.Callee = 'ExecProcess' Then
+        Begin
+          Result := 'DelSafeExecProcess(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[2]).Expr) + ')';
+          Exit;
+        End;
+
       If Call.Callee = 'CreateDir' Then
         Begin
           Result := 'DelSafeCreateDir(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr
@@ -6181,6 +6213,18 @@ Begin
           Result := 'DelSafeSocketSendFile(' + EmitExpr(TASTCallArg(Call.Args[0]).
                     Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) +
                     ')';
+          Exit;
+        End;
+
+      If Call.Callee = 'SocketSendBytes' Then
+        Begin
+          Result := 'DelSafeSocketSendBytes(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ')';
+          Exit;
+        End;
+
+      If Call.Callee = 'SocketRecvBytes' Then
+        Begin
+          Result := 'DelSafeSocketRecvBytes(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ')';
           Exit;
         End;
 
@@ -8532,7 +8576,13 @@ Begin
              Pos('DelSafeDynPop_', RefText) > 0) Or
              (Pos('DelSafeStrSplit', RefText) > 0) Or (Pos('DelSafeStrJoin',
              RefText) > 0) Or
-             (Pos('DelSafeListDir', RefText) > 0));
+             (Pos('DelSafeListDir', RefText) > 0) Or
+             (Pos('DelSafeReadFileBytes', RefText) > 0) Or
+             (Pos('DelSafeWriteFileBytes', RefText) > 0) Or
+             (Pos('DelSafeSocketSendBytes', RefText) > 0) Or
+             (Pos('DelSafeSocketRecvBytes', RefText) > 0) Or
+             (Pos('DelSafeOsRandomBytes', RefText) > 0) Or
+             (Pos('DelSafeExecProcess', RefText) > 0));
   NeedResult := (Not SkipCoreRuntime) And ((Pos('TDelSafeResult', RefText) > 0)
                 Or (Pos('TResultDoubleError', RefText) > 0) Or
                 (Pos('DelSafeOk(', RefText) > 0) Or (Pos('DelSafeErr(', RefText) >
@@ -8680,7 +8730,9 @@ Begin
                 RefText) > 0) Or
                 (Pos('DelSafeListDir', RefText) > 0) Or (Pos('DelSafeCopyFile',
                 RefText) > 0) Or
-                (Pos('DelSafeRenameFile', RefText) > 0);
+                (Pos('DelSafeRenameFile', RefText) > 0) Or
+                (Pos('DelSafeReadFileBytes', RefText) > 0) Or
+                (Pos('DelSafeWriteFileBytes', RefText) > 0);
   NeedJson := (Pos('DelSafeJson', RefText) > 0);
   NeedSockets := (Pos('DelSafeSocket', RefText) > 0);
 
@@ -8974,6 +9026,20 @@ Begin
 
                  'function DelSafeRenameFile(const AOld, ANew: string): Boolean;'
         );
+      If Pos('DelSafeReadFileBytes', RefText) > 0 Then
+        Emit('function DelSafeReadFileBytes(const APath: string): TDelSafeDyn_UInt8;');
+      If Pos('DelSafeWriteFileBytes', RefText) > 0 Then
+        Emit('function DelSafeWriteFileBytes(const APath: string; const AData: TDelSafeDyn_UInt8): Boolean;');
+      EmittedAny := True;
+    End;
+  If Pos('DelSafeOsRandomBytes', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeOsRandomBytes(ACount: LongInt): TDelSafeDyn_UInt8;');
+      EmittedAny := True;
+    End;
+  If Pos('DelSafeExecProcess', RefText) > 0 Then
+    Begin
+      Emit('function DelSafeExecProcess(const AProg: string; const AArgs: TDelSafeDyn_String; const ACwd: string): TDelSafeDyn_String;');
       EmittedAny := True;
     End;
   If Pos('DelSafeBoolToStr', RefText) > 0 Then
@@ -9068,6 +9134,8 @@ Begin
     'function DelSafeSocketSendHex(Fd: LongInt; const HexData: String): LongInt;'
       );
       Emit('function DelSafeSocketRecvHex(Fd, MaxLen: LongInt): String;');
+      Emit('function DelSafeSocketSendBytes(Fd: LongInt; const AData: TDelSafeDyn_UInt8): LongInt;');
+      Emit('function DelSafeSocketRecvBytes(Fd, MaxLen: LongInt): TDelSafeDyn_UInt8;');
       Emit('function DelSafeSocketSendFile(Fd: LongInt; const Path: String): Int64;');
       EmittedAny := True;
     End;
@@ -9096,7 +9164,9 @@ Begin
                 RefText) > 0) Or
                 (Pos('DelSafeListDir', RefText) > 0) Or (Pos('DelSafeCopyFile',
                 RefText) > 0) Or
-                (Pos('DelSafeRenameFile', RefText) > 0);
+                (Pos('DelSafeRenameFile', RefText) > 0) Or
+                (Pos('DelSafeReadFileBytes', RefText) > 0) Or
+                (Pos('DelSafeWriteFileBytes', RefText) > 0);
   NeedJson := (Pos('DelSafeJson', RefText) > 0);
   NeedSockets := (Pos('DelSafeSocket', RefText) > 0);
 
@@ -9884,6 +9954,47 @@ Begin
           Emit('function DelSafeRenameFile(const AOld, ANew: string): Boolean;');
           Emit('begin Result := SysUtils.RenameFile(AOld, ANew); end;');
         End;
+      If Pos('DelSafeReadFileBytes', RefText) > 0 Then
+        Begin
+          Emit('');
+          Emit('function DelSafeReadFileBytes(const APath: string): TDelSafeDyn_UInt8;');
+          Emit('var H: THandle; Sz, Rd: Int64;');
+          Emit('begin');
+          Emit('  SetLength(Result, 0);');
+          Emit('  H := FileOpen(APath, fmOpenRead or fmShareDenyNone);');
+          Emit('  if H = feInvalidHandle then Exit;');
+          Emit('  try');
+          Emit('    Sz := FileSeek(H, Int64(0), 2);');
+          Emit('    if Sz > 0 then begin');
+          Emit('      FileSeek(H, Int64(0), 0);');
+          Emit('      SetLength(Result, Sz);');
+          Emit('      Rd := FileRead(H, Result[0], Sz);');
+          Emit('      if Rd < 0 then SetLength(Result, 0) else if Rd < Sz then SetLength(Result, Rd);');
+          Emit('    end;');
+          Emit('  finally');
+          Emit('    FileClose(H);');
+          Emit('  end;');
+          Emit('end;');
+        End;
+      If Pos('DelSafeWriteFileBytes', RefText) > 0 Then
+        Begin
+          Emit('');
+          Emit('function DelSafeWriteFileBytes(const APath: string; const AData: TDelSafeDyn_UInt8): Boolean;');
+          Emit('var H: THandle; N, W: LongInt;');
+          Emit('begin');
+          Emit('  Result := False;');
+          Emit('  H := FileCreate(APath);');
+          Emit('  if H = feInvalidHandle then Exit;');
+          Emit('  try');
+          Emit('    N := Length(AData);');
+          Emit('    if N = 0 then Exit(True);');
+          Emit('    W := FileWrite(H, AData[0], N);');
+          Emit('    Result := (W = N);');
+          Emit('  finally');
+          Emit('    FileClose(H);');
+          Emit('  end;');
+          Emit('end;');
+        End;
       Emit('{$ELSE}');
       Emit(
 
@@ -9929,6 +10040,98 @@ Begin
 
 'function DelSafeRenameFile(const AOld, ANew: string): Boolean; begin Result := False; end;'
         );
+      If Pos('DelSafeReadFileBytes', RefText) > 0 Then
+        Emit('function DelSafeReadFileBytes(const APath: string): TDelSafeDyn_UInt8; begin SetLength(Result, 0); end;');
+      If Pos('DelSafeWriteFileBytes', RefText) > 0 Then
+        Emit('function DelSafeWriteFileBytes(const APath: string; const AData: TDelSafeDyn_UInt8): Boolean; begin Result := False; end;');
+      Emit('{$ENDIF}');
+      Emit('');
+    End;
+  If Pos('DelSafeOsRandomBytes', RefText) > 0 Then
+    Begin
+      Emit('{$IFNDEF PAS2JS}');
+      Emit('function DelSafeOsRandomBytes(ACount: LongInt): TDelSafeDyn_UInt8;');
+      Emit('{$IFDEF WINDOWS}');
+      Emit('type TRtlGenRandom = function(RandomBuffer: Pointer; RandomBufferLength: Cardinal): ByteBool; stdcall;');
+      Emit('var HLib: HMODULE; P: Pointer;');
+      Emit('begin');
+      Emit('  SetLength(Result, 0);');
+      Emit('  if ACount <= 0 then Exit;');
+      Emit('  SetLength(Result, ACount);');
+      Emit('  HLib := Windows.LoadLibraryA(''advapi32.dll'');');
+      Emit('  if HLib <> 0 then begin');
+      Emit('    try');
+      Emit('      P := Windows.GetProcAddress(HLib, ''SystemFunction036'');');
+      Emit('      if (P = nil) or (not TRtlGenRandom(P)(@Result[0], Cardinal(ACount))) then SetLength(Result, 0);');
+      Emit('    finally');
+      Emit('      Windows.FreeLibrary(HLib);');
+      Emit('    end;');
+      Emit('  end else SetLength(Result, 0);');
+      Emit('end;');
+      Emit('{$ELSE}');
+      Emit('var H: THandle; Off, Rd: LongInt;');
+      Emit('begin');
+      Emit('  SetLength(Result, 0);');
+      Emit('  if ACount <= 0 then Exit;');
+      Emit('  H := FileOpen(''/dev/urandom'', fmOpenRead or fmShareDenyNone);');
+      Emit('  if H = feInvalidHandle then Exit;');
+      Emit('  try');
+      Emit('    SetLength(Result, ACount);');
+      Emit('    Off := 0;');
+      Emit('    while Off < ACount do begin');
+      Emit('      Rd := FileRead(H, Result[Off], ACount - Off);');
+      Emit('      if Rd <= 0 then begin SetLength(Result, 0); Break; end;');
+      Emit('      Off := Off + Rd;');
+      Emit('    end;');
+      Emit('  finally');
+      Emit('    FileClose(H);');
+      Emit('  end;');
+      Emit('end;');
+      Emit('{$ENDIF}');
+      Emit('{$ELSE}');
+      Emit('function DelSafeOsRandomBytes(ACount: LongInt): TDelSafeDyn_UInt8; begin SetLength(Result, 0); end;');
+      Emit('{$ENDIF}');
+      Emit('');
+    End;
+  If Pos('DelSafeExecProcess', RefText) > 0 Then
+    Begin
+      Emit('{$IFNDEF PAS2JS}');
+      Emit('function DelSafeExecProcess(const AProg: string; const AArgs: TDelSafeDyn_String; const ACwd: string): TDelSafeDyn_String;');
+      Emit('var P: Process.TProcess; I, R: Integer; StdOutStr, StdErrStr, Chunk: string; Buf: array[0..4095] of Byte;');
+      Emit('  procedure DrainStreams;');
+      Emit('  begin');
+      Emit('    while P.Output.NumBytesAvailable > 0 do begin');
+      Emit('      R := P.Output.Read(Buf[0], SizeOf(Buf));');
+      Emit('      if R <= 0 then Break;');
+      Emit('      SetString(Chunk, PAnsiChar(@Buf[0]), R); StdOutStr := StdOutStr + Chunk;');
+      Emit('    end;');
+      Emit('    while P.Stderr.NumBytesAvailable > 0 do begin');
+      Emit('      R := P.Stderr.Read(Buf[0], SizeOf(Buf));');
+      Emit('      if R <= 0 then Break;');
+      Emit('      SetString(Chunk, PAnsiChar(@Buf[0]), R); StdErrStr := StdErrStr + Chunk;');
+      Emit('    end;');
+      Emit('  end;');
+      Emit('begin');
+      Emit('  SetLength(Result, 3); Result[0] := ''-1''; Result[1] := ''''; Result[2] := '''';');
+      Emit('  StdOutStr := ''''; StdErrStr := '''';');
+      Emit('  P := Process.TProcess.Create(nil);');
+      Emit('  try');
+      Emit('    try');
+      Emit('      P.Executable := AProg;');
+      Emit('      for I := 0 to High(AArgs) do P.Parameters.Add(AArgs[I]);');
+      Emit('      if ACwd <> '''' then P.CurrentDirectory := ACwd;');
+      Emit('      P.Options := [Process.poUsePipes];');
+      Emit('      P.Execute;');
+      Emit('      while P.Running do begin DrainStreams; SysUtils.Sleep(5); end;');
+      Emit('      DrainStreams;');
+      Emit('      Result[0] := SysUtils.IntToStr(P.ExitStatus); Result[1] := StdOutStr; Result[2] := StdErrStr;');
+      Emit('    except on E: Exception do begin Result[0] := ''-1''; Result[1] := StdOutStr; Result[2] := E.Message; end; end;');
+      Emit('  finally');
+      Emit('    P.Free;');
+      Emit('  end;');
+      Emit('end;');
+      Emit('{$ELSE}');
+      Emit('function DelSafeExecProcess(const AProg: string; const AArgs: TDelSafeDyn_String; const ACwd: string): TDelSafeDyn_String; begin SetLength(Result, 3); Result[0] := ''-1''; Result[1] := ''''; Result[2] := ''''; end;');
       Emit('{$ENDIF}');
       Emit('');
     End;
@@ -10361,6 +10564,31 @@ Begin
       Emit('      Result := Result + LowerCase(IntToHex(Buf[I], 2));');
       Emit('end;');
       Emit('');
+      Emit('function DelSafeSocketSendBytes(Fd: LongInt; const AData: TDelSafeDyn_UInt8): LongInt;');
+      Emit('var N, Off, Sent: LongInt;');
+      Emit('begin');
+      Emit('  N := Length(AData);');
+      Emit('  if (Fd < 0) or (N <= 0) then Exit(0);');
+      Emit('  Off := 0;');
+      Emit('  while Off < N do begin');
+      Emit('    Sent := Sockets.fpsend(Fd, @AData[Off], N - Off, 0);');
+      Emit('    if Sent <= 0 then begin if Off > 0 then Exit(Off) else Exit(-1); end;');
+      Emit('    Off := Off + Sent;');
+      Emit('  end;');
+      Emit('  Result := Off;');
+      Emit('end;');
+      Emit('');
+      Emit('function DelSafeSocketRecvBytes(Fd, MaxLen: LongInt): TDelSafeDyn_UInt8;');
+      Emit('var Bytes: LongInt;');
+      Emit('begin');
+      Emit('  SetLength(Result, 0);');
+      Emit('  if Fd < 0 then Exit;');
+      Emit('  if MaxLen <= 0 then MaxLen := 4096;');
+      Emit('  SetLength(Result, MaxLen);');
+      Emit('  Bytes := Sockets.fprecv(Fd, @Result[0], MaxLen, 0);');
+      Emit('  if Bytes <= 0 then SetLength(Result, 0) else SetLength(Result, Bytes);');
+      Emit('end;');
+      Emit('');
       Emit('function DelSafeSocketSendFile(Fd: LongInt; const Path: String): Int64;');
       Emit('var');
       Emit('  FH: THandle;');
@@ -10428,6 +10656,8 @@ Begin
 
 'function DelSafeSocketRecvHex(Fd, MaxLen: LongInt): String; begin Result := ''''; end;'
       );
+      Emit('function DelSafeSocketSendBytes(Fd: LongInt; const AData: TDelSafeDyn_UInt8): LongInt; begin Result := -1; end;');
+      Emit('function DelSafeSocketRecvBytes(Fd, MaxLen: LongInt): TDelSafeDyn_UInt8; begin SetLength(Result, 0); end;');
       Emit(
 
 'function DelSafeSocketSendFile(Fd: LongInt; const Path: String): Int64; begin Result := -1; end;'
@@ -12342,8 +12572,11 @@ Begin
           UsesClause := UsesClause + ', uDelSafeRuntime';
         If Pos('DelSafeSocket', ReachText) > 0 Then
           UsesClause := UsesClause + '{$IFNDEF PAS2JS}, Sockets{$ENDIF}';
+        If Pos('DelSafeExecProcess', ReachText) > 0 Then
+          UsesClause := UsesClause + '{$IFNDEF PAS2JS}, Process{$ENDIF}';
         If (Pos('DelSafeGetNanoseconds', ReachText) > 0) Or (Pos('DelSafeSetEnv',
-           ReachText) > 0) Or (Pos('DelSafeGetUnixTimestampMs', ReachText) > 0) Then
+           ReachText) > 0) Or (Pos('DelSafeGetUnixTimestampMs', ReachText) > 0) Or
+           (Pos('DelSafeOsRandomBytes', ReachText) > 0) Then
           UsesClause := UsesClause +
                         '{$IFNDEF PAS2JS}{$IFDEF WINDOWS}, Windows{$ELSE}{$IFDEF UNIX}, BaseUnix{$ENDIF}{$ENDIF}{$ENDIF}';
         For I := 0 To AModule.PascalImports.Count - 1 Do
@@ -13500,11 +13733,11 @@ Class Function TDelSafeEmitterPascal.GenerateRuntimeUnit: string;
                     +
 
 
-'DelSafeListDir DelSafeCopyFile DelSafeRenameFile DelSafeBoolToStr DelSafeFloatToStr '
+'DelSafeListDir DelSafeCopyFile DelSafeRenameFile DelSafeReadFileBytes DelSafeWriteFileBytes DelSafeBoolToStr DelSafeFloatToStr '
                     +
 
 
-         'DelSafeJson DelSafeGetNanoseconds DelSafeGetUnixTimestampMs DelSafeGetLocalUtcOffsetSeconds DelSafeSleepMs DelSafeSync DelSafeSocket'
+         'DelSafeJson DelSafeGetNanoseconds DelSafeGetUnixTimestampMs DelSafeGetLocalUtcOffsetSeconds DelSafeSleepMs DelSafeSync DelSafeSocket DelSafeOsRandomBytes DelSafeExecProcess'
     ;
 
   Var 
@@ -13528,7 +13761,7 @@ Class Function TDelSafeEmitterPascal.GenerateRuntimeUnit: string;
       Em.Emit('uses');
       Em.Emit(
 
-'  SysUtils, Math{$IFNDEF PAS2JS}, Sockets{$IFDEF WINDOWS}, Windows{$ELSE}{$IFDEF UNIX}, BaseUnix{$ENDIF}{$ENDIF}{$ENDIF};'
+'  SysUtils, Math{$IFNDEF PAS2JS}, Sockets, Process{$IFDEF WINDOWS}, Windows{$ELSE}{$IFDEF UNIX}, BaseUnix{$ENDIF}{$ENDIF}{$ENDIF};'
       );
       Em.Emit('');
       Em.EmitRuntimeTypeDecls(AllRuntimeRef, EmptyTags, EmptyKeys, EmptyVals,
