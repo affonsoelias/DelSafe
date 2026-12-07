@@ -99,6 +99,7 @@ DelSafe rejects anonymous `end;` blocks (`E0001`). Every construct closes with i
 | Unsafe Block | `unsafe` | `end unsafe;` |
 | Inline Assembly | `asm` | `end asm;` |
 | Multi-line Lambda | `fn(...) [return T] begin` | `end fn` |
+| External Pascal Class | `@cfg(target = "pascal") extern pascal class T from "U"` | `end class;` |
 
 ---
 
@@ -137,9 +138,9 @@ end SumPoints;
 - **Sets & Subranges:** `set of Digit`, `1..31`, `[Read, Write]`, `x in mySet`
 - **Tuples & Destructuring:** `(Int32, String)`, `pair.0`, `let (id, name) := pair;`
 - **Monads & Error Propagation:** `Option<T>` (`Some(v)` / `None`), `Result<T, E>` (`Ok(v)` / `Err(e)`), `expr?`, `try expr`
-- **Routine Attributes, FFI & C-ABI Callbacks:** `@noreturn`, `@naked` (`asm`-only body), `@link_name("c_sym")`, `export cdecl` / `export stdcall`, `extern c ...(...; ...)` (C variadics), `import link "libfoo.a"`, `cdecl procedure(...)`, `cdecl function(...) return T`, `extern c procedure|function(...)`
+- **Routine Attributes, FFI & C-ABI Callbacks:** `@noreturn`, `@naked` (`asm`-only body), `@link_name("c_sym")`, `export cdecl` / `export stdcall`, `extern c ...(...; ...)` (C variadics), `import link "libfoo.a"`, `import pascal Unit as Alias;`, `extern pascal class Name from "Unit" ... end class;` (`E0701` if unguarded under C/Wasm), `cdecl procedure(...)`, `cdecl function(...) return T`, `extern c procedure|function(...)`
 - **Heap, Pointers, MMIO & Bit/Atomic Intrinsics:** `Box<T>` (`Box(v)`), `^T`, `@var`, `@func`, `nil`, `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `VolatileRead<T>(ptr)`, `VolatileWrite<T>(ptr, val)`, `BitMask`/`BitTest`/`BitSet`/`BitClear`/`BitExtract`/`BitInsert`, freestanding `AtomicLoad<T>`/`AtomicStore<T>`/`AtomicExchange<T>`/`AtomicFetchAdd<T>`/`AtomicFetchSub<T>`/`AtomicCompareExchange<T>` (inside `unsafe`), safe `MemoryFence()`/`ReadFence()`/`WriteFence()`/`CompilerFence()`/`CpuRelax()`, `expr as Type`, `extern asm`
-- **Conditional Attributes (`@cfg`):** `@cfg(freestanding)`, `@cfg(hosted)`, `@cfg(profile = "freestanding")`, `@cfg(target_os = "windows")`, `@cfg(target_arch = "x86_64")`
+- **Conditional Attributes (`@cfg`):** `@cfg(freestanding)`, `@cfg(hosted)`, `@cfg(profile = "freestanding")`, `@cfg(target = "pascal" | "c")`, `@cfg(linux | windows | macos | darwin)`, `@cfg(x86_64 | aarch64 | amd64 | arm64)`, `@cfg(target_os = "...")`, `@cfg(target_arch = "...")`, `@cfg(not(...))`
 - **Linter Suppression (`@allow`):** `@allow(ptr-from-addr-style)` or `@allow(L007)` (or `@allow(all)`) on modules, functions, or procedures
 - **Inline `if` Expression:** `let tag := if x > 0 then "pos" else "neg";`
 - **Operators:** `div`, `mod`, `shl`, `shr`, `and`, `or`, `xor`, `not`, `implies`, `in`, `+=`, `-=`, `*=`, `/=`, `mod=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `Inc(x)`, `Dec(x)`

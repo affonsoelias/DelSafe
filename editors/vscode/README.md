@@ -9,12 +9,12 @@ This extension adds full first-class support for the **DelSafe** programming lan
 1. **High-Performance Native LSP (`delsafec --lsp`):**
    - **Canonical Formatting (`Shift + Alt + F` / `formatOnSave`)**: Direct integration with `textDocument/formatting` powered by `uDelSafeFormatter.pas` (4-space indentation, normalized operators).
    - **Safe Refactoring (`F2` / Rename Symbol)**: Atomic workspace-wide rename via `textDocument/rename` without altering literals or comments.
-   - **Quick-Fix Code Actions (`Ctrl + .`)**: Instant suggestions to resolve ownership conflicts (`borrow` or `mut borrow`) and auto-import standard library modules (`std.fs`, `std.time`, `std.http`, `std.json`).
-   - **Smart Autocompletion (`Ctrl + Space`)**: Keywords, ownership modifiers, primitive types, monads, and local symbols.
-   - **Hover Documentation**: Function signatures, inferred types, and ownership semantics tooltips.
-   - **Go to Definition (`F12`)**: Instant navigation to functions, record types, traits, and enums.
-2. **Full Syntax Highlighting (TextMate Grammar):**
-   - Semantic colors for modules, records, algebraic enums, contracts (`require`/`ensure`), operators, and literals.
+   - **Quick-Fix Code Actions (`Ctrl + .`)**: Live compiler `TDiagEdit` fixes (`take` -> `borrow`, `.Clone()`, `let` -> `var`, `unsafe` wrapping, typed `end` closers, unused-import removal, and `std.*` auto-imports).
+   - **Smart Autocompletion (`Ctrl + Space`)**: Keywords, ownership modifiers, primitive types, monads, and local symbols (`@cfg`-aware).
+   - **Hover & Document Outline**: Function signatures, inferred types, ownership semantics tooltips, and `textDocument/documentSymbol` outline navigation.
+   - **Go to Definition (`F12`)**: Instant single-file and cross-module navigation via `TASTModule.ModuleFiles`.
+2. **Full Syntax Highlighting (TextMate Grammar `v1.0.1`):**
+   - Distinct block highlighting separating `begin` / outer `end` (yellow `#FFD700`) from inner typed `end` closers (red `#F44747`), with scoped `()`/`[]` bracket pair matching.
    - Dedicated highlighting for ownership modifiers (`borrow`, `take`, `mut`).
    - Built-in highlighting for monads (`Result`, `Option`, `Ok`, `Err`, `Some`, `None`).
 3. **Smart Snippets:**
@@ -64,7 +64,7 @@ In your VS Code `settings.json`:
 
 ```json
 {
-  "delsafe.compilerPath": "c:/Users/Pichau/Documents/delsafe/bin/delsafec.exe"
+  "delsafe.compilerPath": "/path/to/delsafe/bin/delsafec"
 }
 ```
-*(If omitted, the extension automatically searches for `bin/delsafec.exe` inside the active workspace).*
+*(On Windows, use `"C:/path/to/delsafe/bin/delsafec.exe"`. If omitted, the extension automatically searches for `bin/delsafec` inside the active workspace).*

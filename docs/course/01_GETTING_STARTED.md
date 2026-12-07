@@ -106,13 +106,15 @@ The `delsafec` compiler comes equipped with built-in developer tools:
 
 | Command                                | Purpose                                                                                               |
 |:-------------------------------------- |:----------------------------------------------------------------------------------------------------- |
-| `delsafec --doctor`                    | Diagnoses installed toolchains (`fpc`, `gcc`, `clang`, MSYS2, `pkg-config`, and `pas2js`).            |
-| `delsafec new [name \| .]`             | Scaffolds a new project with `delsafe.json`, `src/`, and `tests/`.                                    |
-| `delsafec build` / `delsafec run`      | Compiles (or compiles and executes) the project configured in `delsafe.json` (`--debug` / `-g`, `--sanitize`). |
+| `delsafec --doctor`                    | Diagnoses host & cross toolchains (`fpc`, `gcc`, `clang`, MSYS2, `pkg-config`, `vcpkg`, `pas2js`, `zig cc`, `docker`). |
+| `delsafec new [name \| .] [--lib]`     | Scaffolds a new app or library Unit package (`--lib`, `--author`, `--license`, `--repo`).             |
+| `delsafec build` / `delsafec run`      | Compiles / executes `delsafe.json` projects (`--debug`, `--sanitize`, `--os`, `--arch`, `--static`).  |
 | `delsafec <file.dels> --check-only`    | Runs parsing, semantic analysis, and borrow checking without emitting binaries (fast validation).     |
+| `delsafec fix [path] [--dry-run]`      | Applies safe `MachineApplicable` compiler auto-fixes in place (`--dry-run` to preview).               |
+| `delsafec --explain <E0xxx \| list>`  | Prints built-in explanation, broken example, and fix for any compiler diagnostic code.                |
 | `delsafec test [filter]`               | Automatically discovers and executes unit tests in `tests/` (`--target=pascal\|c\|all`, `--diff`, `--sanitize=...`). |
 | `delsafec fuzz <file.dels> [--replay]` | Builds and executes a C99 fuzz harness (`libFuzzer` or deterministic corpus replay under sanitizers).   |
-| `delsafec lint [path] [--fix]`         | Runs static code quality analysis and optionally cleans unused imports.                               |
+| `delsafec lint [path] [--fix]`         | Runs static code quality analysis and optionally cleans unused imports or `L007` pointer styles.     |
 | `delsafec fmt [path]`                  | Canonical code formatter according to official style guidelines.                                      |
 | `delsafec doc [path]`                  | Generates HTML and Markdown documentation (`--test` runs embedded doctests).                          |
 | `delsafec profile <file.dels>`         | Compiles with heap instrumentation, profiling execution and certifying zero memory leaks.             |

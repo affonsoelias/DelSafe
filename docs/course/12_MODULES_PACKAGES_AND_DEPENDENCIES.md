@@ -231,22 +231,31 @@ delsafec pkg update
 delsafec pkg remove delsafe_http
 ```
 
-### 4.5 Native Ecosystem, Registry Search & Publishing
+### 4.5 Native Ecosystem (`vcpkg`, `.lpk`), Library Scaffolding (`--lib`) & Publishing
 
 ```bash
-# Add a native C system library (MSYS2 pacman + pkg-config)
-delsafec pkg add-sys sqlite3
+# Scaffold a reusable library Unit package (type: "lib", interface/implementation, LICENSE)
+delsafec new my_lib --lib --author="Your Name" --license=MIT
 
-# Add a Free Pascal package (fppkg / Lazarus OPM)
+# Add a native C system library (MSYS2 pacman + pkg-config, or vcpkg manifest mode)
+delsafec pkg add-sys sqlite3
+delsafec pkg add-sys raylib --vcpkg --manifest --vcpkg-triplet=x64-mingw-dynamic
+
+# Add a Free Pascal, Lazarus (.lpk), or Boss package
 delsafec pkg add-fpc lazutils
 
-# Search and publish community packages via delsafe-ecosystem
+# Search the remote delsafe-ecosystem catalog
 delsafec pkg search http
+
+# Validate (manifest, Unit check, Git tag, --check-only, test --target=all) & open a PR on delsafe-ecosystem
 delsafec pkg publish --dry-run
+delsafec pkg publish              # Or pass --local to publish to ~/.delsafe/registry/
 
 # Clean the global package cache (~/.delsafe/cache)
 delsafec pkg clean
 ```
+
+PRs submitted to `delsafe-ecosystem` are validated in CI via [`scripts/verify_registry_entry.py`](../../scripts/verify_registry_entry.py) and [`.github/workflows/verify-registry-pr.yml`](../ecosystem/verify-registry-pr.yml) (schema validation, tag clone, bit-for-bit SHA-256 verification, `--check-only`, and `delsafec test --target=all`).
 
 ---
 
@@ -282,8 +291,8 @@ delsafec pkg audit
 
 The auditor validates:
 1. **TLS Transport Enforcement:** Flags any insecure HTTP dependency URLs (`http://`).
-2. **Cryptographic Integrity:** Verifies that downloaded dependencies in `.delsafe/deps/` match the commit SHAs recorded in `delsafe.lock`.
-3. **Circular Reference Analysis:** Detects cyclic dependency loops before compilation.
+2. **Cryptographic Integrity (`sha256-...`):** Verifies that downloaded dependencies in `.delsafe/deps/` match the commit SHAs and real directory SHA-256 checksums recorded in `delsafe.lock`.
+3. **SemVer Conflict & Cycle Detection:** Detects incompatible transitive SemVer requirements (`^`, `~`, `>=`, ranges) and cyclic dependency loops before compilation.
 
 ---
 

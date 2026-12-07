@@ -248,24 +248,28 @@ CallArg       ::= [ "take" | "borrow" | "mut borrow" ] Expr
 
 DelSafe integrates natively with Free Pascal units and C99 headers/libraries with **explicit typed foreign contracts** (calling an undeclared foreign symbol raises `E0425` — there is no silent `Float64` fallback):
 
-### 5.1 Importing Free Pascal Units (`import pascal`)
-Consume any unit from the Free Pascal or Lazarus ecosystem (`SysUtils`, `Classes`, `DateUtils`, `Math`, etc.) by importing the unit and declaring typed `extern pascal` signatures:
+### 5.1 Importing Free Pascal Units (`import pascal`) & External Pascal Classes
+Consume units and classes from Free Pascal, Lazarus (`.lpk`), Boss (`boss.json`), or BlaiseVue via `import pascal` (with optional `as Alias` qualification) and typed `extern pascal` / `extern pascal class` signatures (guard with `@cfg(target = "pascal")` when building multi-backend libraries — unguarded Pascal FFI raises `E0701` under `--target=c` or `--target=wasm`):
 
 ```delsafe
 module PascalExample;
 
-import pascal SysUtils;
+@cfg(target = "pascal")
+import pascal SysUtils as PasSys;
 
+@cfg(target = "pascal")
 extern pascal function GetTickCount64() return UInt64;
 
-program Main;
-var
-    t: UInt64;
-begin
-    t := GetTickCount64();
-    PrintLn("System tick: %d", t);
-end PascalExample.
+@cfg(target = "pascal")
+extern pascal class TStringList from "Classes"
+    function Create() return Self;
+    procedure Add(borrow line: String);
+    function Count() return Int32;
+    procedure Free();
+end class;
 ```
+
+Method parameters inside `extern pascal class` map `borrow` -> `const`, `mut borrow` -> `var`, and `out` -> `out`.
 
 ### 5.2 Importing C Headers and Libraries (`import c` & `extern c`)
 Include C library headers, link libraries (or `.a`/`.lib` static archives), and bind C functions with exact C-ABI scalar/pointer types:
@@ -339,22 +343,22 @@ end TraitsExample.
 
 ---
 
-## 7. OS Networking and Socket Layer (`std/net.dels`)
+## 7. OS Networking, HTTPS & Web Standard Library (`std/net`, `std/http`, `std/datetime`, `std/utf8`)
 
-Real OS-level sockets built into both compiler backends:
+Real OS-level sockets and production web/SaaS primitives built into both compiler backends:
 - **Object Pascal Backend:** Uses FPC's native `Sockets` unit (`fpsocket`, `fpbind`, `fplisten`, `fpaccept`, `fpconnect`, `fpsend`, `fprecv`).
 - **C99 Backend:** Uses `WinSock2` (`<winsock2.h>`) on Windows and POSIX BSD sockets on Linux/macOS.
-- Built-in HTTP server and zero-copy request parser in `std/net.dels`.
+- Built-in HTTP server/parser in `std/net.dels`, audited outbound `libcurl` HTTPS client with default-on TLS verification in `std/http.dels`, UTC/Local ISO-8601 `DateTime`/`Duration` arithmetic in `std/datetime.dels`, and strict RFC 3629 `std/utf8.dels`.
 
 ---
 
-## 8. Unit Emission for BlaiseVue (`delsafec emit pascal --unit`)
+## 8. Unit Emission & Lazarus Packaging (`delsafec emit pascal --unit` / `--lpk`)
 
 When transpiled in unit mode:
-1. Emits `unit <ModuleName>;` in `<ModuleName>.pas`.
-2. Publicly exports record types, enums, function signatures, and monadic helpers in `interface`.
-3. Isolates implementations in `implementation`.
-4. Ready for immediate import in Free Pascal and BlaiseVue via `uses <ModuleName>;`.
+1. Emits `unit <ModuleName>;` in `<ModuleName>.pas` with strict `pub`/`priv` visibility enforcement and transitive promotion of publicly referenced types.
+2. Publicly exports record types, enums, function signatures, and monadic helpers in `interface` (pass `--pascal-helpers` for `{$modeswitch typehelpers}` UFCS dot-notation wrappers, and `--shared-runtime` to factor helpers into `uDelSafeRuntime.pas`).
+3. Isolates private declarations and implementations in `implementation`.
+4. Generates installable Lazarus `.lpk` packages via `--lpk` (`--pkg-name=<Name>`), ready for immediate import in Free Pascal, Lazarus, and BlaiseVue (`uses <ModuleName>;`).
 
 ---
 

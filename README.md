@@ -48,7 +48,7 @@
 - **GCC / Clang & `pkg-config` on Linux / macOS** *(Recommended)* — Install via your system package manager (e.g., `sudo apt install fp-compiler gcc clang lld pkg-config libcurl4-openssl-dev` on Debian/Ubuntu, or `brew install fpc llvm pkg-config curl` on macOS).
 - **Pas2JS** *(Optional)* — Needed only for JavaScript output (`--target=js`; pre-bundled when using [BlaiseVue](https://github.com/affonsoelias/BlaiseVue)).
 
-After building, run `./bin/delsafec --doctor` to verify your detected host and cross-compilation toolchains (`FPC`, `GCC`, `Clang`, `MSYS2`, `pkg-config`, `Pas2JS`, `zig cc`, `clang+lld`, and `docker`).
+After building, run `./bin/delsafec --doctor` to verify your detected host and cross-compilation toolchains (`FPC`, `GCC`, `Clang`, `MSYS2`, `pkg-config`, `vcpkg`, `Pas2JS`, `zig cc`, `clang+lld`, and `docker`).
 
 ### Building the Compiler
 
@@ -171,17 +171,22 @@ DelSafe uses a streamlined single-branch workflow during pre-1.0 development:
 ## Documentation
 
 - [Changelog](CHANGELOG.md)
-- [The DelSafe Masterclass Course](docs/course/README.md)
 - [Documentation Index](docs/README.md)
+- [The DelSafe Masterclass Course](docs/course/README.md)
+- [Beginner's Guide](docs/user-guide/BEGINNERS_GUIDE.md)
+- [Syntax Cheatsheet](docs/user-guide/SYNTAX_CHEATSHEET.md)
 - [CLI Reference Manual](docs/user-guide/CLI_GUIDE.md)
+- [Package Manager Guide](docs/user-guide/PACKAGE_MANAGEMENT.md)
 - [Cross-Compilation Guide (`Windows -> Linux x86_64 / aarch64`)](docs/user-guide/CROSS_COMPILATION.md)
 - [Debugging Guide (DWARF & C99 `#line`)](docs/user-guide/DEBUGGING.md)
 - [Standard Library & Intrinsics](docs/user-guide/STANDARD_LIBRARY.md)
 - [Concurrency, Inline Assembly & Freestanding](docs/technical/CONCURRENCY_AND_LOW_LEVEL.md)
+- [Language Specification](docs/technical/LANGUAGE_SPECIFICATION.md)
+- [Compiler Architecture](docs/technical/COMPILER_ARCHITECTURE.md)
+- [AI Diagnostic Mode (JSON)](docs/technical/AI_DIAGNOSTIC_MODE_JSON.md)
+- [BlaiseVue & Zephyr Integration](docs/technical/BLAISEVUE_AND_PASCAL_INTEGRATION.md)
 - [Test Suite Guide](tests/README.md)
 - [Roadmap & Development Plan](docs/planning/DEVELOPMENT_ROADMAP.md)
-- [Language Specification](docs/technical/LANGUAGE_SPECIFICATION.md)
-- [BlaiseVue & Zephyr Integration](docs/technical/BLAISEVUE_AND_PASCAL_INTEGRATION.md)
 
 ---
 

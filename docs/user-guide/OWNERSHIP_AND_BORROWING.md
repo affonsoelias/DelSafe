@@ -68,11 +68,22 @@ end OwnershipExample.
 
 ## 3. Friendly Compiler Diagnostics
 
-If you make a *Use-After-Move* mistake (using a variable after it was consumed with `take`), `delsafec` tells you exactly what happened:
+If you make a *Use-After-Move* mistake (using a variable after it was consumed with `take`), `delsafec` renders a multi-span Rust-grade diagnostic showing both the move origin and the invalid use, along with an actionable quick-fix:
 
 ```text
-Compilation Error: [Ownership Error E0382 at 32:24]: Use of moved value: "my_buffer"
-  --> Note: Value was moved previously at line 28:15 via "take".
+error[E0382]: Use of moved value "my_buffer"
+  --> ownership_example.dels:36:20
+   |
+32 |     Finalize(take my_buffer);
+   |              ---- value moved here via "take"
+...
+36 |     Inspect(borrow my_buffer);
+   |                    ^^^^^^^^^ value used here after move
+   |
+   = note: Variables passed with "take" transfer ownership and cannot be read again.
+   = help: Pass as "borrow" to read without moving, or call ".Clone()" for an independent copy.
+
+For more information about this error, try `delsafec --explain E0382` (or run `delsafec fix`).
 ```
 
 ---

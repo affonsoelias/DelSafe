@@ -73,7 +73,7 @@ Import any standard library module using `import <Module>;` (for example, `impor
 - **`HTTP` Outbound HTTPS Client (`libcurl` FFI, default-on TLS verification):**
   - **Types:** `HttpHeader { name, hdr_val: String }`, `HttpsOptions { timeout_ms, connect_timeout_ms: Int32; verify_tls, follow_redirects: Bool; ca_bundle_path, no_proxy, user_agent: String; max_response_bytes: Int32; headers: array of HttpHeader; }`, `HttpsResponse { status_code: UInt32; content_type, body, headers_raw, effective_url: String; }`
   - **Routines:** `HttpsBackendVersion()`, `DefaultHttpsOptions()`, `AddHeader(mut borrow opts, borrow name, value)`, `HttpsRequest(borrow method, url, content_type, body, borrow opts) return Result<HttpsResponse, String>`, `HttpsGet(borrow url, borrow opts)`, `HttpsPost(borrow url, content_type, body, borrow opts)`, `HttpsPut(borrow url, content_type, body, borrow opts)`, `HttpsDelete(borrow url, borrow opts)`, `HttpsGetJson(borrow url, borrow opts)`, `HttpsPostJson(borrow url, json_body, borrow opts)`, `GetResponseHeader(borrow resp, borrow header_name) return Option<String>`
-  - **Notes:** Resolves `curl` / `libcurl` via `pkg-config` (`--sys-lib=curl` / `"system_libs"`), bundles MSYS2 TLS DLLs on Windows, validates CR/LF/NUL in headers, and enforces bounded response buffers.
+  - **Notes:** Resolves `curl` / `libcurl` via `pkg-config` or `vcpkg` (`--sys-lib=curl` / `--vcpkg` / `"system_libs"`), bundles MSYS2/`vcpkg` TLS DLLs on Windows, validates CR/LF/NUL in headers, and enforces bounded response buffers.
 
 ### `Sync` (`std/sync.dels`)
 - **Types:** `AtomicInt32`, `Mutex`

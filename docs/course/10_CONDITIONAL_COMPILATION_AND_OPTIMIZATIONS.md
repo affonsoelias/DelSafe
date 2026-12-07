@@ -41,12 +41,13 @@ end GetOSName;
 end platform_demo.
 ```
 
-### Supported `@cfg` Queries:
-- `@cfg(target_os = "windows" | "linux" | "darwin")` or `@cfg(windows)` / `@cfg(linux)`
-- `@cfg(not(windows))`
-- `@cfg(target = "pascal" | "c" | "wasm" | "js")`
-- `@cfg(freestanding)`, `@cfg(hosted)`, and `@cfg(profile = "freestanding" | "hosted")`
-- `@cfg(debug)` and `@cfg(release)`
+### Supported `@cfg` Queries & Cross-Compilation:
+- OS predicates: `@cfg(target_os = "windows" | "linux" | "macos" | "darwin")`, `@cfg(os = "...")`, `@cfg(windows)` / `@cfg(linux)` / `@cfg(macos)`
+- Architecture predicates: `@cfg(arch = "x86_64" | "aarch64")`, `@cfg(target_arch = "...")`, `@cfg(x86_64)` / `@cfg(aarch64)`
+- Backend & Profile: `@cfg(target = "pascal" | "c" | "wasm" | "js")`, `@cfg(freestanding)`, `@cfg(hosted)`, `@cfg(profile = "freestanding" | "hosted")`, `@cfg(debug)`, `@cfg(release)`
+- Negations: `@cfg(not(windows))`, `@cfg(not(arch = "aarch64"))`
+
+When cross-compiling (`delsafec build --os=linux --arch=aarch64 --static`), `@cfg` predicates automatically evaluate against the target OS and architecture (see the [Cross-Compilation Guide](../user-guide/CROSS_COMPILATION.md)).
 
 ### Inactive Branch AST Pruning:
 Inactive `@cfg` blocks are **pruned from the AST before type-checking**. This means:

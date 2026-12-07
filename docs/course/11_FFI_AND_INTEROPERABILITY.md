@@ -244,23 +244,26 @@ end safe_c_contracts.
 
 ---
 
-## 🏛️ Level 3: Interoperating with Object Pascal Units (`extern pascal`)
+## 🏛️ Level 3: Interoperating with Object Pascal Units & Classes (`import pascal`, `extern pascal class`)
 
-If you have legacy Pascal code or specialized Free Pascal units without auto-import headers, declare them with `extern pascal`:
+If you have existing Free Pascal units, Lazarus classes, or BlaiseVue components, import them (optionally with `as Alias`) and declare typed external routines or classes (`extern pascal class`). Always guard Pascal-only FFI with `@cfg(target = "pascal")` in cross-backend code (`E0701` otherwise):
 
 ```delsafe
 module custom_pascal;
 
-// Consuming Pascal functions with native Pascal ABI
+@cfg(target = "pascal")
+import pascal SysUtils as PasSys;
+
+@cfg(target = "pascal")
 extern pascal function FormatDateTime(fmt: String; dt: Float64) return String;
 
-program Main;
-var
-    formatted: String;
-begin
-    formatted := FormatDateTime("YYYY-MM-DD", 45000.0);
-    PrintLn("Formatted date: " + formatted);
-end custom_pascal.
+@cfg(target = "pascal")
+extern pascal class TStringList from "Classes"
+    function Create() return Self;
+    procedure Add(borrow line: String);
+    function Count() return Int32;
+    procedure Free();
+end class;
 ```
 
 ---
@@ -397,23 +400,28 @@ When linking external native libraries, `delsafec` provides familiar GNU/Clang C
 | `-Fu<dir>` | Add Free Pascal unit search path | `delsafec app.dels -FuC:/lazarus/components` |
 | `--c-source <file.c>` | Compile an extra `.c` source file into the final binary | `delsafec app.dels --c-source helper.c` |
 | `--shared-lib <file.dll>` | Automatically copy dynamic library to the executable output folder | `delsafec app.dels --shared-lib sqlite3.dll` |
-| `--sys-lib=<lib>` | Resolve a C system library via `pkg-config` and bundle MSYS2 DLLs | `delsafec app.dels --sys-lib=sqlite3` |
-| `--fpc-pkg=<pkg>` | Include Free Pascal packages (`fppkg` / Lazarus OPM units) | `delsafec app.dels --fpc-pkg=bgrabitmap` |
-| `--bundle-dlls` / `--no-bundle-dlls` | Toggle automatic transitive MSYS2 DLL copying on Windows (enabled by default) | `delsafec build --no-bundle-dlls` |
+| `--sys-lib=<lib>` | Resolve a C system library via `pkg-config` / `vcpkg` and bundle DLLs | `delsafec app.dels --sys-lib=sqlite3` |
+| `--vcpkg-triplet=<t>` | Select `vcpkg` triplet (`x64-mingw-dynamic`, `x64-linux`, etc.) | `delsafec build --vcpkg-triplet=x64-mingw-dynamic` |
+| `--fpc-pkg=<pkg>` | Include Free Pascal, Lazarus `.lpk`, or Boss package units | `delsafec app.dels --fpc-pkg=horse` |
+| `--lpk` / `--pascal-helpers` | Emit installable Lazarus `.lpk` package and Object Pascal UFCS helpers | `delsafec emit pascal unit.dels --unit --lpk --pascal-helpers` |
+| `--bundle-dlls` / `--no-bundle-dlls` | Toggle automatic transitive MSYS2/`vcpkg` DLL copying on Windows | `delsafec build --no-bundle-dlls` |
 
 ---
 
-## 🧩 Level 6: Native Ecosystem Integration (`pkg-config`, MSYS2 & `fppkg`)
+## 🧩 Level 6: Native Ecosystem Integration (`pkg-config`, MSYS2, `vcpkg`, `.lpk` & Boss)
 
-DelSafe automatically discovers native C/C++ libraries via **`pkg-config`** (backed by MSYS2 UCRT64 `pacman` on Windows, or `apt`/`dnf`/`brew` on Linux/macOS) and Free Pascal units via **`fppkg` / Lazarus OPM**:
+DelSafe discovers native C/C++ libraries via **`pkg-config`**, **MSYS2 UCRT64**, and **`vcpkg`** (project-local `vcpkg_installed/<triplet>/` or global `$VCPKG_ROOT`, defaulting to `x64-mingw-dynamic` on Windows/MSYS2), and Free Pascal / Lazarus libraries via **`fppkg`**, **Lazarus `.lpk` XML**, and **Boss (`boss.json`)**:
 
-- **Automatic `extern c "<lib>"` Linking:** When you declare `extern c "sqlite3" ...;`, the compiler queries `pkg-config` for include/library flags and, on Windows, bundles transitive MSYS2 DLLs (such as `libsqlite3-0.dll`) alongside the binary automatically.
+- **Automatic `extern c "<lib>"` Linking:** When you declare `extern c "sqlite3" ...;`, the compiler queries `pkg-config` (including `<vcpkg_prefix>/lib/pkgconfig` + `-I`/`-L` fallbacks) and, on Windows, bundles transitive MSYS2/`vcpkg` DLLs alongside the binary automatically.
 - **Persistent Project Commands:**
   ```bash
   # Install/verify a native C library via MSYS2 pacman + pkg-config and add to delsafe.json ("system_libs")
   delsafec pkg add-sys sqlite3
 
-  # Install/locate a Free Pascal package via fppkg / OPM and add to delsafe.json ("pascal_packages")
+  # Or manage pinned C dependencies via vcpkg manifest mode (creates/updates vcpkg.json)
+  delsafec pkg add-sys raylib --vcpkg --manifest --vcpkg-triplet=x64-mingw-dynamic
+
+  # Install/locate a Free Pascal, Lazarus (.lpk), or Boss package and add to "pascal_packages"
   delsafec pkg add-fpc lazutils
   ```
 

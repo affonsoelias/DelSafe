@@ -19,10 +19,10 @@ This directory holds the automated test suite executed by `delsafec test` across
 ## Running Tests
 
 ```bash
-# Run the full test suite across both Free Pascal and C99 (FPC 60/60 | C99 61/61)
+# Run the full test suite across both Free Pascal and C99 (FPC 65/65 | C99 67/67)
 delsafec test --target=all
 
-# Run Dual-Backend Differential Testing (asserts identical stdout, exit codes & errors)
+# Run Dual-Backend Differential Testing (65/65 identical | 0 diverged | 2 skipped)
 delsafec test --diff
 
 # Run the C99 test suite under UndefinedBehaviorSanitizer (or --sanitize=all on Linux/macOS)
@@ -32,7 +32,7 @@ delsafec test --target=c --sanitize=undefined
 delsafec fuzz tests/fuzz/json_parser_fuzz.dels --replay
 delsafec fuzz tests/fuzz/http_parser_fuzz.dels --replay
 
-# Run only freestanding unit tests across both backends (FPC 2/2 | C99 3/3)
+# Run only freestanding unit tests across both backends (compile_fail + freestanding unit emission)
 delsafec test freestanding --target=all
 
 # Run tests on a single backend
@@ -52,7 +52,7 @@ Compile-fail and freestanding unit tests use single-line comment directives at t
 
 | Directive | Scope | Purpose |
 | :--- | :--- | :--- |
-| `// target: pascal \| c` | `freestanding/` | Restricts the test to a single backend; skipped cleanly on the other backend without failing. |
+| `// target: pascal \| c` | `compile_fail/`, `freestanding/` | Restricts the test to a single backend; skipped cleanly on the other backend without failing. |
 | `// expect-error: <substring>` | `compile_fail/`, `freestanding/` | Asserts that compilation/emission fails and the error message contains `<substring>` (case-insensitive, e.g., `E0950`, `E0951`, `E0312`). |
 | `// expect-emit-pascal: <substring>` | `freestanding/` | Asserts that the emitted `.pas` freestanding unit contains `<substring>`. |
 | `// forbid-emit-pascal: <substring>` | `freestanding/` | Asserts that the emitted `.pas` freestanding unit does **not** contain `<substring>`. |

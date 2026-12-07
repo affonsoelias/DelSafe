@@ -543,7 +543,8 @@ This document tracks the official development status of the compiler toolchain a
   - Designated the Free Pascal `delsafec` compiler (`compiler/delsafec.lpr` + `compiler/src/`) as the single official compiler for DelSafe, avoiding dual-compiler maintenance overhead while keeping full focus on C99/Free Pascal interoperability, stdlib coverage, and production tooling.
   - Removed the legacy `compiler/dels/` self-hosting prototype and `uDelSafeBootstrap.pas` (`delsafec bootstrap`).
 - [ ] **72.2 Pre-`v1.0.0` Specification Freeze & CI Matrix**:
-  - Finalize language specification freeze, SemVer compatibility guarantees, and the full cross-platform CI verification matrix.
+  - Formal language specification freeze (`docs/spec/` EBNF grammar, ownership/ABI semantics, and post-1.0 SemVer compatibility guarantees).
+  - Full GitHub Actions CI matrix (`ubuntu-latest`, `windows-latest`, `macos-latest`) running `delsafec test --target=all`, `delsafec test --diff`, C99 `--sanitize=address,undefined`, and an official automated CLI integration test suite (`tests/cli/` covering `new --lib`, `pkg add`/`publish`/`audit`, `vcpkg`, `cross`, `emit --lpk`, `bindgen`, `fix`, and `lsp`).
 
 ---
 
@@ -582,3 +583,50 @@ This document tracks the official development status of the compiler toolchain a
 - [x] **74.3 CLI Manifest Workflow (`delsafec pkg add-sys --vcpkg`) & Verification**:
   - Added `--vcpkg`, `--manifest` / `--vcpkg-manifest`, and `--vcpkg-triplet=<t>` to `delsafec pkg add-sys <lib>` (`InstallVcpkgSystemLib`, `HandleProjectAddSys`) managing `vcpkg.json` and `delsafe.json`.
   - Verified live against host `C:\vcpkg` (`raylib` linking + execution + transitive `raylib.dll`/`glfw3.dll` bundling on both C99 and FPC) and deterministic `vcpkg_installed/x64-mingw-dynamic/` fixtures (`.pc`, `.pc`-less `.a`, DLL bundling, and `VCPKG_EXE` manifest workflow), plus full documentation in `README.md`, `CLI_GUIDE.md`, and `PACKAGE_MANAGEMENT.md`.
+
+---
+
+### 📋 Phase 75: Production Standard Library Expansion & Idiomatic Binary I/O (Planned)
+
+> **Goal**: Evolve `std/` into a production-ready systems/backend battery with idiomatic binary buffers, typed `Result` errors, cryptography, subprocess control, and rich testing utilities.
+
+- [ ] **75.1 Binary Buffers (`std/bytes.dels`) & Idiomatic `Result` I/O (`std/net`, `std/fs`, `std/io`)**:
+  - Add `std/bytes.dels` providing binary buffers, `Span<UInt8>` readers/writers, endianness conversions, Hex, and Base64 encoding/decoding.
+  - Modernize `std/net.dels`, `std/fs.dels`, and `std/io.dels` to operate natively over byte slices/buffers and return typed `Result<T, NetError>` / `IoError` values instead of raw-hex/sentinel strings and `Bool`/`-1` return codes.
+- [ ] **75.2 Standard Cryptography (`std/crypto.dels`)**:
+  - Provide OS-backed CSPRNG, SHA-256 / SHA-512, HMAC, constant-time comparisons, and password hashing / JWT primitives via audited native/FFI implementations.
+- [ ] **75.3 Process Control, CLI Parsing & Structured Logging (`std/process`, `std/cli`, `std/log`)**:
+  - Add `std/process.dels` for spawning subprocesses with argument lists and captured stdout/stderr/exit codes, `std/cli.dels` for ergonomic flag/subcommand parsing, and `std/log.dels` for leveled and structured JSON logging.
+- [ ] **75.4 Test Framework Module (`std/testing.dels`)**:
+  - Provide rich diff assertions (`AssertEq`, `AssertErr`, `AssertNear`) and multi-test routine reporting without aborting on the first failed assertion.
+
+---
+
+### 📋 Phase 76: Modern LSP Ergonomics & Multi-Package Workspaces (Planned)
+
+> **Goal**: Elevate day-to-day IDE productivity and multi-crate project organization ahead of `v1.0.0`.
+
+- [ ] **76.1 LSP Productivity Features (`uDelSafeLSP.pas`)**:
+  - Expand `uDelSafeLSP.pas` (building on existing `formatting`, `rename`, `codeAction`, `definition`, and `documentSymbol`) with `textDocument/references` (`Shift+F12`), `textDocument/inlayHint` (inferred variable types and visual `borrow` vs. `take` parameter hints), `textDocument/signatureHelp`, `textDocument/semanticTokens/full`, and `workspace/symbol` (`Ctrl+T`).
+- [ ] **76.2 Multi-Package Workspaces**:
+  - Support `"workspace": { "members": [...] }` in root `delsafe.json` sharing a unified `delsafe.lock`, incremental build cache, and workspace-wide `build` / `test` commands.
+
+---
+
+### 📋 Phase 77: Deeper Safety Analysis & Shared Compiler Lowering Pass (Planned)
+
+> **Goal**: Strengthen compile-time safety guarantees while reducing code duplication across the Free Pascal and C99 emitters.
+
+- [ ] **77.1 Advanced Borrow Checker & Static Contract Verification**:
+  - Add branch-sensitive borrow flow across `if`/`match` arms, verified returned-borrow lifetimes, and compile-time static proof checking for constant/subrange contracts.
+- [ ] **77.2 Shared AST Lowering / Desugaring Pass**:
+  - Factor shared lowering (`match`, `?`, `for..in`, `defer`, closures, and RAII `Drop`) into a unified pass ahead of `uDelSafeEmitterPascal.pas` and `uDelSafeEmitterC.pas` to eliminate backend duplication and prevent semantic drift.
+
+---
+
+### 📋 Phase 78: Real-World Ecosystem Dogfooding (`delsafe-ecosystem`) (Planned)
+
+> **Goal**: Validate the complete library authoring, publishing, and verification pipeline with real community packages before `v1.0.0`.
+
+- [ ] **78.1 Official Reference Community Packages**:
+  - Scaffold, verify, and publish 2–3 real production packages (e.g., `delsafe-sqlite`, `delsafe-jwt`, `delsafe-raylib`) to `affonsoelias/delsafe-ecosystem` via `delsafec new --lib` -> `delsafec pkg publish` -> `verify-registry-pr.yml`, feeding any ergonomic friction back into the toolchain before freezing `v1.0.0`.

@@ -34,6 +34,7 @@ The official DelSafe compiler (`delsafec`) generates native code through highly 
   - **Arch Linux:** `sudo pacman -S fpc gcc clang lld pkgconf curl`
   - **macOS:** `brew install fpc llvm pkg-config curl` and Xcode Command Line Tools (`xcode-select --install`).
 - Optional for cross-compilation (`Linux <-> macOS / aarch64`): install Zig (`brew install zig` on macOS, or via your distro/tarball on Linux).
+- Optional for pinned native C dependencies: **`vcpkg`** (`delsafec pkg add-sys <lib> --vcpkg --manifest`, defaulting to `x64-mingw-dynamic` on Windows/MSYS2; see [Package Management](PACKAGE_MANAGEMENT.md)).
 
 ---
 
@@ -62,6 +63,7 @@ The compiler automatically scans your environment and prints a report:
      zig cc  : zig.exe (0.14.x — ready for zero-sysroot Linux cross-builds)
      clang+lld: C:\msys64\ucrt64\bin\clang.exe + C:\msys64\ucrt64\bin\ld.lld.exe (requires --sysroot or --freestanding)
      docker  : not found
+     vcpkg   : C:\vcpkg\vcpkg.exe (default triplet: x64-mingw-dynamic)
 --------------------------------------------------------
 Overall Status: Perfect! All 4 backends (Pascal, C, Wasm, and JS) are 100% operational.
 --------------------------------------------------------
@@ -120,10 +122,14 @@ delsafec run
 delsafec test --target=all
 delsafec test --diff
 
-# 4. Emit a Free Pascal unit for BlaiseVue integration
+# 4. Scaffold a structured library unit package or check/publish
+delsafec new my_lib --lib --license=MIT
 delsafec emit pascal src/my_project.dels --unit
+delsafec pkg publish --dry-run
 
-# 5. Keep the compiler up to date (or switch to nightly channel)
+# 5. Inspect error explanations, apply auto-fixes, or check updates
+delsafec --explain E0382
+delsafec fix src/my_project.dels --dry-run
 delsafec upgrade --check
 delsafec channel
 
