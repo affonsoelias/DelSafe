@@ -54,6 +54,13 @@ type
     DockerFound: Boolean;
     DockerPath: string;
     DockerVersion: string;
+
+    VcpkgFound: Boolean;
+    VcpkgPath: string;
+    VcpkgRootDir: string;
+    VcpkgVersion: string;
+    VcpkgTriplet: string;
+    VcpkgInstalledDir: string;
   end;
 
   TCrossTargetSpec = record
@@ -78,6 +85,8 @@ function ResolveCrossTargetSpec(const RawOS, RawArch, RawTriple, RawLibc, RawSys
 function DetectToolchain: TToolchainInfo;
 procedure PrintDoctorReport;
 function RunCommandCapture(const ExePath, Params: string; const ExtraPathDir: string; var OutText: string): Integer;
+function RunCommandCaptureWithEnv(const ExePath, Params, ExtraPathDir, EnvName, EnvVal: string;
+                                  var OutText: string): Integer;
 function RunProcessCaptureExact(const ExePath, Params: string; const ExtraPathDir: string; out OutText: string;
                                 NormalizeCRLF: Boolean = True; CaptureStdErr: Boolean = False;
                                 const ExtraEnvName: string = ''; const ExtraEnvVal: string = ''): Integer;
@@ -86,12 +95,20 @@ function ProbeSanitizerFlags(const CompilerType, SanitizeMode: string; const Inf
 function ProbeLibFuzzerSupport(const Info: TToolchainInfo; out ErrMsg: string): Boolean;
 function GetMSYS2PackagePrefix(const Subsystem: string): string;
 function MapLibToMSYS2Package(const LibName, Subsystem: string): string;
+function GetDefaultVcpkgTriplet(const Info: TToolchainInfo): string;
+function ResolveVcpkgPrefix(const ProjectDir, ExplicitTriplet: string; const Info: TToolchainInfo;
+                            out ResolvedTriplet: string): string;
+function InstallVcpkgSystemLib(const LibName, ProjectDir, Triplet: string; ManifestMode: Boolean;
+                               const Info: TToolchainInfo; out EffectiveTriplet, OutputLog: string): Boolean;
 function ResolvePkgConfigLib(const LibName: string; const Info: TToolchainInfo;
                              IncludeDirs, ExtraCFlags, LibDirs, Libs: TStrings;
-                             out ErrorMsg, InstallHint: string): Boolean;
-function ResolveSystemLibDllName(const LibName: string; const Info: TToolchainInfo): string;
+                             out ErrorMsg, InstallHint: string;
+                             const VcpkgPrefix: string = ''): Boolean;
+function ResolveSystemLibDllName(const LibName: string; const Info: TToolchainInfo;
+                                 const VcpkgPrefix: string = ''): string;
 function BundleMSYS2Dlls(const TargetBinary: string; const Info: TToolchainInfo;
-                         Silent: Boolean = False; ExtraDllNames: TStrings = nil): Integer;
+                         Silent: Boolean = False; ExtraDllNames: TStrings = nil;
+                         const ExtraBinDir: string = ''): Integer;
 function InstallMSYS2SystemLib(const LibName: string; const Info: TToolchainInfo;
                                out InstalledPkg, OutputLog: string): Boolean;
 function ParseLazarusLpkManifest(const LpkPath: string; OutUnitPaths, OutIncludePaths, OutRequiredPkgs: TStrings): Boolean;
@@ -186,14 +203,15 @@ end;
 
 function RunCommandCaptureRaw(const ExePath, Params: string; const ExtraPathDir: string;
                               CaptureStdErr, TrimOut, NormalizeCRLF: Boolean; out OutText: string;
-                              const ExtraEnvName: string = ''; const ExtraEnvVal: string = ''): Integer;
+                              const ExtraEnvName: string = ''; const ExtraEnvVal: string = '';
+                              OverrideEnv: Boolean = False): Integer;
 var
   Proc: TProcess;
   Buffer: array[0..2047] of Byte;
   BytesRead: LongInt;
   StringStream: TStringStream;
-  I, EnvCnt: Integer;
-  EnvLine, RawOut: string;
+  I, EqPos, EnvCnt: Integer;
+  EnvLine, EnvKey, RawOut: string;
   {$IFDEF MSWINDOWS}
   OldPath: string;
   PathChanged: Boolean;
@@ -226,14 +244,27 @@ begin
     end;
     {$ENDIF}
 
-    if (ExtraEnvName <> '') and (SysUtils.GetEnvironmentVariable(ExtraEnvName) = '') then
+    if (ExtraEnvName <> '') and (OverrideEnv or (SysUtils.GetEnvironmentVariable(ExtraEnvName) = '')) then
     begin
       EnvCnt := SysUtils.GetEnvironmentVariableCount;
       for I := 1 to EnvCnt do
       begin
         EnvLine := SysUtils.GetEnvironmentString(I);
-        if EnvLine <> '' then
-          Proc.Environment.Add(EnvLine);
+        if EnvLine = '' then Continue;
+        if OverrideEnv then
+        begin
+          EqPos := Pos('=', EnvLine);
+          if EqPos > 1 then
+          begin
+            EnvKey := Copy(EnvLine, 1, EqPos - 1);
+            {$IFDEF MSWINDOWS}
+            if SameText(EnvKey, ExtraEnvName) then Continue;
+            {$ELSE}
+            if EnvKey = ExtraEnvName then Continue;
+            {$ENDIF}
+          end;
+        end;
+        Proc.Environment.Add(EnvLine);
       end;
       Proc.Environment.Add(ExtraEnvName + '=' + ExtraEnvVal);
     end;
@@ -284,6 +315,13 @@ end;
 function RunCommandCapture(const ExePath, Params: string; const ExtraPathDir: string; var OutText: string): Integer;
 begin
   Result := RunCommandCaptureRaw(ExePath, Params, ExtraPathDir, True, True, False, OutText);
+end;
+
+function RunCommandCaptureWithEnv(const ExePath, Params, ExtraPathDir, EnvName, EnvVal: string;
+                                  var OutText: string): Integer;
+begin
+  Result := RunCommandCaptureRaw(ExePath, Params, ExtraPathDir, True, True, False, OutText,
+                                 EnvName, EnvVal, EnvName <> '');
 end;
 
 function RunProcessCaptureExact(const ExePath, Params: string; const ExtraPathDir: string; out OutText: string;
@@ -531,14 +569,163 @@ begin
   Result := True;
 end;
 
+function FindExeFullOnPath(const ExeName: string): string;
+var
+  EnvPath, Dir, Cand: string;
+  Dirs: TStringList;
+  I: Integer;
+begin
+  Result := '';
+  if ExeName = '' then Exit;
+  if (Pos('/', ExeName) > 0) or (Pos('\', ExeName) > 0) then
+  begin
+    if FileExists(ExeName) then
+      Result := ExpandFileName(ExeName);
+    Exit;
+  end;
+  EnvPath := SysUtils.GetEnvironmentVariable('PATH');
+  if EnvPath = '' then Exit;
+  Dirs := TStringList.Create;
+  try
+    Dirs.Delimiter := {$IFDEF MSWINDOWS}';'{$ELSE}':'{$ENDIF};
+    Dirs.StrictDelimiter := True;
+    Dirs.DelimitedText := EnvPath;
+    for I := 0 to Dirs.Count - 1 do
+    begin
+      Dir := Trim(Dirs[I]);
+      if Dir = '' then Continue;
+      Cand := IncludeTrailingPathDelimiter(Dir) + ExeName;
+      if FileExists(Cand) then
+        Exit(ExpandFileName(Cand));
+    end;
+  finally
+    Dirs.Free;
+  end;
+end;
+
+function GetDefaultVcpkgTriplet(const Info: TToolchainInfo): string;
+var
+  EnvTriplet: string;
+begin
+  EnvTriplet := Trim(SysUtils.GetEnvironmentVariable('VCPKG_DEFAULT_TRIPLET'));
+  if EnvTriplet <> '' then
+    Exit(EnvTriplet);
+  {$IFDEF MSWINDOWS}
+  if Info.MSYS2BinDir <> '' then
+    Result := 'x64-mingw-dynamic'
+  else
+    Result := 'x64-windows';
+  {$ELSE}
+  {$IFDEF DARWIN}
+  if GetHostArchName = 'aarch64' then
+    Result := 'arm64-osx'
+  else
+    Result := 'x64-osx';
+  {$ELSE}
+  if GetHostArchName = 'aarch64' then
+    Result := 'arm64-linux'
+  else
+    Result := 'x64-linux';
+  {$ENDIF}
+  {$ENDIF}
+end;
+
+function ResolveVcpkgPrefix(const ProjectDir, ExplicitTriplet: string; const Info: TToolchainInfo;
+                            out ResolvedTriplet: string): string;
+var
+  Cands: TStringList;
+  CleanExp, EnvTriplet, Triplet, CandDir, NormProj, NormRoot: string;
+  I: Integer;
+begin
+  Result := '';
+  CleanExp := Trim(ExplicitTriplet);
+  ResolvedTriplet := '';
+
+  Cands := TStringList.Create;
+  try
+    if CleanExp <> '' then
+      Cands.Add(CleanExp)
+    else
+    begin
+      EnvTriplet := Trim(SysUtils.GetEnvironmentVariable('VCPKG_DEFAULT_TRIPLET'));
+      if EnvTriplet <> '' then
+        Cands.Add(EnvTriplet);
+      {$IFDEF MSWINDOWS}
+      if Cands.IndexOf('x64-mingw-dynamic') < 0 then Cands.Add('x64-mingw-dynamic');
+      if Cands.IndexOf('x64-mingw-static') < 0 then Cands.Add('x64-mingw-static');
+      if Cands.IndexOf('x64-windows') < 0 then Cands.Add('x64-windows');
+      if Cands.IndexOf('x64-windows-static') < 0 then Cands.Add('x64-windows-static');
+      {$ELSE}
+      {$IFDEF DARWIN}
+      if GetHostArchName = 'aarch64' then
+      begin
+        if Cands.IndexOf('arm64-osx') < 0 then Cands.Add('arm64-osx');
+        if Cands.IndexOf('x64-osx') < 0 then Cands.Add('x64-osx');
+      end
+      else
+      begin
+        if Cands.IndexOf('x64-osx') < 0 then Cands.Add('x64-osx');
+        if Cands.IndexOf('arm64-osx') < 0 then Cands.Add('arm64-osx');
+      end;
+      {$ELSE}
+      if GetHostArchName = 'aarch64' then
+      begin
+        if Cands.IndexOf('arm64-linux') < 0 then Cands.Add('arm64-linux');
+        if Cands.IndexOf('x64-linux') < 0 then Cands.Add('x64-linux');
+      end
+      else
+      begin
+        if Cands.IndexOf('x64-linux') < 0 then Cands.Add('x64-linux');
+        if Cands.IndexOf('arm64-linux') < 0 then Cands.Add('arm64-linux');
+      end;
+      {$ENDIF}
+      {$ENDIF}
+    end;
+
+    NormProj := ExcludeTrailingPathDelimiter(Trim(ProjectDir));
+    NormRoot := ExcludeTrailingPathDelimiter(Trim(Info.VcpkgRootDir));
+    if (NormRoot = '') and DirectoryExists(SysUtils.GetEnvironmentVariable('VCPKG_ROOT')) then
+      NormRoot := ExcludeTrailingPathDelimiter(Trim(SysUtils.GetEnvironmentVariable('VCPKG_ROOT')));
+
+    for I := 0 to Cands.Count - 1 do
+    begin
+      Triplet := Cands[I];
+      if NormProj <> '' then
+      begin
+        CandDir := NormProj + PathDelim + 'vcpkg_installed' + PathDelim + Triplet;
+        if DirectoryExists(CandDir) then
+        begin
+          ResolvedTriplet := Triplet;
+          Exit(ExpandFileName(CandDir));
+        end;
+      end;
+      if NormRoot <> '' then
+      begin
+        CandDir := NormRoot + PathDelim + 'installed' + PathDelim + Triplet;
+        if DirectoryExists(CandDir) then
+        begin
+          ResolvedTriplet := Triplet;
+          Exit(ExpandFileName(CandDir));
+        end;
+      end;
+    end;
+  finally
+    Cands.Free;
+  end;
+
+  if CleanExp <> '' then
+    ResolvedTriplet := CleanExp
+  else
+    ResolvedTriplet := GetDefaultVcpkgTriplet(Info);
+end;
+
 function DetectToolchain: TToolchainInfo;
 var
   CandidatePaths: array of string;
-  P: string;
-  OutText: string;
-  Code: Integer;
+  P, VcpkgRootEnv, OutText, ResolvedPath: string;
+  Code, NewLinePos: Integer;
 begin
-  FillChar(Result, SizeOf(Result), 0);
+  Result := Default(TToolchainInfo);
 
   // --- 1. Free Pascal (FPC) Detection ---
   {$IFDEF MSWINDOWS}
@@ -940,6 +1127,78 @@ begin
       end;
     end;
   end;
+
+  // --- 7. vcpkg Detection (VCPKG_EXE, VCPKG_ROOT, PATH, standard locations) ---
+  P := Trim(SysUtils.GetEnvironmentVariable('VCPKG_EXE'));
+  VcpkgRootEnv := ExcludeTrailingPathDelimiter(Trim(SysUtils.GetEnvironmentVariable('VCPKG_ROOT')));
+  if (P <> '') and FileExists(P) then
+  begin
+    Code := RunCommandCapture(P, 'version', '', OutText);
+    if Code = 0 then
+    begin
+      Result.VcpkgFound := True;
+      Result.VcpkgPath := ExpandFileName(P);
+      Result.VcpkgVersion := Trim(OutText);
+    end;
+  end;
+  if not Result.VcpkgFound then
+  begin
+    {$IFDEF MSWINDOWS}
+    SetLength(CandidatePaths, 7);
+    if VcpkgRootEnv <> '' then
+      CandidatePaths[0] := VcpkgRootEnv + '\vcpkg.exe'
+    else
+      CandidatePaths[0] := '';
+    CandidatePaths[1] := FindExeFullOnPath('vcpkg.exe');
+    CandidatePaths[2] := 'C:\vcpkg\vcpkg.exe';
+    CandidatePaths[3] := 'C:\src\vcpkg\vcpkg.exe';
+    CandidatePaths[4] := 'C:\tools\vcpkg\vcpkg.exe';
+    CandidatePaths[5] := SysUtils.GetEnvironmentVariable('USERPROFILE') + '\vcpkg\vcpkg.exe';
+    CandidatePaths[6] := SysUtils.GetEnvironmentVariable('LOCALAPPDATA') + '\vcpkg\vcpkg.exe';
+    {$ELSE}
+    SetLength(CandidatePaths, 5);
+    if VcpkgRootEnv <> '' then
+      CandidatePaths[0] := VcpkgRootEnv + '/vcpkg'
+    else
+      CandidatePaths[0] := '';
+    CandidatePaths[1] := FindExeFullOnPath('vcpkg');
+    CandidatePaths[2] := SysUtils.GetEnvironmentVariable('HOME') + '/vcpkg/vcpkg';
+    CandidatePaths[3] := '/usr/local/share/vcpkg/vcpkg';
+    CandidatePaths[4] := '/opt/vcpkg/vcpkg';
+    {$ENDIF}
+    for P in CandidatePaths do
+    begin
+      if (P <> '') and FileExists(P) then
+      begin
+        Code := RunCommandCapture(P, 'version', '', OutText);
+        if Code = 0 then
+        begin
+          Result.VcpkgFound := True;
+          Result.VcpkgPath := ExpandFileName(P);
+          Result.VcpkgVersion := Trim(OutText);
+          Break;
+        end;
+      end;
+    end;
+  end;
+  if Result.VcpkgFound then
+  begin
+    NewLinePos := Pos(#10, Result.VcpkgVersion);
+    if NewLinePos > 0 then
+      Result.VcpkgVersion := Trim(Copy(Result.VcpkgVersion, 1, NewLinePos - 1));
+    if (VcpkgRootEnv <> '') and DirectoryExists(VcpkgRootEnv) then
+      Result.VcpkgRootDir := ExpandFileName(VcpkgRootEnv)
+    else
+    begin
+      ResolvedPath := ExtractFileDir(Result.VcpkgPath);
+      if DirectoryExists(ResolvedPath) then
+        Result.VcpkgRootDir := ExcludeTrailingPathDelimiter(ResolvedPath);
+    end;
+  end
+  else if (VcpkgRootEnv <> '') and DirectoryExists(VcpkgRootEnv) then
+    Result.VcpkgRootDir := ExpandFileName(VcpkgRootEnv);
+
+  Result.VcpkgInstalledDir := ResolveVcpkgPrefix(GetCurrentDir, '', Result, Result.VcpkgTriplet);
 end;
 
 procedure AddUniqueStr(List: TStrings; const Val: string);
@@ -1039,11 +1298,215 @@ begin
     Tokens.Add(Cur);
 end;
 
+function BuildPkgConfigPathEnv(const VcpkgPrefix: string): string;
+var
+  Sep, CleanPrefix, LibPc, SharePc, CurEnv: string;
+  Parts: TStringList;
+  I: Integer;
+begin
+  Result := '';
+  CleanPrefix := ExcludeTrailingPathDelimiter(Trim(VcpkgPrefix));
+  if CleanPrefix = '' then Exit;
+  Sep := {$IFDEF MSWINDOWS}';'{$ELSE}':'{$ENDIF};
+  Parts := TStringList.Create;
+  try
+    LibPc := CleanPrefix + PathDelim + 'lib' + PathDelim + 'pkgconfig';
+    SharePc := CleanPrefix + PathDelim + 'share' + PathDelim + 'pkgconfig';
+    if DirectoryExists(LibPc) then Parts.Add(LibPc);
+    if DirectoryExists(SharePc) then Parts.Add(SharePc);
+    if Parts.Count = 0 then Exit;
+    for I := 0 to Parts.Count - 1 do
+    begin
+      if Result <> '' then Result := Result + Sep;
+      Result := Result + Parts[I];
+    end;
+    CurEnv := Trim(SysUtils.GetEnvironmentVariable('PKG_CONFIG_PATH'));
+    if CurEnv <> '' then
+      Result := Result + Sep + CurEnv;
+  finally
+    Parts.Free;
+  end;
+end;
+
+function VcpkgJsonHasDep(DepsArr: TJSONArray; const LibName: string): Boolean;
+var
+  I: Integer;
+  Item: TJSONData;
+begin
+  Result := False;
+  if not Assigned(DepsArr) then Exit;
+  for I := 0 to DepsArr.Count - 1 do
+  begin
+    Item := DepsArr.Items[I];
+    if (Item.JSONType = jtString) and SameText(Trim(Item.AsString), LibName) then
+      Exit(True)
+    else if (Item is TJSONObject) and SameText(Trim(TJSONObject(Item).Get('name', '')), LibName) then
+      Exit(True);
+  end;
+end;
+
+function InstallVcpkgSystemLib(const LibName, ProjectDir, Triplet: string; ManifestMode: Boolean;
+                               const Info: TToolchainInfo; out EffectiveTriplet, OutputLog: string): Boolean;
+var
+  CleanLib, NormProj, ManifestPath, JsonText, InstallRoot, Params: string;
+  FS: TFileStream;
+  SS: TStringStream;
+  JSON: TJSONData;
+  Obj: TJSONObject;
+  DepsData: TJSONData;
+  DepsArr: TJSONArray;
+  UseManifest: Boolean;
+  Code: Integer;
+begin
+  Result := False;
+  OutputLog := '';
+  CleanLib := Trim(LibName);
+  EffectiveTriplet := Trim(Triplet);
+  if EffectiveTriplet = '' then
+    EffectiveTriplet := GetDefaultVcpkgTriplet(Info);
+
+  if CleanLib = '' then
+  begin
+    OutputLog := 'Library name is empty.';
+    Exit(False);
+  end;
+  if not Info.VcpkgFound then
+  begin
+    OutputLog := 'vcpkg executable not found. Install vcpkg or set VCPKG_ROOT / VCPKG_EXE.';
+    Exit(False);
+  end;
+
+  NormProj := ExcludeTrailingPathDelimiter(Trim(ProjectDir));
+  ManifestPath := '';
+  if NormProj <> '' then
+    ManifestPath := NormProj + PathDelim + 'vcpkg.json';
+  UseManifest := ManifestMode or ((ManifestPath <> '') and FileExists(ManifestPath));
+
+  if UseManifest and (ManifestPath <> '') then
+  begin
+    Obj := nil;
+    if FileExists(ManifestPath) then
+    begin
+      FS := TFileStream.Create(ManifestPath, fmOpenRead or fmShareDenyWrite);
+      SS := TStringStream.Create('');
+      try
+        SS.CopyFrom(FS, FS.Size);
+        JsonText := SS.DataString;
+      finally
+        SS.Free;
+        FS.Free;
+      end;
+      JSON := GetJSON(JsonText);
+      if JSON is TJSONObject then
+        Obj := TJSONObject(JSON)
+      else
+      begin
+        if Assigned(JSON) then JSON.Free;
+        OutputLog := 'Invalid vcpkg.json manifest at ' + ManifestPath;
+        Exit(False);
+      end;
+    end
+    else
+    begin
+      Obj := TJSONObject.Create;
+      Obj.Add('name', LowerCase(StringReplace(ExtractFileName(NormProj), ' ', '-', [rfReplaceAll])));
+      Obj.Add('version-string', '0.1.0');
+    end;
+
+    try
+      DepsData := Obj.Find('dependencies');
+      if Assigned(DepsData) and (DepsData is TJSONArray) then
+        DepsArr := TJSONArray(DepsData)
+      else
+      begin
+        if Assigned(DepsData) then Obj.Delete('dependencies');
+        DepsArr := TJSONArray.Create;
+        Obj.Add('dependencies', DepsArr);
+      end;
+      if not VcpkgJsonHasDep(DepsArr, CleanLib) then
+        DepsArr.Add(CleanLib);
+
+      SS := TStringStream.Create(Obj.FormatJSON);
+      try
+        FS := TFileStream.Create(ManifestPath, fmCreate);
+        try
+          FS.CopyFrom(SS, SS.Size);
+        finally
+          FS.Free;
+        end;
+      finally
+        SS.Free;
+      end;
+    finally
+      Obj.Free;
+    end;
+
+    InstallRoot := NormProj + PathDelim + 'vcpkg_installed';
+    Params := Format('install --x-manifest-root="%s" --x-install-root="%s" --triplet=%s',
+                     [NormProj, InstallRoot, EffectiveTriplet]);
+    Code := RunCommandCapture(Info.VcpkgPath, Params, Info.MSYS2BinDir, OutputLog);
+    Result := (Code = 0);
+  end
+  else
+  begin
+    Params := Format('install %s:%s', [CleanLib, EffectiveTriplet]);
+    Code := RunCommandCapture(Info.VcpkgPath, Params, Info.MSYS2BinDir, OutputLog);
+    Result := (Code = 0);
+  end;
+end;
+
+function ResolveVcpkgFallbackLib(const LibName, VcpkgPrefix: string;
+                                  IncludeDirs, LibDirs, Libs: TStrings): Boolean;
+var
+  CleanPrefix, IncDir, LibDir, ShareDir, CleanLib: string;
+begin
+  Result := False;
+  CleanPrefix := ExcludeTrailingPathDelimiter(Trim(VcpkgPrefix));
+  CleanLib := Trim(LibName);
+  if (CleanPrefix = '') or (CleanLib = '') or (not DirectoryExists(CleanPrefix)) then Exit;
+
+  IncDir := CleanPrefix + PathDelim + 'include';
+  LibDir := CleanPrefix + PathDelim + 'lib';
+  ShareDir := CleanPrefix + PathDelim + 'share' + PathDelim + CleanLib;
+
+  if DirectoryExists(LibDir) then
+  begin
+    if FileExists(LibDir + PathDelim + 'lib' + CleanLib + '.a') or
+       FileExists(LibDir + PathDelim + 'lib' + CleanLib + '.dll.a') or
+       FileExists(LibDir + PathDelim + CleanLib + '.lib') or
+       FileExists(LibDir + PathDelim + 'lib' + CleanLib + '.so') or
+       FileExists(LibDir + PathDelim + 'lib' + CleanLib + '.dylib') then
+    begin
+      if DirectoryExists(IncDir) then AddUniqueStr(IncludeDirs, IncDir);
+      AddUniqueStr(LibDirs, LibDir);
+      AddUniqueStr(Libs, CleanLib);
+      Exit(True);
+    end;
+    if FileExists(LibDir + PathDelim + CleanLib + 'dll.lib') then
+    begin
+      if DirectoryExists(IncDir) then AddUniqueStr(IncludeDirs, IncDir);
+      AddUniqueStr(LibDirs, LibDir);
+      AddUniqueStr(Libs, CleanLib + 'dll');
+      Exit(True);
+    end;
+  end;
+
+  // Header-only vcpkg port
+  if DirectoryExists(ShareDir) or
+     DirectoryExists(IncDir + PathDelim + CleanLib) or
+     FileExists(IncDir + PathDelim + CleanLib + '.h') then
+  begin
+    if DirectoryExists(IncDir) then AddUniqueStr(IncludeDirs, IncDir);
+    Exit(True);
+  end;
+end;
+
 function ResolvePkgConfigLib(const LibName: string; const Info: TToolchainInfo;
                              IncludeDirs, ExtraCFlags, LibDirs, Libs: TStrings;
-                             out ErrorMsg, InstallHint: string): Boolean;
+                             out ErrorMsg, InstallHint: string;
+                             const VcpkgPrefix: string = ''): Boolean;
 var
-  OutText, Tok, NextTok, NormPath, PkgName: string;
+  OutText, Tok, NextTok, NormPath, PkgName, PkgCfgEnv: string;
   Code, I: Integer;
   Tokens: TStringList;
 begin
@@ -1059,25 +1522,51 @@ begin
   InstallHint := Format('Install development package via OS package manager (e.g. sudo apt install lib%s-dev)', [LibName]);
   {$ENDIF}
   {$ENDIF}
+  if Info.VcpkgFound then
+    InstallHint := InstallHint + Format(' (or via vcpkg: delsafec pkg add-sys %s --vcpkg)', [LibName]);
 
   if not Info.PkgConfigFound then
   begin
+    if ResolveVcpkgFallbackLib(LibName, VcpkgPrefix, IncludeDirs, LibDirs, Libs) then
+      Exit(True);
     ErrorMsg := Format('pkg-config was not found while resolving system library "%s".', [LibName]);
     Exit(False);
   end;
 
-  Code := RunCommandCapture(Info.PkgConfigPath, '--cflags --libs "' + LibName + '"', Info.MSYS2BinDir, OutText);
+  PkgCfgEnv := BuildPkgConfigPathEnv(VcpkgPrefix);
+  if PkgCfgEnv <> '' then
+    Code := RunCommandCaptureWithEnv(Info.PkgConfigPath, '--cflags --libs "' + LibName + '"', Info.MSYS2BinDir, 'PKG_CONFIG_PATH', PkgCfgEnv, OutText)
+  else
+    Code := RunCommandCapture(Info.PkgConfigPath, '--cflags --libs "' + LibName + '"', Info.MSYS2BinDir, OutText);
+
   if Code <> 0 then
   begin
     if SameText(Trim(LibName), 'curl') then
-      Code := RunCommandCapture(Info.PkgConfigPath, '--cflags --libs "libcurl"', Info.MSYS2BinDir, OutText)
+    begin
+      if PkgCfgEnv <> '' then
+        Code := RunCommandCaptureWithEnv(Info.PkgConfigPath, '--cflags --libs "libcurl"', Info.MSYS2BinDir, 'PKG_CONFIG_PATH', PkgCfgEnv, OutText)
+      else
+        Code := RunCommandCapture(Info.PkgConfigPath, '--cflags --libs "libcurl"', Info.MSYS2BinDir, OutText);
+    end
     else if SameText(Trim(LibName), 'ssl') then
-      Code := RunCommandCapture(Info.PkgConfigPath, '--cflags --libs "libssl"', Info.MSYS2BinDir, OutText)
+    begin
+      if PkgCfgEnv <> '' then
+        Code := RunCommandCaptureWithEnv(Info.PkgConfigPath, '--cflags --libs "libssl"', Info.MSYS2BinDir, 'PKG_CONFIG_PATH', PkgCfgEnv, OutText)
+      else
+        Code := RunCommandCapture(Info.PkgConfigPath, '--cflags --libs "libssl"', Info.MSYS2BinDir, OutText);
+    end
     else if SameText(Trim(LibName), 'z') then
-      Code := RunCommandCapture(Info.PkgConfigPath, '--cflags --libs "zlib"', Info.MSYS2BinDir, OutText);
+    begin
+      if PkgCfgEnv <> '' then
+        Code := RunCommandCaptureWithEnv(Info.PkgConfigPath, '--cflags --libs "zlib"', Info.MSYS2BinDir, 'PKG_CONFIG_PATH', PkgCfgEnv, OutText)
+      else
+        Code := RunCommandCapture(Info.PkgConfigPath, '--cflags --libs "zlib"', Info.MSYS2BinDir, OutText);
+    end;
   end;
   if Code <> 0 then
   begin
+    if ResolveVcpkgFallbackLib(LibName, VcpkgPrefix, IncludeDirs, LibDirs, Libs) then
+      Exit(True);
     ErrorMsg := Format('System library "%s" was not found via pkg-config (%s).', [LibName, Trim(OutText)]);
     Exit(False);
   end;
@@ -1146,12 +1635,31 @@ begin
             (LowLib = 'libc') or (LowLib = 'm');
 end;
 
-function ResolveSystemLibDllName(const LibName: string; const Info: TToolchainInfo): string;
+function ResolveSystemLibDllName(const LibName: string; const Info: TToolchainInfo;
+                                 const VcpkgPrefix: string = ''): string;
 var
-  CleanName, LowName, SubRoot, ImpLib, OutText, Line: string;
-  Cands, Tokens: TStringList;
-  I: Integer;
+  CleanName, LowName, SubRoot, VcpkgDir, VcpkgLibDir, VcpkgBinDir, PkgCfgEnv, ImpLib, OutText, Line, BinDir: string;
+  Cands, Tokens, BinDirs: TStringList;
+  I, B, PcCode: Integer;
   SR: TSearchRec;
+
+  function TryDlltoolImpLib(const ImpLibPath: string; out ResolvedDll: string): Boolean;
+  begin
+    Result := False;
+    ResolvedDll := '';
+    if (not Info.DlltoolFound) or (not FileExists(ImpLibPath)) then Exit;
+    if RunCommandCapture(Info.DlltoolPath, '-I "' + ImpLibPath + '"', Info.MSYS2BinDir, OutText) = 0 then
+    begin
+      Line := Trim(OutText);
+      if Pos(#10, Line) > 0 then Line := Trim(Copy(Line, 1, Pos(#10, Line) - 1));
+      if Line <> '' then
+      begin
+        ResolvedDll := Line;
+        Result := True;
+      end;
+    end;
+  end;
+
 begin
   CleanName := Trim(LibName);
   Result := CleanName;
@@ -1164,17 +1672,55 @@ begin
     Exit(CleanName);
 
   {$IFDEF MSWINDOWS}
-  if Info.MSYS2BinDir = '' then Exit(CleanName);
-  SubRoot := ExtractFileDir(ExcludeTrailingPathDelimiter(Info.MSYS2BinDir));
+  VcpkgDir := ExcludeTrailingPathDelimiter(Trim(VcpkgPrefix));
+  if (Info.MSYS2BinDir = '') and (VcpkgDir = '') then Exit(CleanName);
+  if Info.MSYS2BinDir <> '' then
+    SubRoot := ExtractFileDir(ExcludeTrailingPathDelimiter(Info.MSYS2BinDir))
+  else
+    SubRoot := '';
+  if VcpkgDir <> '' then
+  begin
+    VcpkgLibDir := VcpkgDir + '\lib';
+    VcpkgBinDir := VcpkgDir + '\bin';
+  end
+  else
+  begin
+    VcpkgLibDir := '';
+    VcpkgBinDir := '';
+  end;
 
   Cands := TStringList.Create;
   Tokens := TStringList.Create;
+  BinDirs := TStringList.Create;
   try
+    if VcpkgBinDir <> '' then AddUniqueStr(BinDirs, VcpkgBinDir);
+    if Info.MSYS2BinDir <> '' then AddUniqueStr(BinDirs, Info.MSYS2BinDir);
+
     if Info.PkgConfigFound then
     begin
-      if (RunCommandCapture(Info.PkgConfigPath, '--libs-only-l "' + CleanName + '"', Info.MSYS2BinDir, OutText) = 0) or
-         (SameText(CleanName, 'curl') and (RunCommandCapture(Info.PkgConfigPath, '--libs-only-l "libcurl"', Info.MSYS2BinDir, OutText) = 0)) or
-         (SameText(CleanName, 'ssl') and (RunCommandCapture(Info.PkgConfigPath, '--libs-only-l "libssl"', Info.MSYS2BinDir, OutText) = 0)) then
+      PkgCfgEnv := BuildPkgConfigPathEnv(VcpkgDir);
+      if PkgCfgEnv <> '' then
+        PcCode := RunCommandCaptureWithEnv(Info.PkgConfigPath, '--libs-only-l "' + CleanName + '"', Info.MSYS2BinDir, 'PKG_CONFIG_PATH', PkgCfgEnv, OutText)
+      else
+        PcCode := RunCommandCapture(Info.PkgConfigPath, '--libs-only-l "' + CleanName + '"', Info.MSYS2BinDir, OutText);
+      if PcCode <> 0 then
+      begin
+        if SameText(CleanName, 'curl') then
+        begin
+          if PkgCfgEnv <> '' then
+            PcCode := RunCommandCaptureWithEnv(Info.PkgConfigPath, '--libs-only-l "libcurl"', Info.MSYS2BinDir, 'PKG_CONFIG_PATH', PkgCfgEnv, OutText)
+          else
+            PcCode := RunCommandCapture(Info.PkgConfigPath, '--libs-only-l "libcurl"', Info.MSYS2BinDir, OutText);
+        end
+        else if SameText(CleanName, 'ssl') then
+        begin
+          if PkgCfgEnv <> '' then
+            PcCode := RunCommandCaptureWithEnv(Info.PkgConfigPath, '--libs-only-l "libssl"', Info.MSYS2BinDir, 'PKG_CONFIG_PATH', PkgCfgEnv, OutText)
+          else
+            PcCode := RunCommandCapture(Info.PkgConfigPath, '--libs-only-l "libssl"', Info.MSYS2BinDir, OutText);
+        end;
+      end;
+      if PcCode = 0 then
       begin
         TokenizePkgConfigOutput(OutText, Tokens);
         for I := 0 to Tokens.Count - 1 do
@@ -1190,36 +1736,49 @@ begin
     begin
       for I := 0 to Cands.Count - 1 do
       begin
-        ImpLib := SubRoot + '\lib\lib' + Cands[I] + '.dll.a';
-        if FileExists(ImpLib) then
+        if VcpkgLibDir <> '' then
         begin
-          if RunCommandCapture(Info.DlltoolPath, '-I "' + ImpLib + '"', Info.MSYS2BinDir, OutText) = 0 then
-          begin
-            Line := Trim(OutText);
-            if Pos(#10, Line) > 0 then Line := Trim(Copy(Line, 1, Pos(#10, Line) - 1));
-            if Line <> '' then Exit(Line);
-          end;
+          if TryDlltoolImpLib(VcpkgLibDir + '\lib' + Cands[I] + '.dll.a', ImpLib) then Exit(ImpLib);
+          if TryDlltoolImpLib(VcpkgLibDir + '\' + Cands[I] + '.lib', ImpLib) then Exit(ImpLib);
+          if TryDlltoolImpLib(VcpkgLibDir + '\' + Cands[I] + 'dll.lib', ImpLib) then Exit(ImpLib);
+        end;
+        if SubRoot <> '' then
+        begin
+          if TryDlltoolImpLib(SubRoot + '\lib\lib' + Cands[I] + '.dll.a', ImpLib) then Exit(ImpLib);
         end;
       end;
     end;
 
-    // Fallback: match MSYS2 bin DLL pattern
-    for I := 0 to Cands.Count - 1 do
+    // Fallback: match vcpkg / MSYS2 bin DLL pattern
+    for B := 0 to BinDirs.Count - 1 do
     begin
-      if FileExists(Info.MSYS2BinDir + '\lib' + Cands[I] + '.dll') then
-        Exit('lib' + Cands[I] + '.dll');
-      if FileExists(Info.MSYS2BinDir + '\' + Cands[I] + '.dll') then
-        Exit(Cands[I] + '.dll');
-      if FindFirst(Info.MSYS2BinDir + '\lib' + Cands[I] + '-*.dll', faAnyFile, SR) = 0 then
+      BinDir := BinDirs[B];
+      for I := 0 to Cands.Count - 1 do
       begin
-        try
-          Exit(SR.Name);
-        finally
-          SysUtils.FindClose(SR);
+        if FileExists(BinDir + '\lib' + Cands[I] + '.dll') then
+          Exit('lib' + Cands[I] + '.dll');
+        if FileExists(BinDir + '\' + Cands[I] + '.dll') then
+          Exit(Cands[I] + '.dll');
+        if FindFirst(BinDir + '\lib' + Cands[I] + '-*.dll', faAnyFile, SR) = 0 then
+        begin
+          try
+            Exit(SR.Name);
+          finally
+            SysUtils.FindClose(SR);
+          end;
+        end;
+        if FindFirst(BinDir + '\' + Cands[I] + '-*.dll', faAnyFile, SR) = 0 then
+        begin
+          try
+            Exit(SR.Name);
+          finally
+            SysUtils.FindClose(SR);
+          end;
         end;
       end;
     end;
   finally
+    BinDirs.Free;
     Tokens.Free;
     Cands.Free;
   end;
@@ -1252,15 +1811,37 @@ begin
 end;
 
 function BundleMSYS2Dlls(const TargetBinary: string; const Info: TToolchainInfo;
-                         Silent: Boolean = False; ExtraDllNames: TStrings = nil): Integer;
+                         Silent: Boolean = False; ExtraDllNames: TStrings = nil;
+                         const ExtraBinDir: string = ''): Integer;
 {$IFDEF MSWINDOWS}
 var
-  DestDir, CurBin, OutText, Line, DllName, SrcDll, DstDll: string;
+  DestDir, CurBin, OutText, Line, DllName, SrcDll, DstDll, CleanExtraBin, OriginTag: string;
   Queue, Visited, Lines: TStringList;
   I, P: Integer;
+
+  function FindBundledDllSource(const Name: string; out FoundPath, Tag: string): Boolean;
+  begin
+    Result := False;
+    FoundPath := '';
+    Tag := '';
+    if (CleanExtraBin <> '') and FileExists(CleanExtraBin + PathDelim + Name) then
+    begin
+      FoundPath := CleanExtraBin + PathDelim + Name;
+      Tag := 'vcpkg';
+      Exit(True);
+    end;
+    if (Info.MSYS2BinDir <> '') and FileExists(Info.MSYS2BinDir + PathDelim + Name) then
+    begin
+      FoundPath := Info.MSYS2BinDir + PathDelim + Name;
+      Tag := 'MSYS2';
+      Exit(True);
+    end;
+  end;
+
 begin
   Result := 0;
-  if (Info.MSYS2BinDir = '') or (not FileExists(TargetBinary)) then Exit;
+  CleanExtraBin := ExcludeTrailingPathDelimiter(Trim(ExtraBinDir));
+  if ((Info.MSYS2BinDir = '') and (CleanExtraBin = '')) or (not FileExists(TargetBinary)) then Exit;
 
   DestDir := ExtractFileDir(ExpandFileName(TargetBinary));
   if DestDir = '' then DestDir := '.';
@@ -1280,8 +1861,7 @@ begin
       begin
         DllName := Trim(ExtraDllNames[I]);
         if DllName = '' then Continue;
-        SrcDll := Info.MSYS2BinDir + PathDelim + DllName;
-        if FileExists(SrcDll) then
+        if FindBundledDllSource(DllName, SrcDll, OriginTag) then
         begin
           DstDll := DestDir + PathDelim + ExtractFileName(SrcDll);
           if (not FileExists(DstDll)) or (FileAge(SrcDll) > FileAge(DstDll)) then
@@ -1290,7 +1870,7 @@ begin
             begin
               Inc(Result);
               if not Silent then
-                WriteLn(Format('   [BUNDLE] MSYS2 DLL copied: %s -> %s', [ExtractFileName(SrcDll), DestDir]));
+                WriteLn(Format('   [BUNDLE] %s DLL copied: %s -> %s', [OriginTag, ExtractFileName(SrcDll), DestDir]));
             end;
           end;
           if Visited.IndexOf(SrcDll) < 0 then
@@ -1319,9 +1899,8 @@ begin
         begin
           DllName := Trim(Copy(Line, P + 9, Length(Line)));
           if DllName = '' then Continue;
-          SrcDll := Info.MSYS2BinDir + PathDelim + DllName;
-          // Copy only DLLs originating from MSYS2BinDir (ignores Windows OS system DLLs)
-          if FileExists(SrcDll) then
+          // Copy only DLLs originating from vcpkg or MSYS2BinDir (ignores Windows OS system DLLs)
+          if FindBundledDllSource(DllName, SrcDll, OriginTag) then
           begin
             DstDll := DestDir + PathDelim + DllName;
             if (not FileExists(DstDll)) or (FileAge(SrcDll) > FileAge(DstDll)) then
@@ -1330,7 +1909,7 @@ begin
               begin
                 Inc(Result);
                 if not Silent then
-                  WriteLn(Format('   [BUNDLE] MSYS2 DLL copied: %s -> %s', [DllName, DestDir]));
+                  WriteLn(Format('   [BUNDLE] %s DLL copied: %s -> %s', [OriginTag, DllName, DestDir]));
               end;
             end;
             if Visited.IndexOf(SrcDll) < 0 then
@@ -1926,6 +2505,16 @@ begin
     WriteLn('     fppkgDir: ', Info.FppkgUnitsDir);
   if Info.LazarusOpmDir <> '' then
     WriteLn('     Laz OPM : ', Info.LazarusOpmDir);
+  if Info.VcpkgFound then
+  begin
+    WriteLn(Format('     vcpkg   : %s (%s)', [Info.VcpkgPath, Info.VcpkgVersion]));
+    if Info.VcpkgInstalledDir <> '' then
+      WriteLn(Format('     vcpkgDir: %s (triplet: %s)', [Info.VcpkgInstalledDir, Info.VcpkgTriplet]))
+    else
+      WriteLn(Format('     vcpkgDir: <none installed> (default triplet: %s)', [Info.VcpkgTriplet]));
+  end
+  else
+    WriteLn('     vcpkg   : not found (optional: install vcpkg or set VCPKG_ROOT)');
 
   WriteLn('');
   WriteLn('[INFO] Cross-Compilation Toolchains (--os / --arch / --target-triple):');

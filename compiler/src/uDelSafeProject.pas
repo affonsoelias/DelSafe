@@ -75,6 +75,7 @@ type
     CrossTool: string;
     StaticLink: Boolean;
     DockerImage: string;
+    VcpkgTriplet: string;
     RootDir: string;
     ConfigFile: string;
     Dependencies: array of TDelSafeDependency;
@@ -108,7 +109,9 @@ function SyncGitPackage(const PkgName, GitUrl, Version: string; out CacheDir: st
 procedure RestoreProjectDependencies(const Config: TDelSafeProjectConfig);
 procedure HandleProjectInit(const ProjectName: string);
 procedure HandleProjectAdd(const PkgName: string; const OptPath, OptGit, OptVer: string);
-procedure HandleProjectAddSys(const LibName: string; SkipInstall: Boolean = False);
+procedure HandleProjectAddSys(const LibName: string; SkipInstall: Boolean = False;
+                              UseVcpkg: Boolean = False; const VcpkgTriplet: string = '';
+                              VcpkgManifest: Boolean = False);
 procedure HandleProjectAddFpc(const PkgName: string; SkipInstall: Boolean = False);
 procedure HandleProjectRemove(const PkgName: string);
 procedure HandleProjectUpdate(const PkgName: string);
@@ -719,6 +722,7 @@ begin
   Config.CrossTool := '';
   Config.StaticLink := False;
   Config.DockerImage := '';
+  Config.VcpkgTriplet := '';
   Config.Lint.PtrFromAddrStyle := 'both';
   Config.Lint.PtrFromAddrSeverity := 'warning';
   SetLength(Config.Lint.Overrides, 0);
@@ -774,6 +778,7 @@ begin
         Config.CrossTool := LowerCase(Trim(Obj.Get('cross_tool', '')));
         Config.StaticLink := Obj.Get('static', False);
         Config.DockerImage := Trim(Obj.Get('docker_image', ''));
+        Config.VcpkgTriplet := Trim(Obj.Get('vcpkg_triplet', ''));
 
         CrossData := Obj.Find('cross');
         if Assigned(CrossData) and (CrossData is TJSONObject) then
@@ -787,6 +792,14 @@ begin
           if Config.CrossTool = '' then Config.CrossTool := LowerCase(Trim(CrossObj.Get('tool', CrossObj.Get('cross_tool', ''))));
           if not Config.StaticLink then Config.StaticLink := CrossObj.Get('static', False);
           if Config.DockerImage = '' then Config.DockerImage := Trim(CrossObj.Get('docker_image', CrossObj.Get('image', '')));
+        end;
+
+        CrossData := Obj.Find('vcpkg');
+        if Assigned(CrossData) and (CrossData is TJSONObject) then
+        begin
+          CrossObj := TJSONObject(CrossData);
+          if Config.VcpkgTriplet = '' then
+            Config.VcpkgTriplet := Trim(CrossObj.Get('triplet', ''));
         end;
 
         ReadJsonStringArray(Obj, 'system_libs', Config.SystemLibs);
@@ -1470,44 +1483,69 @@ begin
   Result := True;
 end;
 
-procedure HandleProjectAddSys(const LibName: string; SkipInstall: Boolean = False);
+procedure HandleProjectAddSys(const LibName: string; SkipInstall: Boolean = False;
+                              UseVcpkg: Boolean = False; const VcpkgTriplet: string = '';
+                              VcpkgManifest: Boolean = False);
 var
   RootDir, ConfigFile, JsonStr, ErrMsg, InstallHint, InstalledPkg, OutLog: string;
+  EffTriplet, ResolvedTriplet, ActiveVcpkgPrefix: string;
   FileStream: TFileStream;
   StringStream: TStringStream;
   JSON: TJSONData;
   Obj: TJSONObject;
+  ProjCfg: TDelSafeProjectConfig;
   Info: TToolchainInfo;
   IncDirs, ExtraFlags, LibDirs, Libs: TStringList;
   Found: Boolean;
 begin
   if Trim(LibName) = '' then
-    raise Exception.Create('System library name not provided. Usage: delsafec pkg add-sys <lib_name>');
+    raise Exception.Create('System library name not provided. Usage: delsafec pkg add-sys <lib_name> [--vcpkg] [--manifest] [--vcpkg-triplet=<t>]');
 
   if not FindProjectRoot(RootDir, ConfigFile) then
     raise Exception.Create('No DelSafe project ("delsafe.json") found in the current directory. Run "delsafec new" first.');
 
   Info := DetectToolchain;
+  EffTriplet := Trim(VcpkgTriplet);
+  if (EffTriplet = '') and LoadProjectConfigFromFile(ConfigFile, ProjCfg) then
+    EffTriplet := Trim(ProjCfg.VcpkgTriplet);
+  ActiveVcpkgPrefix := ResolveVcpkgPrefix(RootDir, EffTriplet, Info, ResolvedTriplet);
+
   IncDirs := TStringList.Create;
   ExtraFlags := TStringList.Create;
   LibDirs := TStringList.Create;
   Libs := TStringList.Create;
   try
-    Found := ResolvePkgConfigLib(LibName, Info, IncDirs, ExtraFlags, LibDirs, Libs, ErrMsg, InstallHint);
+    Found := ResolvePkgConfigLib(LibName, Info, IncDirs, ExtraFlags, LibDirs, Libs, ErrMsg, InstallHint, ActiveVcpkgPrefix);
     if (not Found) and (not SkipInstall) then
     begin
-      {$IFDEF MSWINDOWS}
-      if Info.PacmanFound then
+      if UseVcpkg then
       begin
-        WriteLn(Format('-> Installing MSYS2 package "%s" via pacman...', [MapLibToMSYS2Package(LibName, Info.MSYS2Subsystem)]));
-        if not InstallMSYS2SystemLib(LibName, Info, InstalledPkg, OutLog) then
-          raise Exception.CreateFmt('Failed to install MSYS2 package "%s": %s%s%s', [InstalledPkg, OutLog, LineEnding, InstallHint]);
-        WriteLn(Format('   [OK] Installed MSYS2 package "%s".', [InstalledPkg]));
-        Found := ResolvePkgConfigLib(LibName, Info, IncDirs, ExtraFlags, LibDirs, Libs, ErrMsg, InstallHint);
+        WriteLn(Format('-> Installing vcpkg package "%s" (triplet: %s)...', [Trim(LibName), ResolvedTriplet]));
+        if not InstallVcpkgSystemLib(LibName, RootDir, EffTriplet, VcpkgManifest, Info, ResolvedTriplet, OutLog) then
+          raise Exception.CreateFmt('Failed to install vcpkg package "%s": %s', [Trim(LibName), OutLog]);
+        WriteLn(Format('   [OK] Installed vcpkg package "%s" (%s).', [Trim(LibName), ResolvedTriplet]));
+        ActiveVcpkgPrefix := ResolveVcpkgPrefix(RootDir, ResolvedTriplet, Info, ResolvedTriplet);
+        Found := ResolvePkgConfigLib(LibName, Info, IncDirs, ExtraFlags, LibDirs, Libs, ErrMsg, InstallHint, ActiveVcpkgPrefix);
+        if (not Found) and (ActiveVcpkgPrefix <> '') then
+          WriteLn(Format('   [INFO] "%s" installed under "%s" (no pkg-config .pc file; fallback header/lib paths will be used).', [Trim(LibName), ActiveVcpkgPrefix]))
+        else if not Found then
+          raise Exception.Create(ErrMsg + LineEnding + InstallHint);
+      end
+      else
+      begin
+        {$IFDEF MSWINDOWS}
+        if Info.PacmanFound then
+        begin
+          WriteLn(Format('-> Installing MSYS2 package "%s" via pacman...', [MapLibToMSYS2Package(LibName, Info.MSYS2Subsystem)]));
+          if not InstallMSYS2SystemLib(LibName, Info, InstalledPkg, OutLog) then
+            raise Exception.CreateFmt('Failed to install MSYS2 package "%s": %s%s%s', [InstalledPkg, OutLog, LineEnding, InstallHint]);
+          WriteLn(Format('   [OK] Installed MSYS2 package "%s".', [InstalledPkg]));
+          Found := ResolvePkgConfigLib(LibName, Info, IncDirs, ExtraFlags, LibDirs, Libs, ErrMsg, InstallHint, ActiveVcpkgPrefix);
+        end;
+        {$ENDIF}
+        if not Found then
+          raise Exception.Create(ErrMsg + LineEnding + InstallHint);
       end;
-      {$ENDIF}
-      if not Found then
-        raise Exception.Create(ErrMsg + LineEnding + InstallHint);
     end
     else if (not Found) and SkipInstall then
       WriteLn(Format('   [WARNING] "%s" not currently resolved by pkg-config (%s); adding to manifest anyway.', [LibName, ErrMsg]));
@@ -1534,6 +1572,12 @@ begin
       raise Exception.Create('Invalid "delsafe.json" manifest.');
     Obj := TJSONObject(JSON);
     AddUniqueStringToJsonArray(Obj, 'system_libs', Trim(LibName));
+    if Trim(VcpkgTriplet) <> '' then
+    begin
+      if Assigned(Obj.Find('vcpkg_triplet')) then
+        Obj.Delete('vcpkg_triplet');
+      Obj.Add('vcpkg_triplet', Trim(VcpkgTriplet));
+    end;
     WriteStringToFile(ConfigFile, Obj.FormatJSON);
   finally
     JSON.Free;
@@ -1541,7 +1585,10 @@ begin
 
   WriteLn('--------------------------------------------------------');
   WriteLn(Format(' System library "%s" registered in "delsafe.json"!', [Trim(LibName)]));
-  WriteLn(' pkg-config flags and MSYS2 DLLs will be resolved automatically on build.');
+  if ActiveVcpkgPrefix <> '' then
+    WriteLn(Format(' vcpkg prefix "%s" (triplet: %s) will be resolved on build.', [ActiveVcpkgPrefix, ResolvedTriplet]))
+  else
+    WriteLn(' pkg-config flags and native DLLs will be resolved automatically on build.');
   WriteLn('--------------------------------------------------------');
 end;
 
@@ -1898,9 +1945,11 @@ begin
   if Length(Config.SystemLibs) > 0 then
   begin
     WriteLn('');
-    WriteLn('System C Libraries (pkg-config / MSYS2):');
+    WriteLn('System C Libraries (pkg-config / MSYS2 / vcpkg):');
     for I := 0 to High(Config.SystemLibs) do
       WriteLn('  • ', Config.SystemLibs[I]);
+    if Config.VcpkgTriplet <> '' then
+      WriteLn('  vcpkg_triplet: ', Config.VcpkgTriplet);
   end;
   if Length(Config.PascalPackages) > 0 then
   begin

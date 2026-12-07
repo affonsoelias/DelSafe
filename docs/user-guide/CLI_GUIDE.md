@@ -566,14 +566,15 @@ You can also specify these flags directly on the CLI:
 - `--shared-lib <file.dll/.so>`: Copy a shared library to the output directory.
 - `--lib` or `--shared`: Build as a **shared dynamic library** (`.dll` on Windows, `.so` on Linux/macOS) exporting `cdecl` symbols.
 - `--emit-header`: Automatically generate the matching C header (`.h`) next to the built library.
-- `--sys-lib=<lib>`: Resolve a native C library via `pkg-config` and bundle MSYS2 DLLs.
+- `--sys-lib=<lib>`: Resolve a native C library via `pkg-config` / `vcpkg` and bundle MSYS2/`vcpkg` DLLs.
+- `--vcpkg-triplet=<triplet>`: Select the `vcpkg` triplet (`x64-mingw-dynamic`, `x64-windows`, `x64-linux`, `arm64-linux`, `arm64-osx`), overriding `delsafe.json` (`"vcpkg_triplet"`).
 - `--fpc-pkg=<pkg>`: Include Free Pascal package units (`fppkg` / Lazarus OPM / `.lpk` XML / Boss `boss.json`).
-- `--bundle-dlls` / `--no-bundle-dlls`: Control automatic transitive MSYS2 DLL bundling next to Windows binaries (default: enabled).
+- `--bundle-dlls` / `--no-bundle-dlls`: Control automatic transitive MSYS2/`vcpkg` DLL bundling next to Windows binaries (default: enabled).
 
 ### `delsafec pkg <subcommand>`
 Built-in DelSafe package manager:
 - `delsafec pkg add <package>`: Add a Registry, Git (`--git=...`), or local (`--path=...`) dependency to `delsafe.json` and `delsafe.lock`.
-- `delsafec pkg add-sys <lib>`: Install via MSYS2 `pacman` (or verify via `pkg-config`) and register in `"system_libs"`.
+- `delsafec pkg add-sys <lib> [--vcpkg] [--manifest] [--vcpkg-triplet=<t>]`: Install via MSYS2 `pacman` or `vcpkg` (creating/updating `vcpkg.json` with `--manifest`), verify via `pkg-config` / fallback probing, and register in `"system_libs"`.
 - `delsafec pkg add-fpc <pkg>`: Install via `fppkg` / locate FPC or Lazarus OPM units and register in `"pascal_packages"`.
 - `delsafec pkg remove <package>` (`rm`): Remove dependency and clean local caches.
 - `delsafec pkg update [package]` (`upgrade`): Update Git/Registry dependencies and refresh the lockfile.
@@ -594,7 +595,7 @@ Verifies installation, paths, and versions of the DelSafe host and cross-compila
 1. **Free Pascal (`fpc`)**: Native Object Pascal compiler.
 2. **GCC (`gcc`)**: Native C compiler (MSYS2 UCRT64 on Windows, system GCC on Linux/macOS).
 3. **Clang / LLVM (`clang`)**: Native C compiler, WebAssembly (`wasm32`), and cross-target ELF object emitter.
-4. **`pkg-config` / MSYS2**: Native C FFI library resolution and DLL bundling.
+4. **`pkg-config` / MSYS2 / `vcpkg`**: Native C FFI library resolution (`x64-mingw-dynamic`, `x64-windows`, `vcpkg_installed/<triplet>/`) and Windows DLL bundling.
 5. **Pas2JS (`pas2js`)**: Free Pascal to modular JavaScript compiler.
 6. **Cross-Compilation Toolchains**: `zig cc` (`ZIG_EXE`), `clang + ld.lld`, and `docker` / `podman` (`DOCKER_EXE`).
 

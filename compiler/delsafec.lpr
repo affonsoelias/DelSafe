@@ -109,7 +109,7 @@ Begin
   WriteLn('');
   WriteLn('Subcommands of "delsafec pkg":');
   WriteLn('  pkg add <package>    Add a dependency to the project (Git, Local, or Registry)');
-  WriteLn('  pkg add-sys <lib>    Install via MSYS2 pacman / verify via pkg-config & register');
+  WriteLn('  pkg add-sys <lib>    Install via MSYS2/vcpkg / verify via pkg-config & register');
   WriteLn('  pkg add-fpc <pkg>    Install via fppkg / locate FPC/OPM units & register');
   WriteLn('  pkg remove <package> Remove a dependency from delsafe.json and clean caches (rm)');
   WriteLn('  pkg update [package] Update Git dependencies and synchronize the lockfile (upgrade)');
@@ -164,10 +164,11 @@ Begin
   WriteLn('  -l <lib>          Link with a C/system library (e.g., -lraylib, -lsqlite3)');
   WriteLn('  --c-source <.c>   Compile an additional C file into the final executable');
   WriteLn('  --shared-lib <.dll> Copy shared library (.dll/.so) to the executable directory');
-  WriteLn('  --sys-lib=<lib>   Resolve native C library via pkg-config and bundle MSYS2 DLLs');
+  WriteLn('  --sys-lib=<lib>   Resolve native C library via pkg-config / vcpkg and bundle DLLs');
+  WriteLn('  --vcpkg-triplet=<t> Select vcpkg triplet (e.g. x64-mingw-dynamic, x64-windows)');
   WriteLn('  --fpc-pkg=<pkg>   Include Free Pascal package units (fppkg / Lazarus OPM)');
-  WriteLn('  --bundle-dlls     Auto-copy transitive MSYS2 DLLs next to exe (default on Windows)');
-  WriteLn('  --no-bundle-dlls  Disable automatic MSYS2 DLL bundling');
+  WriteLn('  --bundle-dlls     Auto-copy transitive MSYS2/vcpkg DLLs next to exe (default on Windows)');
+  WriteLn('  --no-bundle-dlls  Disable automatic MSYS2/vcpkg DLL bundling');
   WriteLn('  -V, --version     Display compiler version and host platform');
   WriteLn('  -h, --help        Display this help message');
 End;
@@ -271,6 +272,7 @@ Var
   GlobalSysroot: string = '';
   GlobalCrossTool: string = '';
   GlobalDockerImage: string = '';
+  GlobalVcpkgTriplet: string = '';
   GlobalStaticLink: Boolean = False;
   GlobalStaticExplicit: Boolean = False;
   GlobalEmitHtmlWrapper: Boolean = False;
@@ -618,6 +620,15 @@ Begin
   Else If Pos('--sys-lib=', Arg) = 1 Then
   Begin
     GlobalSystemLibs.Add(Copy(Arg, 11, Length(Arg)));
+  End
+  Else If (Arg = '--vcpkg-triplet') And (I + 1 <= ParamCount) Then
+  Begin
+    Inc(I);
+    GlobalVcpkgTriplet := ParamStr(I);
+  End
+  Else If Pos('--vcpkg-triplet=', Arg) = 1 Then
+  Begin
+    GlobalVcpkgTriplet := Copy(Arg, 17, Length(Arg));
   End
   Else If (Arg = '--fpc-pkg') Then
   Begin
@@ -1407,6 +1418,7 @@ Var
   TCInfo: TToolchainInfo;
   HasTCInfo: Boolean;
   SysLibName, NormLib, ResolveErr, ResolveHint, MsysLibDir: string;
+  ActiveVcpkgPrefix, ActiveVcpkgTriplet, ActiveVcpkgBinDir, SourceDir: string;
   CrossSpec: TCrossTargetSpec;
 Begin
   ModuleNode := nil;
@@ -1525,7 +1537,16 @@ Begin
           Begin
             CopySharedLibraries(BaseProjDir, FinalExe, GlobalSharedLibs);
             If GlobalBundleDlls Then
-              BundleMSYS2Dlls(FinalExe, DetectToolchain, SilentBanner, nil);
+            Begin
+              TCInfo := DetectToolchain;
+              ActiveVcpkgPrefix := ResolveVcpkgPrefix(BaseProjDir, GlobalVcpkgTriplet, TCInfo, ActiveVcpkgTriplet);
+              If ActiveVcpkgPrefix = '' Then
+                ActiveVcpkgPrefix := ResolveVcpkgPrefix(ExtractFileDir(ExpandFileName(SourceFile)), GlobalVcpkgTriplet, TCInfo, ActiveVcpkgTriplet);
+              ActiveVcpkgBinDir := '';
+              If (ActiveVcpkgPrefix <> '') And DirectoryExists(ActiveVcpkgPrefix + PathDelim + 'bin') Then
+                ActiveVcpkgBinDir := ActiveVcpkgPrefix + PathDelim + 'bin';
+              BundleMSYS2Dlls(FinalExe, TCInfo, SilentBanner, nil, ActiveVcpkgBinDir);
+            End;
             If Not SilentBanner Then
             Begin
               WriteLn(Format('[INCREMENTAL] No changes detected in "%s" or its %d dependencies.', [ExtractFileName(SourceFile), BuildCache.Files.Count - 1]));
@@ -1706,6 +1727,22 @@ If ((Assigned(GlobalSystemLibs) And (GlobalSystemLibs.Count > 0)) Or
 Begin
   TCInfo := DetectToolchain;
   HasTCInfo := True;
+  ActiveVcpkgPrefix := ResolveVcpkgPrefix(BaseProjDir, GlobalVcpkgTriplet, TCInfo, ActiveVcpkgTriplet);
+  If ActiveVcpkgPrefix = '' Then
+  Begin
+    SourceDir := ExcludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(SourceFile)));
+    If (SourceDir <> '') And (SourceDir <> BaseProjDir) Then
+      ActiveVcpkgPrefix := ResolveVcpkgPrefix(SourceDir, GlobalVcpkgTriplet, TCInfo, ActiveVcpkgTriplet);
+  End;
+  If (ActiveVcpkgPrefix <> '') And DirectoryExists(ActiveVcpkgPrefix + PathDelim + 'bin') Then
+    ActiveVcpkgBinDir := ActiveVcpkgPrefix + PathDelim + 'bin'
+  Else
+    ActiveVcpkgBinDir := '';
+End
+Else
+Begin
+  ActiveVcpkgPrefix := '';
+  ActiveVcpkgBinDir := '';
 End;
 
 If (EffectiveTarget = 'c') And (GlobalSanitizeMode <> '') Then
@@ -1719,7 +1756,7 @@ Begin
   End;
 End;
 
-// Explicit system_libs / --sys-lib (strict pkg-config resolution on native target)
+// Explicit system_libs / --sys-lib (strict pkg-config / vcpkg resolution on native target)
 If Assigned(GlobalSystemLibs) Then
 Begin
   For I := 0 To GlobalSystemLibs.Count - 1 Do
@@ -1730,9 +1767,9 @@ Begin
       AddUniqueLprStr(EffLibs, SysLibName)
     Else
     Begin
-      If Not ResolvePkgConfigLib(SysLibName, TCInfo, EffIncludes, EffExtraCFlags, EffLibDirs, EffLibs, ResolveErr, ResolveHint) Then
+      If Not ResolvePkgConfigLib(SysLibName, TCInfo, EffIncludes, EffExtraCFlags, EffLibDirs, EffLibs, ResolveErr, ResolveHint, ActiveVcpkgPrefix) Then
         raise Exception.Create(ResolveErr + LineEnding + ResolveHint);
-      AddUniqueLprStr(EffDllNames, ResolveSystemLibDllName(SysLibName, TCInfo));
+      AddUniqueLprStr(EffDllNames, ResolveSystemLibDllName(SysLibName, TCInfo, ActiveVcpkgPrefix));
     End;
   End;
 End;
@@ -1745,8 +1782,8 @@ Begin
     AddUniqueLprStr(EffLibs, SysLibName)
   Else
   Begin
-    AddUniqueLprStr(EffDllNames, ResolveSystemLibDllName(SysLibName, TCInfo));
-    If Not ResolvePkgConfigLib(SysLibName, TCInfo, EffIncludes, EffExtraCFlags, EffLibDirs, EffLibs, ResolveErr, ResolveHint) Then
+    AddUniqueLprStr(EffDllNames, ResolveSystemLibDllName(SysLibName, TCInfo, ActiveVcpkgPrefix));
+    If Not ResolvePkgConfigLib(SysLibName, TCInfo, EffIncludes, EffExtraCFlags, EffLibDirs, EffLibs, ResolveErr, ResolveHint, ActiveVcpkgPrefix) Then
     Begin
       AddUniqueLprStr(EffLibs, SysLibName);
       {$IFDEF MSWINDOWS}
@@ -1757,6 +1794,13 @@ Begin
           AddUniqueLprStr(EffLibDirs, MsysLibDir);
       End;
       {$ENDIF}
+      If ActiveVcpkgPrefix <> '' Then
+      Begin
+        If DirectoryExists(ActiveVcpkgPrefix + PathDelim + 'lib') Then
+          AddUniqueLprStr(EffLibDirs, ActiveVcpkgPrefix + PathDelim + 'lib');
+        If DirectoryExists(ActiveVcpkgPrefix + PathDelim + 'include') Then
+          AddUniqueLprStr(EffIncludes, ActiveVcpkgPrefix + PathDelim + 'include');
+      End;
     End;
   End;
 End;
@@ -1970,7 +2014,7 @@ Begin
   Begin
     CopySharedLibraries(BaseProjDir, FinalExe, GlobalSharedLibs);
     If GlobalBundleDlls And HasTCInfo And (CrossSpec.OS = 'windows') And (Not AsLibrary) And (Not GlobalOptionSharedLib) Then
-      BundleMSYS2Dlls(FinalExe, TCInfo, SilentBanner, EffDllNames);
+      BundleMSYS2Dlls(FinalExe, TCInfo, SilentBanner, EffDllNames, ActiveVcpkgBinDir);
     If Incremental Then
       SaveBuildCache(BaseProjDir, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
     If EmitHeader Or GlobalEmitHeader Or AsLibrary Or GlobalOptionSharedLib Then
@@ -2060,7 +2104,7 @@ Begin
     Begin
       CopySharedLibraries(BaseProjDir, FinalExe, GlobalSharedLibs);
       If GlobalBundleDlls And HasTCInfo And (CrossSpec.OS = 'windows') And (Not AsLibrary) And (Not GlobalOptionSharedLib) Then
-        BundleMSYS2Dlls(FinalExe, TCInfo, SilentBanner, EffDllNames);
+        BundleMSYS2Dlls(FinalExe, TCInfo, SilentBanner, EffDllNames, ActiveVcpkgBinDir);
       If Incremental Then
         SaveBuildCache(BaseProjDir, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
       If EmitHeader Or GlobalEmitHeader Or AsLibrary Or GlobalOptionSharedLib Then
@@ -4527,16 +4571,23 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'pkg') Then
     Begin
       PkgName := '';
       IsDryRun := False;
+      OptPath := ''; // Vcpkg triplet override
+      OptGit := '';  // UseVcpkg flag ('1' or '')
+      OptVer := '';  // VcpkgManifest flag ('1' or '')
       I := 3;
       While I <= ParamCount Do
       Begin
         Arg := ParamStr(I);
         If (Arg = '--no-install') Or (Arg = '--manifest-only') Then IsDryRun := True
+        Else If Arg = '--vcpkg' Then OptGit := '1'
+        Else If (Arg = '--manifest') Or (Arg = '--vcpkg-manifest') Then Begin OptGit := '1'; OptVer := '1'; End
+        Else If (Arg = '--vcpkg-triplet') And (I + 1 <= ParamCount) Then Begin Inc(I); OptPath := ParamStr(I); End
+        Else If Pos('--vcpkg-triplet=', Arg) = 1 Then OptPath := Copy(Arg, 17, Length(Arg))
         Else If (PkgName = '') And (Length(Arg) > 0) And (Arg[1] <> '-') Then PkgName := Arg;
         Inc(I);
       End;
       Try
-        HandleProjectAddSys(PkgName, IsDryRun);
+        HandleProjectAddSys(PkgName, IsDryRun, OptGit = '1', OptPath, OptVer = '1');
         Halt(0);
       Except
         on E: Exception Do
@@ -4690,7 +4741,7 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'pkg') Then
       WriteLn('');
       WriteLn('Available Subcommands:');
       WriteLn('  add <package>    Add a dependency to the project (Git, Local, or Registry)');
-      WriteLn('  add-sys <lib>    Install MSYS2 package / verify pkg-config & add to system_libs');
+      WriteLn('  add-sys <lib>    Install MSYS2/vcpkg package (--vcpkg --manifest) & add to system_libs');
       WriteLn('  add-fpc <pkg>    Install via fppkg / locate FPC/OPM units & add to pascal_packages');
       WriteLn('  remove <package> Remove a dependency from delsafe.json and clean caches (rm)');
       WriteLn('  update [package] Update Git dependencies and synchronize the lockfile (upgrade)');
@@ -5315,6 +5366,8 @@ If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'build') Or (LowerCase(
       GlobalCrossTool := ProjConfig.CrossTool;
     If (GlobalDockerImage = '') And (ProjConfig.DockerImage <> '') Then
       GlobalDockerImage := ProjConfig.DockerImage;
+    If (GlobalVcpkgTriplet = '') And (ProjConfig.VcpkgTriplet <> '') Then
+      GlobalVcpkgTriplet := ProjConfig.VcpkgTriplet;
     If (Not GlobalStaticExplicit) And ProjConfig.StaticLink Then
       GlobalStaticLink := True;
 

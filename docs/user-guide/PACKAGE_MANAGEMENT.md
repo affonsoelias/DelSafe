@@ -165,19 +165,28 @@ delsafec pkg clean
 
 ### 4.7 Native C & Free Pascal Dependencies (`add-sys`, `add-fpc`)
 
-DelSafe also manages native OS libraries via **`pkg-config`** / MSYS2 `pacman` and Free Pascal / Lazarus packages via **`fppkg`**, **Lazarus OPM / `.lpk`**, and **Boss**:
+DelSafe manages native C/OS libraries via **`pkg-config`**, **MSYS2 `pacman`**, and **`vcpkg`**, and Free Pascal / Lazarus packages via **`fppkg`**, **Lazarus OPM / `.lpk`**, and **Boss**:
 
 ```bash
 # Install/verify C libraries via MSYS2 pacman + pkg-config and register in delsafe.json ("system_libs")
 delsafec pkg add-sys sqlite3
 delsafec pkg add-sys curl          # Required for std/http outbound HTTPS (libcurl)
 
+# Install via vcpkg (manifest mode creates/updates vcpkg.json + vcpkg_installed/<triplet>/)
+delsafec pkg add-sys raylib --vcpkg --manifest --vcpkg-triplet=x64-mingw-dynamic
+delsafec pkg add-sys zlib --vcpkg  # Classic global vcpkg install (or VCPKG_ROOT)
+
 # Install/locate a Free Pascal, Lazarus (.lpk), or Boss package and register in "pascal_packages"
 delsafec pkg add-fpc lazutils
 delsafec pkg add-fpc horse         # Resolves .lpk XML (<OtherUnitFiles>/<IncludeFiles>) or boss.json modules/
 ```
 
-`ResolvePascalPackagePaths` automatically parses Lazarus `.lpk` XML manifests (`<OtherUnitFiles>`, `<UnitOutputDirectory>`, `<IncludeFiles>`, `<PackageName>`) and Boss (`boss.json` / `modules/`), wiring `-Fu` and `-Fi` flags for Horse, ZeosLib, Synapse, Indy, DataSet-Serialize, and Lazarus packs. On Windows, transitive MSYS2 DLLs (e.g., `libsqlite3-0.dll`, `libcurl-4.dll`) are automatically bundled next to the compiled executable unless `"bundle_dlls": false` or `--no-bundle-dlls` is passed.
+**How `vcpkg` Integration Works:**
+- `delsafec` automatically checks project-local `vcpkg_installed/<triplet>/` folders and global `$VCPKG_ROOT/installed/<triplet>/` roots (`VCPKG_EXE`, `VCPKG_ROOT`, or `PATH`).
+- Recommended default triplet on Windows/MSYS2 is `x64-mingw-dynamic` (compatible with MSYS2 GCC/Clang and Free Pascal), with `x64-linux`/`arm64-linux` on Linux and `arm64-osx`/`x64-osx` on macOS. You can override it via `--vcpkg-triplet=<triplet>`, `VCPKG_DEFAULT_TRIPLET`, or `"vcpkg_triplet"` in `delsafe.json`.
+- `<vcpkg_prefix>/lib/pkgconfig` and `share/pkgconfig` are prepended to `PKG_CONFIG_PATH` automatically, with `-I`/`-L` fallback probing for ports without `.pc` files. On Windows, required DLLs from both MSYS2 and `<vcpkg_prefix>/bin/` are bundled next to output executables across both C99 and Free Pascal backends (unless `"bundle_dlls": false` or `--no-bundle-dlls`).
+
+`ResolvePascalPackagePaths` automatically parses Lazarus `.lpk` XML manifests (`<OtherUnitFiles>`, `<UnitOutputDirectory>`, `<IncludeFiles>`, `<PackageName>`) and Boss (`boss.json` / `modules/`), wiring `-Fu` and `-Fi` flags for Horse, ZeosLib, Synapse, Indy, DataSet-Serialize, and Lazarus packs.
 
 ### 4.8 Registry Search & Publishing (`search`, `publish`)
 

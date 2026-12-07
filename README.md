@@ -9,7 +9,7 @@
 - **Compile-Time Memory Safety**: Ownership semantics (`take`, `borrow`, `mut borrow`) without a garbage collector or runtime overhead.
 - **Dual Native Toolchain & Cross-Compilation (`Windows -> Linux x86_64 / aarch64`)**: Directly targets Free Pascal (`--target=pascal`) and GCC/Clang C99 (`--target=c`), with WebAssembly (`--target=wasm`), JavaScript (`--target=js`), and first-class cross-compilation (`--os`, `--arch`, `--target-triple`, `--libc=musl|gnu`, `--static`) via `zig cc` (zero-sysroot), LLVM `clang + ld.lld`, or Docker/Podman.
 - **Production Web & SaaS Standard Library**: Ships `std/datetime.dels` (UTC/Local, ISO-8601, `Duration`), strict RFC 3629 `std/utf8.dels`, and an audited `libcurl` HTTPS client in `std/http.dels`.
-- **Pascal, Lazarus & BlaiseVue Interop**: Seamless `emit pascal --unit`, Lazarus `.lpk` & Boss package resolution (`delsafec pkg add-fpc`), qualified `import pascal ... as Alias`, typed `extern pascal class`, installable `--lpk` package generation, and `--pascal-helpers` UFCS wrappers.
+- **MSYS2 + `vcpkg` + Free Pascal Interop**: Native `pkg-config` / MSYS2 `pacman` and reproducible `vcpkg` (`--vcpkg`, `--manifest`, `--vcpkg-triplet`) integration with automatic DLL bundling, alongside `.lpk`/Boss package discovery, qualified `import pascal ... as Alias`, typed `extern pascal class`, installable `--lpk` package generation, and `--pascal-helpers` UFCS wrappers.
 - **Rust-Grade Diagnostics & Auto-Fix**: Multi-span snippets, `--explain <E0xxx>`, `delsafec fix [--dry-run]`, JSON diagnostics (`schema_version: "2.0"`), and LSP quick-fixes + Document Outline.
 - **Freestanding / Bare-Metal Ready**: `--freestanding` (or `"profile": "freestanding"` in `delsafe.json`) builds OS kernels and drivers without host libc/RTL to both Free Pascal units (`.pas`) and modular C99 units (`.h`/`.c` with `-masm=intel` inline assembly and `DelSafePanic` contracts), complete with `VolatileRead`/`VolatileWrite`, `@align`/`@section`, `@noreturn`/`@naked`, C-ABI function pointers, `Span<T>`, `AlignOf`/`OffsetOf`, `union`/`packed union`, bit-layout helpers, and freestanding atomics/fences.
 - **Modern Metaprogramming**: Automatic code synthesis for `record` and `enum` types via `[derive(Debug, JSON, Clone, Equals)]`.
@@ -43,6 +43,7 @@
 
   # Linux: install via your distribution package manager or ziglang.org/download (or set ZIG_EXE)
   ```
+- **[`vcpkg`](https://vcpkg.io/)** *(Optional — Native C Dependencies)* — Complements MSYS2 `pacman` and system `pkg-config` for pinned per-project C libraries (`vcpkg.json` via `delsafec pkg add-sys <lib> --vcpkg --manifest`, defaulting to `x64-mingw-dynamic` on Windows/MSYS2).
 - **Docker / Podman** *(Optional)* — Containerized Linux cross-builds (`--cross-tool=docker`) for projects linking host Linux C libraries (`libcurl`, `sqlite3`, `openssl`).
 - **GCC / Clang & `pkg-config` on Linux / macOS** *(Recommended)* — Install via your system package manager (e.g., `sudo apt install fp-compiler gcc clang lld pkg-config libcurl4-openssl-dev` on Debian/Ubuntu, or `brew install fpc llvm pkg-config curl` on macOS).
 - **Pas2JS** *(Optional)* — Needed only for JavaScript output (`--target=js`; pre-bundled when using [BlaiseVue](https://github.com/affonsoelias/BlaiseVue)).
@@ -148,7 +149,8 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the B
 | `delsafec --explain <E0xxx\|list>` | Print detailed compiler error explanations and fix guidance |
 | `delsafec channel [stable\|nightly]` | View or switch the active release channel (`~/.delsafe/config.json`) |
 | `delsafec upgrade` | Upgrade toolchain (`--check`, `--nightly`, `--from-source`, `--rollback`) |
-| `delsafec --doctor` | Diagnose host and cross toolchains (`FPC`, `GCC`, `Clang`, `Pas2JS`, `zig cc`, `clang+lld`, `docker`) |
+| `delsafec pkg add-sys <lib>` | Resolve/install native C library (`pkg-config`, MSYS2 `pacman`, or `--vcpkg --manifest --vcpkg-triplet=<t>`) |
+| `delsafec --doctor` | Diagnose host and cross toolchains (`FPC`, `GCC`, `Clang`, `Pas2JS`, `vcpkg`, `zig cc`, `clang+lld`, `docker`) |
 
 ---
 

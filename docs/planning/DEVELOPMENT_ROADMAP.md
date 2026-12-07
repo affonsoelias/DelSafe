@@ -568,16 +568,16 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 74: `vcpkg` Native C Library Integration (Planned)
+### ✅ Phase 74: `vcpkg` Native C Library Integration (Completed)
 
 > **Goal**: Complement MSYS2 `pacman` and system `pkg-config` with lean, Python-free, per-project reproducible C library resolution via `vcpkg` across Windows (MinGW triplets compatible with GCC/Clang + FPC), Linux, and macOS.
 
-- [ ] **74.1 `vcpkg` Discovery & Triplet Selection (`uDelSafeToolchain.pas`)**:
-  - Detect `vcpkg` (`VCPKG_EXE`, `VCPKG_ROOT`, `PATH`), project-local manifest installs (`vcpkg_installed/<triplet>/`), and global classic installs (`$VCPKG_ROOT/installed/<triplet>/`), displaying status and active triplet in `delsafec --doctor`.
-  - Auto-select DelSafe-compatible default triplets (`x64-mingw-dynamic` on Windows for MSYS2 GCC/Clang + Free Pascal ABI compatibility, `x64-linux`/`arm64-linux` on Linux, `arm64-osx`/`x64-osx` on macOS) with overrides via `--vcpkg-triplet=<triplet>`, `VCPKG_DEFAULT_TRIPLET`, and `delsafe.json` (`"vcpkg_triplet"`).
-- [ ] **74.2 Unified `pkg-config`, Linker & Runtime DLL Bundling**:
-  - Prepend `<vcpkg_prefix>/lib/pkgconfig` (and `share/pkgconfig`) to `PKG_CONFIG_PATH` during `ResolvePkgConfigFlags` so `--sys-lib=<lib>` and `"system_libs"` resolve seamlessly from `vcpkg` alongside MSYS2/system packages.
-  - Add fallback `-I <vcpkg_prefix>/include` and `-L`/`-Fl <vcpkg_prefix>/lib` resolution for ports without `.pc` files, and extend Windows runtime DLL bundling to copy required DLLs from `<vcpkg_prefix>/bin/` next to output binaries across both FPC and C99 targets.
-- [ ] **74.3 CLI Manifest Workflow (`delsafec pkg add-sys --vcpkg`) & Tests**:
-  - Add `--vcpkg` and `--vcpkg-triplet=<triplet>` flags to `delsafec pkg add-sys <lib>` to manage `vcpkg.json` (manifest mode) / invoke `vcpkg install <lib>:<triplet>` and record the library in `delsafe.json`.
-  - Add deterministic fixture-based unit/E2E tests verifying `vcpkg_installed/<triplet>/` `pkg-config` discovery, fallback header/lib paths, DLL bundling, and `--doctor` output across Windows/Linux/macOS, and document `vcpkg` usage in `docs/user-guide/PACKAGE_MANAGEMENT.md` and `README.md`.
+- [x] **74.1 `vcpkg` Discovery & Triplet Selection (`uDelSafeToolchain.pas`)**:
+  - Implemented `vcpkg` discovery (`VCPKG_EXE`, `VCPKG_ROOT`, `PATH`, standard install roots), project-local manifest resolution (`vcpkg_installed/<triplet>/`), and global classic resolution (`$VCPKG_ROOT/installed/<triplet>/`), reported directly in `delsafec --doctor`.
+  - Added DelSafe-compatible triplet selection (`GetDefaultVcpkgTriplet`, `ResolveVcpkgPrefix` — defaulting to `x64-mingw-dynamic` on MSYS2/Windows, `x64-linux`/`arm64-linux` on Linux, `arm64-osx`/`x64-osx` on macOS) with overrides via `--vcpkg-triplet=<t>`, `VCPKG_DEFAULT_TRIPLET`, and `delsafe.json` (`"vcpkg_triplet"` / `"vcpkg": { "triplet": ... }`).
+- [x] **74.2 Unified `pkg-config`, Linker & Runtime DLL Bundling**:
+  - Prepended `<vcpkg_prefix>/lib/pkgconfig` and `<vcpkg_prefix>/share/pkgconfig` to `PKG_CONFIG_PATH` during `ResolvePkgConfigLib` and `ResolveSystemLibDllName`, with fallback `-I`/`-L` + `.a`/`.dll.a`/`.lib`/`.so`/`.dylib`/header-only port probing (`ResolveVcpkgFallbackLib`).
+  - Extended `BundleMSYS2Dlls` (`ExtraBinDir`) and `ResolveSystemLibDllName` (`dlltool -I` on `.dll.a` and `.lib`) to bundle required DLLs from `vcpkg_installed/<triplet>/bin/` or `$VCPKG_ROOT/installed/<triplet>/bin/` next to output executables across both Free Pascal and C99 targets.
+- [x] **74.3 CLI Manifest Workflow (`delsafec pkg add-sys --vcpkg`) & Verification**:
+  - Added `--vcpkg`, `--manifest` / `--vcpkg-manifest`, and `--vcpkg-triplet=<t>` to `delsafec pkg add-sys <lib>` (`InstallVcpkgSystemLib`, `HandleProjectAddSys`) managing `vcpkg.json` and `delsafe.json`.
+  - Verified live against host `C:\vcpkg` (`raylib` linking + execution + transitive `raylib.dll`/`glfw3.dll` bundling on both C99 and FPC) and deterministic `vcpkg_installed/x64-mingw-dynamic/` fixtures (`.pc`, `.pc`-less `.a`, DLL bundling, and `VCPKG_EXE` manifest workflow), plus full documentation in `README.md`, `CLI_GUIDE.md`, and `PACKAGE_MANAGEMENT.md`.
