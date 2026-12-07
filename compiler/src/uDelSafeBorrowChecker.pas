@@ -30,6 +30,9 @@ type
     TypeName: string;
     State: TVariableState;
     IsPrimitive: Boolean;
+    IsLocalStorage: Boolean;
+    IsMutOutParam: Boolean;
+    BorrowedFromLocal: string;
     SharedBorrowCount: Integer;
     SharedBorrowFields: TStringList;
     MutBorrowFields: TStringList;
@@ -38,9 +41,21 @@ type
     MovedCol: Integer;
     DeclLine: Integer;
     DeclCol: Integer;
-    constructor Create(const AName, ATypeName: string; AState: TVariableState; ALine, ACol: Integer; AIsPrim: Boolean);
+    constructor Create(const AName, ATypeName: string; AState: TVariableState; ALine, ACol: Integer; AIsPrim: Boolean;
+      AIsLocalStorage: Boolean = True; AIsMutOutParam: Boolean = False);
     destructor Destroy; override;
   end;
+
+  TBorrowVarEntrySnap = record
+    VarInfo: TBorrowVarInfo;
+    State: TVariableState;
+    MovedLine: Integer;
+    MovedCol: Integer;
+    MovedFields: TStringList;
+    BorrowedFromLocal: string;
+  end;
+  TBorrowSnapshot = array of TBorrowVarEntrySnap;
+  TBorrowSnapList = array of TBorrowSnapshot;
 
   TBorrowOp = record
     VarInfo: TBorrowVarInfo;
@@ -57,7 +72,8 @@ type
     constructor Create(AParent: TBorrowScope = nil);
     destructor Destroy; override;
 
-    procedure AddVar(const AName, ATypeName: string; AState: TVariableState; ALine, ACol: Integer; AIsPrim: Boolean);
+    procedure AddVar(const AName, ATypeName: string; AState: TVariableState; ALine, ACol: Integer; AIsPrim: Boolean;
+      AIsLocalStorage: Boolean = True; AIsMutOutParam: Boolean = False);
     function Resolve(const AName: string): TBorrowVarInfo;
     function ResolveLocal(const AName: string): TBorrowVarInfo;
     procedure ReleaseTemporaryBorrows;
@@ -72,12 +88,27 @@ type
     FModule: TASTModule;
     FCurrentGenericParam: string;
     FBorrowOps: array of TBorrowOp;
+    FBreakSnapStack: array of TBorrowSnapList;
+    FContinueSnapStack: array of TBorrowSnapList;
     FDiagnostics: TDiagnosticsBag;
     FSourceFile: string;
     FSourceText: string;
 
     procedure EnterScope;
     procedure LeaveScope;
+    function CaptureSnapshot: TBorrowSnapshot;
+    function CloneSnapshot(const Snap: TBorrowSnapshot): TBorrowSnapshot;
+    procedure FreeSnapshot(var Snap: TBorrowSnapshot);
+    procedure RestoreSnapshot(const Snap: TBorrowSnapshot);
+    procedure MergeSnapshotIntoCurrent(const Snap: TBorrowSnapshot);
+    procedure PushLoopFrame;
+    procedure PopLoopFrame;
+    procedure RecordBreakSnap;
+    procedure RecordContinueSnap;
+    function IsDivergingCall(Call: TASTCallExpr): Boolean;
+    function GetRootVarName(Expr: TASTExpr): string;
+    function GetStorageLocalOrigin(Expr: TASTExpr): string;
+    function GetExprLocalBorrowOrigin(Expr: TASTExpr): string;
     function ResolveAliasType(const AType: string): string;
     function IsPrimitiveType(const AType: string): Boolean;
     function ExtractFieldRoot(Expr: TASTExpr; out RootId: TASTIdentifierExpr; out FieldPath: string): Boolean;
@@ -92,6 +123,9 @@ type
 
     procedure CheckExpr(Expr: TASTExpr; Access: TAccessKind);
     procedure CheckCallArg(Arg: TASTCallArg);
+    function CheckStmtFlow(Stmt: TASTStmt): Boolean;
+    function CheckStmtList(List: TASTNodeList): Boolean;
+    procedure CheckLoopBody(Body: TASTNodeList; CondAfter: TASTExpr; IsRepeatLoop: Boolean; LoopLine, LoopCol: Integer; out OutLoopDiv: Boolean);
     procedure CheckStmt(Stmt: TASTStmt);
     procedure CheckFunction(Func: TASTFunction);
     procedure CheckProgramBlock(Prog: TASTProgramBlock);
@@ -125,13 +159,17 @@ end;
 
 { TBorrowVarInfo }
 
-constructor TBorrowVarInfo.Create(const AName, ATypeName: string; AState: TVariableState; ALine, ACol: Integer; AIsPrim: Boolean);
+constructor TBorrowVarInfo.Create(const AName, ATypeName: string; AState: TVariableState; ALine, ACol: Integer; AIsPrim: Boolean;
+  AIsLocalStorage: Boolean; AIsMutOutParam: Boolean);
 begin
   inherited Create;
   Name := AName;
   TypeName := ATypeName;
   State := AState;
   IsPrimitive := AIsPrim;
+  IsLocalStorage := AIsLocalStorage;
+  IsMutOutParam := AIsMutOutParam;
+  BorrowedFromLocal := '';
   SharedBorrowCount := 0;
   SharedBorrowFields := TStringList.Create;
   MutBorrowFields := TStringList.Create;
@@ -181,9 +219,10 @@ begin
   Result := -1;
 end;
 
-procedure TBorrowScope.AddVar(const AName, ATypeName: string; AState: TVariableState; ALine, ACol: Integer; AIsPrim: Boolean);
+procedure TBorrowScope.AddVar(const AName, ATypeName: string; AState: TVariableState; ALine, ACol: Integer; AIsPrim: Boolean;
+  AIsLocalStorage: Boolean; AIsMutOutParam: Boolean);
 begin
-  FVars.Add(TBorrowVarInfo.Create(AName, ATypeName, AState, ALine, ACol, AIsPrim));
+  FVars.Add(TBorrowVarInfo.Create(AName, ATypeName, AState, ALine, ACol, AIsPrim, AIsLocalStorage, AIsMutOutParam));
 end;
 
 function TBorrowScope.ResolveLocal(const AName: string): TBorrowVarInfo;
@@ -243,15 +282,295 @@ begin
   FSourceFile := '';
   FSourceText := '';
   SetLength(FBorrowOps, 0);
+  SetLength(FBreakSnapStack, 0);
+  SetLength(FContinueSnapStack, 0);
   FCurrentScope := TBorrowScope.Create(nil);
 end;
 
 destructor TDelSafeBorrowChecker.Destroy;
 begin
+  while Length(FBreakSnapStack) > 0 do
+    PopLoopFrame;
   SetLength(FBorrowOps, 0);
   while Assigned(FCurrentScope) do
     LeaveScope;
   inherited Destroy;
+end;
+
+function TDelSafeBorrowChecker.CaptureSnapshot: TBorrowSnapshot;
+var
+  Scope: TBorrowScope;
+  I, N: Integer;
+  V: TBorrowVarInfo;
+begin
+  SetLength(Result, 0);
+  Scope := FCurrentScope;
+  while Assigned(Scope) do
+  begin
+    for I := 0 to Scope.Vars.Count - 1 do
+    begin
+      V := TBorrowVarInfo(Scope.Vars[I]);
+      N := Length(Result);
+      SetLength(Result, N + 1);
+      Result[N].VarInfo := V;
+      Result[N].State := V.State;
+      Result[N].MovedLine := V.MovedLine;
+      Result[N].MovedCol := V.MovedCol;
+      Result[N].MovedFields := TStringList.Create;
+      Result[N].MovedFields.Assign(V.MovedFields);
+      Result[N].BorrowedFromLocal := V.BorrowedFromLocal;
+    end;
+    Scope := Scope.Parent;
+  end;
+end;
+
+function TDelSafeBorrowChecker.CloneSnapshot(const Snap: TBorrowSnapshot): TBorrowSnapshot;
+var
+  I: Integer;
+begin
+  SetLength(Result, Length(Snap));
+  for I := 0 to High(Snap) do
+  begin
+    Result[I].VarInfo := Snap[I].VarInfo;
+    Result[I].State := Snap[I].State;
+    Result[I].MovedLine := Snap[I].MovedLine;
+    Result[I].MovedCol := Snap[I].MovedCol;
+    Result[I].MovedFields := TStringList.Create;
+    if Assigned(Snap[I].MovedFields) then
+      Result[I].MovedFields.Assign(Snap[I].MovedFields);
+    Result[I].BorrowedFromLocal := Snap[I].BorrowedFromLocal;
+  end;
+end;
+
+procedure TDelSafeBorrowChecker.FreeSnapshot(var Snap: TBorrowSnapshot);
+var
+  I: Integer;
+begin
+  for I := 0 to High(Snap) do
+    if Assigned(Snap[I].MovedFields) then
+    begin
+      Snap[I].MovedFields.Free;
+      Snap[I].MovedFields := nil;
+    end;
+  SetLength(Snap, 0);
+end;
+
+procedure TDelSafeBorrowChecker.RestoreSnapshot(const Snap: TBorrowSnapshot);
+var
+  I: Integer;
+  V: TBorrowVarInfo;
+begin
+  for I := 0 to High(Snap) do
+  begin
+    V := Snap[I].VarInfo;
+    if Assigned(V) then
+    begin
+      V.State := Snap[I].State;
+      V.MovedLine := Snap[I].MovedLine;
+      V.MovedCol := Snap[I].MovedCol;
+      if Assigned(Snap[I].MovedFields) then
+        V.MovedFields.Assign(Snap[I].MovedFields);
+      V.BorrowedFromLocal := Snap[I].BorrowedFromLocal;
+    end;
+  end;
+end;
+
+procedure TDelSafeBorrowChecker.MergeSnapshotIntoCurrent(const Snap: TBorrowSnapshot);
+var
+  I, J: Integer;
+  V: TBorrowVarInfo;
+begin
+  for I := 0 to High(Snap) do
+  begin
+    V := Snap[I].VarInfo;
+    if not Assigned(V) then Continue;
+    if (Snap[I].State = vsMoved) and (V.State <> vsMoved) then
+    begin
+      V.State := vsMoved;
+      V.MovedLine := Snap[I].MovedLine;
+      V.MovedCol := Snap[I].MovedCol;
+    end;
+    if Assigned(Snap[I].MovedFields) then
+    begin
+      for J := 0 to Snap[I].MovedFields.Count - 1 do
+        if V.MovedFields.IndexOf(Snap[I].MovedFields[J]) < 0 then
+          V.MovedFields.Add(Snap[I].MovedFields[J]);
+      if (V.MovedLine = 0) and (Snap[I].MovedLine <> 0) then
+      begin
+        V.MovedLine := Snap[I].MovedLine;
+        V.MovedCol := Snap[I].MovedCol;
+      end;
+    end;
+    if (Snap[I].BorrowedFromLocal <> '') and (V.BorrowedFromLocal = '') then
+      V.BorrowedFromLocal := Snap[I].BorrowedFromLocal;
+  end;
+end;
+
+procedure TDelSafeBorrowChecker.PushLoopFrame;
+var
+  N: Integer;
+begin
+  N := Length(FBreakSnapStack);
+  SetLength(FBreakSnapStack, N + 1);
+  SetLength(FBreakSnapStack[N], 0);
+  SetLength(FContinueSnapStack, N + 1);
+  SetLength(FContinueSnapStack[N], 0);
+end;
+
+procedure TDelSafeBorrowChecker.PopLoopFrame;
+var
+  TopIdx, I: Integer;
+begin
+  TopIdx := High(FBreakSnapStack);
+  if TopIdx < 0 then Exit;
+  for I := 0 to High(FBreakSnapStack[TopIdx]) do
+    FreeSnapshot(FBreakSnapStack[TopIdx][I]);
+  SetLength(FBreakSnapStack, TopIdx);
+
+  if TopIdx <= High(FContinueSnapStack) then
+  begin
+    for I := 0 to High(FContinueSnapStack[TopIdx]) do
+      FreeSnapshot(FContinueSnapStack[TopIdx][I]);
+    SetLength(FContinueSnapStack, TopIdx);
+  end;
+end;
+
+procedure TDelSafeBorrowChecker.RecordBreakSnap;
+var
+  TopIdx, N: Integer;
+begin
+  TopIdx := High(FBreakSnapStack);
+  if TopIdx < 0 then Exit;
+  N := Length(FBreakSnapStack[TopIdx]);
+  SetLength(FBreakSnapStack[TopIdx], N + 1);
+  FBreakSnapStack[TopIdx][N] := CaptureSnapshot;
+end;
+
+procedure TDelSafeBorrowChecker.RecordContinueSnap;
+var
+  TopIdx, N: Integer;
+begin
+  TopIdx := High(FContinueSnapStack);
+  if TopIdx < 0 then Exit;
+  N := Length(FContinueSnapStack[TopIdx]);
+  SetLength(FContinueSnapStack[TopIdx], N + 1);
+  FContinueSnapStack[TopIdx][N] := CaptureSnapshot;
+end;
+
+function TDelSafeBorrowChecker.IsDivergingCall(Call: TASTCallExpr): Boolean;
+var
+  Sym: TSymbol;
+begin
+  Result := False;
+  if not Assigned(Call) then Exit;
+  if SameText(Call.Callee, 'Panic') or SameText(Call.Callee, 'Abort') or SameText(Call.Callee, 'Halt') then
+    Exit(True);
+  if Assigned(FSymbols) and (Call.Callee <> '') then
+  begin
+    Sym := FSymbols.Resolve(Call.Callee);
+    if Assigned(Sym) and (Sym.Node is TASTFunction) and TASTFunction(Sym.Node).IsNoReturn then
+      Exit(True);
+  end;
+end;
+
+function TDelSafeBorrowChecker.GetRootVarName(Expr: TASTExpr): string;
+var
+  Cur: TASTExpr;
+begin
+  Result := '';
+  Cur := Expr;
+  while Assigned(Cur) do
+  begin
+    if Cur is TASTIdentifierExpr then
+      Exit(TASTIdentifierExpr(Cur).Name)
+    else if Cur is TASTMemberAccessExpr then
+      Cur := TASTMemberAccessExpr(Cur).Target
+    else if Cur is TASTIndexExpr then
+      Cur := TASTIndexExpr(Cur).Target
+    else
+      Exit('');
+  end;
+end;
+
+function TDelSafeBorrowChecker.GetStorageLocalOrigin(Expr: TASTExpr): string;
+var
+  RootName: string;
+  V: TBorrowVarInfo;
+begin
+  Result := '';
+  if not Assigned(Expr) then Exit;
+  if (Expr is TASTUnaryExpr) and (TASTUnaryExpr(Expr).Op = '^') then
+    Exit(GetExprLocalBorrowOrigin(TASTUnaryExpr(Expr).Expr));
+  RootName := GetRootVarName(Expr);
+  if (RootName = '') or (not Assigned(FCurrentScope)) then Exit;
+  V := FCurrentScope.Resolve(RootName);
+  if not Assigned(V) then Exit;
+  if V.IsLocalStorage then
+    Exit(V.Name);
+  if V.BorrowedFromLocal <> '' then
+    Exit(V.BorrowedFromLocal);
+end;
+
+function TDelSafeBorrowChecker.GetExprLocalBorrowOrigin(Expr: TASTExpr): string;
+var
+  V: TBorrowVarInfo;
+  Call: TASTCallExpr;
+  I: Integer;
+begin
+  Result := '';
+  if not Assigned(Expr) then Exit;
+  if Expr is TASTIdentifierExpr then
+  begin
+    if Assigned(FCurrentScope) then
+    begin
+      V := FCurrentScope.Resolve(TASTIdentifierExpr(Expr).Name);
+      if Assigned(V) then
+        Exit(V.BorrowedFromLocal);
+    end;
+    Exit('');
+  end;
+  if Expr is TASTUnaryExpr then
+  begin
+    if TASTUnaryExpr(Expr).Op = '@' then
+      Exit(GetStorageLocalOrigin(TASTUnaryExpr(Expr).Expr));
+    Exit('');
+  end;
+  if Expr is TASTCastExpr then
+    Exit(GetExprLocalBorrowOrigin(TASTCastExpr(Expr).Expr));
+  if Expr is TASTMemberAccessExpr then
+    Exit(GetExprLocalBorrowOrigin(TASTMemberAccessExpr(Expr).Target));
+  if Expr is TASTIndexExpr then
+    Exit(GetExprLocalBorrowOrigin(TASTIndexExpr(Expr).Target));
+  if Expr is TASTCallExpr then
+  begin
+    Call := TASTCallExpr(Expr);
+    if (SameText(Call.Callee, 'SpanFromArray') or SameText(Call.Callee, 'AsSpan') or
+        SameText(Call.Callee, 'StringAsCStr')) and (Call.Args.Count >= 1) then
+      Exit(GetStorageLocalOrigin(TASTCallArg(Call.Args[0]).Expr));
+    if (SameText(Call.Callee, 'SubSpan') or SameText(Call.Callee, 'SpanFromPtr')) and
+       (Call.Args.Count >= 1) then
+      Exit(GetExprLocalBorrowOrigin(TASTCallArg(Call.Args[0]).Expr));
+    if (SameText(Call.Callee, 'Ok') or SameText(Call.Callee, 'Some')) and
+       (Call.Args.Count >= 1) then
+      Exit(GetExprLocalBorrowOrigin(TASTCallArg(Call.Args[0]).Expr));
+    Exit('');
+  end;
+  if Expr is TASTIfExpr then
+  begin
+    Result := GetExprLocalBorrowOrigin(TASTIfExpr(Expr).ThenExpr);
+    if Result = '' then
+      Result := GetExprLocalBorrowOrigin(TASTIfExpr(Expr).ElseExpr);
+    Exit;
+  end;
+  if Expr is TASTMatchExpr then
+  begin
+    for I := 0 to TASTMatchExpr(Expr).Cases.Count - 1 do
+    begin
+      Result := GetExprLocalBorrowOrigin(TASTMatchCase(TASTMatchExpr(Expr).Cases[I]).ValueExpr);
+      if Result <> '' then Exit;
+    end;
+    Exit('');
+  end;
 end;
 
 procedure TDelSafeBorrowChecker.EnterScope;
@@ -582,6 +901,8 @@ var
   CaseNode: TASTMatchCase;
   FieldPath, FieldType: string;
   I, SavedBorrowTop: Integer;
+  PreSnap, ArmSnap, MergedSnap: TBorrowSnapshot;
+  HasMergedSnap: Boolean;
 begin
   if not Assigned(Expr) then Exit;
 
@@ -834,8 +1155,18 @@ begin
   if Expr is TASTIfExpr then
   begin
     CheckExpr(TASTIfExpr(Expr).Condition, accRead);
-    CheckExpr(TASTIfExpr(Expr).ThenExpr, accRead);
-    CheckExpr(TASTIfExpr(Expr).ElseExpr, accRead);
+    PreSnap := CaptureSnapshot;
+    SetLength(ArmSnap, 0);
+    try
+      CheckExpr(TASTIfExpr(Expr).ThenExpr, Access);
+      ArmSnap := CaptureSnapshot;
+      RestoreSnapshot(PreSnap);
+      CheckExpr(TASTIfExpr(Expr).ElseExpr, Access);
+      MergeSnapshotIntoCurrent(ArmSnap);
+    finally
+      FreeSnapshot(ArmSnap);
+      FreeSnapshot(PreSnap);
+    end;
     Exit;
   end;
 
@@ -843,26 +1174,55 @@ begin
   begin
     MExpr := TASTMatchExpr(Expr);
     CheckExpr(MExpr.Expr, accBorrowShared);
-    for I := 0 to MExpr.Cases.Count - 1 do
-    begin
-      CaseNode := TASTMatchCase(MExpr.Cases[I]);
-      EnterScope;
-      try
-        if CaseNode.Pattern.Bindings.Count > 0 then
-        begin
-          for SavedBorrowTop := 0 to CaseNode.Pattern.Bindings.Count - 1 do
-            if CaseNode.Pattern.Bindings[SavedBorrowTop] <> '_' then
-              FCurrentScope.AddVar(CaseNode.Pattern.Bindings[SavedBorrowTop], '', vsOwned, CaseNode.Line, CaseNode.Col, False);
-        end
-        else if (CaseNode.Pattern.SubPattern <> '') and (CaseNode.Pattern.SubPattern <> '_') then
-          FCurrentScope.AddVar(CaseNode.Pattern.SubPattern, '', vsOwned, CaseNode.Line, CaseNode.Col, False);
-        if Assigned(CaseNode.Guard) then
-          CheckExpr(CaseNode.Guard, accRead);
-        if Assigned(CaseNode.ValueExpr) then
-          CheckExpr(CaseNode.ValueExpr, accRead);
-      finally
-        LeaveScope;
+    PreSnap := CaptureSnapshot;
+    SetLength(MergedSnap, 0);
+    SetLength(ArmSnap, 0);
+    HasMergedSnap := False;
+    try
+      for I := 0 to MExpr.Cases.Count - 1 do
+      begin
+        CaseNode := TASTMatchCase(MExpr.Cases[I]);
+        RestoreSnapshot(PreSnap);
+        EnterScope;
+        try
+          if CaseNode.Pattern.Bindings.Count > 0 then
+          begin
+            for SavedBorrowTop := 0 to CaseNode.Pattern.Bindings.Count - 1 do
+              if CaseNode.Pattern.Bindings[SavedBorrowTop] <> '_' then
+                FCurrentScope.AddVar(CaseNode.Pattern.Bindings[SavedBorrowTop], '', vsOwned, CaseNode.Line, CaseNode.Col, False, True, False);
+          end
+          else if (CaseNode.Pattern.SubPattern <> '') and (CaseNode.Pattern.SubPattern <> '_') then
+            FCurrentScope.AddVar(CaseNode.Pattern.SubPattern, '', vsOwned, CaseNode.Line, CaseNode.Col, False, True, False);
+          if Assigned(CaseNode.Guard) then
+            CheckExpr(CaseNode.Guard, accRead);
+          if Assigned(CaseNode.ValueExpr) then
+            CheckExpr(CaseNode.ValueExpr, Access);
+        finally
+          LeaveScope;
+        end;
+        ArmSnap := CaptureSnapshot;
+        try
+          if not HasMergedSnap then
+          begin
+            MergedSnap := CloneSnapshot(ArmSnap);
+            HasMergedSnap := True;
+          end
+          else
+          begin
+            RestoreSnapshot(MergedSnap);
+            MergeSnapshotIntoCurrent(ArmSnap);
+            FreeSnapshot(MergedSnap);
+            MergedSnap := CaptureSnapshot;
+          end;
+        finally
+          FreeSnapshot(ArmSnap);
+        end;
       end;
+      if HasMergedSnap then
+        RestoreSnapshot(MergedSnap);
+    finally
+      FreeSnapshot(MergedSnap);
+      FreeSnapshot(PreSnap);
     end;
     Exit;
   end;
@@ -883,7 +1243,109 @@ begin
   CheckExpr(Arg.Expr, Access);
 end;
 
-procedure TDelSafeBorrowChecker.CheckStmt(Stmt: TASTStmt);
+function TDelSafeBorrowChecker.CheckStmtList(List: TASTNodeList): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if not Assigned(List) then Exit;
+  for I := 0 to List.Count - 1 do
+  begin
+    if CheckStmtFlow(TASTStmt(List[I])) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+procedure TDelSafeBorrowChecker.CheckLoopBody(Body: TASTNodeList; CondAfter: TASTExpr; IsRepeatLoop: Boolean;
+  LoopLine, LoopCol: Integer; out OutLoopDiv: Boolean);
+var
+  PreLoopSnap: TBorrowSnapshot;
+  BodyDiv: Boolean;
+  I, K, TopIdx, ErrL, ErrC: Integer;
+  V: TBorrowVarInfo;
+  MovedOnIter: Boolean;
+begin
+  OutLoopDiv := False;
+  PreLoopSnap := CaptureSnapshot;
+  PushLoopFrame;
+  try
+    BodyDiv := CheckStmtList(Body);
+    if (not BodyDiv) and Assigned(CondAfter) then
+    begin
+      CheckExpr(CondAfter, accRead);
+      ReleaseBorrowsTo(0);
+      if Assigned(FCurrentScope) then
+        FCurrentScope.ReleaseTemporaryBorrows;
+    end;
+
+    TopIdx := High(FBreakSnapStack);
+    // Soundness check: outer non-primitive variable moved along back-edge (normal body end or continue)
+    for I := 0 to High(PreLoopSnap) do
+    begin
+      V := PreLoopSnap[I].VarInfo;
+      if (PreLoopSnap[I].State <> vsOwned) or (not Assigned(V)) or V.IsPrimitive then
+        Continue;
+      MovedOnIter := False;
+      ErrL := LoopLine;
+      ErrC := LoopCol;
+      if (not BodyDiv) and ((V.State = vsMoved) or (V.MovedFields.Count > 0)) then
+      begin
+        MovedOnIter := True;
+        if V.MovedLine > 0 then
+        begin
+          ErrL := V.MovedLine;
+          ErrC := V.MovedCol;
+        end;
+      end;
+      if (not MovedOnIter) and (TopIdx >= 0) and (TopIdx <= High(FContinueSnapStack)) then
+      begin
+        for K := 0 to High(FContinueSnapStack[TopIdx]) do
+        begin
+          if (I <= High(FContinueSnapStack[TopIdx][K])) and
+             (FContinueSnapStack[TopIdx][K][I].VarInfo = V) and
+             ((FContinueSnapStack[TopIdx][K][I].State = vsMoved) or
+              (Assigned(FContinueSnapStack[TopIdx][K][I].MovedFields) and (FContinueSnapStack[TopIdx][K][I].MovedFields.Count > 0))) then
+          begin
+            MovedOnIter := True;
+            if FContinueSnapStack[TopIdx][K][I].MovedLine > 0 then
+            begin
+              ErrL := FContinueSnapStack[TopIdx][K][I].MovedLine;
+              ErrC := FContinueSnapStack[TopIdx][K][I].MovedCol;
+            end;
+            Break;
+          end;
+        end;
+      end;
+      if MovedOnIter then
+        Error('E0382', Format('Variable "%s" moved inside loop body may be used again on the next iteration', [V.Name]),
+          ErrL, ErrC, ErrL, ErrC);
+    end;
+
+    // Post-loop borrow state: restore pre-loop state (unless repeat..until ran to normal condition exit) and merge break paths
+    if IsRepeatLoop and (not BodyDiv) then
+    begin
+      // Keep end-of-body state and merge any break snapshots
+    end
+    else
+    begin
+      RestoreSnapshot(PreLoopSnap);
+      if IsRepeatLoop and BodyDiv and ((TopIdx < 0) or (Length(FBreakSnapStack[TopIdx]) = 0)) then
+        OutLoopDiv := True;
+    end;
+
+    if TopIdx >= 0 then
+      for K := 0 to High(FBreakSnapStack[TopIdx]) do
+        MergeSnapshotIntoCurrent(FBreakSnapStack[TopIdx][K]);
+  finally
+    PopLoopFrame;
+    FreeSnapshot(PreLoopSnap);
+  end;
+end;
+
+function TDelSafeBorrowChecker.CheckStmtFlow(Stmt: TASTStmt): Boolean;
 var
   Assign: TASTAssignStmt;
   IfStmt: TASTIfStmt;
@@ -895,19 +1357,32 @@ var
   Ret: TASTReturnStmt;
   CallStmt: TASTCallStmt;
   VarDecl: TASTVarDecl;
-  VarInfo, V: TBorrowVarInfo;
+  VarInfo: TBorrowVarInfo;
   RootId: TASTIdentifierExpr;
-  FieldPath: string;
-  I, J, K: Integer;
-  SavedStates, SavedMovedLists, ThenStates, ThenMovedLists: TFPList;
-  Scope: TBorrowScope;
-  ThenSt: TVariableState;
-  MovedCopy, ThenMovedCopy: TStringList;
+  RootName, FieldPath, BorrowOrigin: string;
+  I, J: Integer;
+  PreSnap, ThenSnap, ElseSnap, ArmSnap, MergedSnap, TrySnap, ExceptSnap: TBorrowSnapshot;
+  ThenDiv, ElseDiv, TryDiv, ExceptDiv, CaseDiv, HasWildcard, AnyNonDiv, LoopDiv: Boolean;
 begin
+  Result := False;
+  if not Assigned(Stmt) then Exit;
+
   if Stmt is TASTAssignStmt then
   begin
     Assign := TASTAssignStmt(Stmt);
     CheckExpr(Assign.Expr, accRead);
+    BorrowOrigin := GetExprLocalBorrowOrigin(Assign.Expr);
+    if BorrowOrigin <> '' then
+    begin
+      RootName := GetRootVarName(Assign.Target);
+      if RootName <> '' then
+      begin
+        VarInfo := FCurrentScope.Resolve(RootName);
+        if Assigned(VarInfo) and (not VarInfo.IsLocalStorage) then
+          Error('E0310', Format('Borrowed reference derived from local variable "%s" escapes via "%s"', [BorrowOrigin, VarInfo.Name]),
+            Assign.Line, Assign.Col);
+      end;
+    end;
     // Assigning to a variable or field reinitializes ownership if previously moved
     if Assign.Target is TASTIdentifierExpr then
     begin
@@ -916,6 +1391,7 @@ begin
       begin
         VarInfo.State := vsOwned;
         VarInfo.MovedFields.Clear;
+        VarInfo.BorrowedFromLocal := BorrowOrigin;
       end;
     end
     else if ExtractFieldRoot(Assign.Target, RootId, FieldPath) then
@@ -925,15 +1401,30 @@ begin
       begin
         if VarInfo.State <> vsMoved then
           ClearSubFields(VarInfo.MovedFields, FieldPath);
+        if (BorrowOrigin <> '') and (VarInfo.BorrowedFromLocal = '') then
+          VarInfo.BorrowedFromLocal := BorrowOrigin;
       end;
     end
     else
+    begin
       CheckExpr(Assign.Target, accRead);
+      if BorrowOrigin <> '' then
+      begin
+        RootName := GetRootVarName(Assign.Target);
+        if RootName <> '' then
+        begin
+          VarInfo := FCurrentScope.Resolve(RootName);
+          if Assigned(VarInfo) and (VarInfo.BorrowedFromLocal = '') then
+            VarInfo.BorrowedFromLocal := BorrowOrigin;
+        end;
+      end;
+    end;
   end
   else if Stmt is TASTCallStmt then
   begin
     CallStmt := TASTCallStmt(Stmt);
     CheckExpr(CallStmt.CallExpr, accRead);
+    Result := IsDivergingCall(CallStmt.CallExpr);
   end
   else if Stmt is TASTIfStmt then
   begin
@@ -943,78 +1434,62 @@ begin
     if Assigned(FCurrentScope) then
       FCurrentScope.ReleaseTemporaryBorrows;
 
-    SavedStates := TFPList.Create;
-    SavedMovedLists := TFPList.Create;
+    PreSnap := CaptureSnapshot;
+    SetLength(ThenSnap, 0);
+    SetLength(ElseSnap, 0);
     try
-      Scope := FCurrentScope;
-      while Assigned(Scope) do
-      begin
-        for I := 0 to Scope.Vars.Count - 1 do
-        begin
-          V := TBorrowVarInfo(Scope.Vars[I]);
-          SavedStates.Add(V);
-          SavedStates.Add(Pointer(PtrUInt(V.State)));
-          MovedCopy := TStringList.Create;
-          MovedCopy.Assign(V.MovedFields);
-          SavedMovedLists.Add(MovedCopy);
-        end;
-        Scope := Scope.Parent;
+      EnterScope;
+      try
+        ThenDiv := CheckStmtList(IfStmt.ThenBranch);
+      finally
+        LeaveScope;
       end;
+      ThenSnap := CaptureSnapshot;
 
-      for I := 0 to IfStmt.ThenBranch.Count - 1 do
-        CheckStmt(TASTStmt(IfStmt.ThenBranch[I]));
-
+      RestoreSnapshot(PreSnap);
       if IfStmt.ElseBranch.Count > 0 then
       begin
-        ThenStates := TFPList.Create;
-        ThenMovedLists := TFPList.Create;
+        EnterScope;
         try
-          I := 0;
-          K := 0;
-          while I < SavedStates.Count do
-          begin
-            V := TBorrowVarInfo(SavedStates[I]);
-            ThenStates.Add(Pointer(PtrUInt(V.State)));
-            ThenMovedCopy := TStringList.Create;
-            ThenMovedCopy.Assign(V.MovedFields);
-            ThenMovedLists.Add(ThenMovedCopy);
-
-            V.State := TVariableState(PtrUInt(SavedStates[I + 1]));
-            V.MovedFields.Assign(TStringList(SavedMovedLists[K]));
-            Inc(I, 2);
-            Inc(K);
-          end;
-
-          for I := 0 to IfStmt.ElseBranch.Count - 1 do
-            CheckStmt(TASTStmt(IfStmt.ElseBranch[I]));
-
-          I := 0;
-          K := 0;
-          while I < SavedStates.Count do
-          begin
-            V := TBorrowVarInfo(SavedStates[I]);
-            ThenSt := TVariableState(PtrUInt(ThenStates[I div 2]));
-            if (ThenSt = vsMoved) or (V.State = vsMoved) then
-              V.State := vsMoved;
-            ThenMovedCopy := TStringList(ThenMovedLists[K]);
-            for J := 0 to ThenMovedCopy.Count - 1 do
-              if V.MovedFields.IndexOf(ThenMovedCopy[J]) < 0 then
-                V.MovedFields.Add(ThenMovedCopy[J]);
-            Inc(I, 2);
-            Inc(K);
-          end;
+          ElseDiv := CheckStmtList(IfStmt.ElseBranch);
         finally
-          for I := 0 to ThenMovedLists.Count - 1 do
-            TStringList(ThenMovedLists[I]).Free;
-          ThenMovedLists.Free;
-          ThenStates.Free;
+          LeaveScope;
+        end;
+        ElseSnap := CaptureSnapshot;
+
+        if ThenDiv and ElseDiv then
+        begin
+          RestoreSnapshot(PreSnap);
+          Result := True;
+        end
+        else if ThenDiv and (not ElseDiv) then
+        begin
+          RestoreSnapshot(ElseSnap);
+        end
+        else if (not ThenDiv) and ElseDiv then
+        begin
+          RestoreSnapshot(ThenSnap);
+        end
+        else
+        begin
+          RestoreSnapshot(ThenSnap);
+          MergeSnapshotIntoCurrent(ElseSnap);
+        end;
+      end
+      else
+      begin
+        if ThenDiv then
+          RestoreSnapshot(PreSnap)
+        else
+        begin
+          RestoreSnapshot(PreSnap);
+          MergeSnapshotIntoCurrent(ThenSnap);
         end;
       end;
     finally
-      for I := 0 to SavedMovedLists.Count - 1 do
-        TStringList(SavedMovedLists[I]).Free;
-      SavedMovedLists.Free;
-      SavedStates.Free;
+      FreeSnapshot(ElseSnap);
+      FreeSnapshot(ThenSnap);
+      FreeSnapshot(PreSnap);
     end;
   end
   else if Stmt is TASTWhileStmt then
@@ -1024,8 +1499,12 @@ begin
     ReleaseBorrowsTo(0);
     if Assigned(FCurrentScope) then
       FCurrentScope.ReleaseTemporaryBorrows;
-    for I := 0 to WhileStmt.Body.Count - 1 do
-      CheckStmt(TASTStmt(WhileStmt.Body[I]));
+    EnterScope;
+    try
+      CheckLoopBody(WhileStmt.Body, nil, False, WhileStmt.Line, WhileStmt.Col, LoopDiv);
+    finally
+      LeaveScope;
+    end;
   end
   else if Stmt is TASTForStmt then
   begin
@@ -1048,8 +1527,7 @@ begin
         if ForStmt.ValVarName <> '' then
           FCurrentScope.AddVar(ForStmt.ValVarName, '', vsOwned, ForStmt.Line, ForStmt.Col, True);
       end;
-      for I := 0 to ForStmt.Body.Count - 1 do
-        CheckStmt(TASTStmt(ForStmt.Body[I]));
+      CheckLoopBody(ForStmt.Body, nil, False, ForStmt.Line, ForStmt.Col, LoopDiv);
     finally
       LeaveScope;
     end;
@@ -1057,28 +1535,49 @@ begin
   else if Stmt is TASTRepeatStmt then
   begin
     RepeatStmt := TASTRepeatStmt(Stmt);
-    for I := 0 to RepeatStmt.Body.Count - 1 do
-      CheckStmt(TASTStmt(RepeatStmt.Body[I]));
-    if Assigned(RepeatStmt.Condition) then
-      CheckExpr(RepeatStmt.Condition, accRead);
-    ReleaseBorrowsTo(0);
-    if Assigned(FCurrentScope) then
-      FCurrentScope.ReleaseTemporaryBorrows;
+    EnterScope;
+    try
+      CheckLoopBody(RepeatStmt.Body, RepeatStmt.Condition, True, RepeatStmt.Line, RepeatStmt.Col, LoopDiv);
+    finally
+      LeaveScope;
+    end;
+    if LoopDiv then Result := True;
   end
-  else if (Stmt is TASTBreakStmt) or (Stmt is TASTContinueStmt) or (Stmt is TASTYieldStmt) then
+  else if Stmt is TASTBreakStmt then
   begin
-    // Loop control flow / thread yield: no borrow state transition
+    RecordBreakSnap;
+    Result := True;
+  end
+  else if Stmt is TASTContinueStmt then
+  begin
+    RecordContinueSnap;
+    Result := True;
+  end
+  else if Stmt is TASTYieldStmt then
+  begin
+    // Thread yield: no borrow state transition
   end
   else if Stmt is TASTExprStmt then
   begin
     if Assigned(TASTExprStmt(Stmt).Expr) then
+    begin
       CheckExpr(TASTExprStmt(Stmt).Expr, accRead);
+      if TASTExprStmt(Stmt).Expr is TASTCallExpr then
+        Result := IsDivergingCall(TASTCallExpr(TASTExprStmt(Stmt).Expr));
+    end;
   end
   else if Stmt is TASTReturnStmt then
   begin
     Ret := TASTReturnStmt(Stmt);
     if Assigned(Ret.Expr) then
+    begin
       CheckExpr(Ret.Expr, accMove);
+      BorrowOrigin := GetExprLocalBorrowOrigin(Ret.Expr);
+      if BorrowOrigin <> '' then
+        Error('E0310', Format('Cannot return borrowed reference/pointer/Span derived from local variable "%s" — it would dangle after return', [BorrowOrigin]),
+          Ret.Line, Ret.Col);
+    end;
+    Result := True;
   end
   else if Stmt is TASTAsmStmt then
   begin
@@ -1087,59 +1586,160 @@ begin
   else if Stmt is TASTDeferStmt then
   begin
     if Assigned(TASTDeferStmt(Stmt).Stmt) then
-      CheckStmt(TASTDeferStmt(Stmt).Stmt);
+      CheckStmtFlow(TASTDeferStmt(Stmt).Stmt);
   end
   else if Stmt is TASTTryStmt then
   begin
-    for I := 0 to TASTTryStmt(Stmt).TryBody.Count - 1 do
-      CheckStmt(TASTStmt(TASTTryStmt(Stmt).TryBody[I]));
-    for I := 0 to TASTTryStmt(Stmt).ExceptBody.Count - 1 do
-      CheckStmt(TASTStmt(TASTTryStmt(Stmt).ExceptBody[I]));
+    PreSnap := CaptureSnapshot;
+    SetLength(TrySnap, 0);
+    SetLength(ExceptSnap, 0);
+    try
+      EnterScope;
+      try
+        TryDiv := CheckStmtList(TASTTryStmt(Stmt).TryBody);
+      finally
+        LeaveScope;
+      end;
+      TrySnap := CaptureSnapshot;
+
+      RestoreSnapshot(PreSnap);
+      EnterScope;
+      try
+        ExceptDiv := CheckStmtList(TASTTryStmt(Stmt).ExceptBody);
+      finally
+        LeaveScope;
+      end;
+      ExceptSnap := CaptureSnapshot;
+
+      if TryDiv and ExceptDiv then
+      begin
+        RestoreSnapshot(PreSnap);
+        Result := True;
+      end
+      else if TryDiv and (not ExceptDiv) then
+        RestoreSnapshot(ExceptSnap)
+      else if (not TryDiv) and ExceptDiv then
+        RestoreSnapshot(TrySnap)
+      else
+      begin
+        RestoreSnapshot(TrySnap);
+        MergeSnapshotIntoCurrent(ExceptSnap);
+      end;
+    finally
+      FreeSnapshot(ExceptSnap);
+      FreeSnapshot(TrySnap);
+      FreeSnapshot(PreSnap);
+    end;
   end
   else if Stmt is TASTRaiseStmt then
   begin
     if Assigned(TASTRaiseStmt(Stmt).Expr) then
       CheckExpr(TASTRaiseStmt(Stmt).Expr, accRead);
+    Result := True;
   end
   else if Stmt is TASTVarDeclStmt then
   begin
     for I := 0 to TASTVarDeclStmt(Stmt).Decls.Count - 1 do
     begin
       VarDecl := TASTVarDecl(TASTVarDeclStmt(Stmt).Decls[I]);
+      BorrowOrigin := '';
       if Assigned(VarDecl.InitialExpr) then
+      begin
         CheckExpr(VarDecl.InitialExpr, accRead);
-      FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName));
+        BorrowOrigin := GetExprLocalBorrowOrigin(VarDecl.InitialExpr);
+      end;
+      FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False);
+      if BorrowOrigin <> '' then
+      begin
+        VarInfo := FCurrentScope.ResolveLocal(VarDecl.Name);
+        if Assigned(VarInfo) then
+          VarInfo.BorrowedFromLocal := BorrowOrigin;
+      end;
     end;
   end
   else if Stmt is TASTUnsafeStmt then
   begin
-    for I := 0 to TASTUnsafeStmt(Stmt).Body.Count - 1 do
-      CheckStmt(TASTStmt(TASTUnsafeStmt(Stmt).Body[I]));
+    EnterScope;
+    try
+      Result := CheckStmtList(TASTUnsafeStmt(Stmt).Body);
+    finally
+      LeaveScope;
+    end;
   end
   else if Stmt is TASTMatchStmt then
   begin
     MatchStmt := TASTMatchStmt(Stmt);
     CheckExpr(MatchStmt.Expr, accBorrowShared);
-    for I := 0 to MatchStmt.Cases.Count - 1 do
-    begin
-      CaseNode := TASTMatchCase(MatchStmt.Cases[I]);
-      EnterScope;
-      try
-        if CaseNode.Pattern.Bindings.Count > 0 then
+    ReleaseBorrowsTo(0);
+    if Assigned(FCurrentScope) then
+      FCurrentScope.ReleaseTemporaryBorrows;
+
+    PreSnap := CaptureSnapshot;
+    SetLength(MergedSnap, 0);
+    SetLength(ArmSnap, 0);
+    HasWildcard := False;
+    AnyNonDiv := False;
+    try
+      for I := 0 to MatchStmt.Cases.Count - 1 do
+      begin
+        CaseNode := TASTMatchCase(MatchStmt.Cases[I]);
+        RestoreSnapshot(PreSnap);
+        if (CaseNode.Pattern.Value = '_') and (not Assigned(CaseNode.Guard)) then
+          HasWildcard := True;
+        EnterScope;
+        try
+          if CaseNode.Pattern.Bindings.Count > 0 then
+          begin
+            for J := 0 to CaseNode.Pattern.Bindings.Count - 1 do
+              if CaseNode.Pattern.Bindings[J] <> '_' then
+                FCurrentScope.AddVar(CaseNode.Pattern.Bindings[J], '', vsOwned, CaseNode.Line, CaseNode.Col, False, True, False);
+          end
+          else if (CaseNode.Pattern.SubPattern <> '') and (CaseNode.Pattern.SubPattern <> '_') then
+            FCurrentScope.AddVar(CaseNode.Pattern.SubPattern, '', vsOwned, CaseNode.Line, CaseNode.Col, False, True, False);
+          if Assigned(CaseNode.Guard) then
+            CheckExpr(CaseNode.Guard, accRead);
+          CaseDiv := CheckStmtList(CaseNode.Body);
+        finally
+          LeaveScope;
+        end;
+        if not CaseDiv then
         begin
-          for J := 0 to CaseNode.Pattern.Bindings.Count - 1 do
-            if CaseNode.Pattern.Bindings[J] <> '_' then
-              FCurrentScope.AddVar(CaseNode.Pattern.Bindings[J], '', vsOwned, CaseNode.Line, CaseNode.Col, False);
-        end
-        else if (CaseNode.Pattern.SubPattern <> '') and (CaseNode.Pattern.SubPattern <> '_') then
-          FCurrentScope.AddVar(CaseNode.Pattern.SubPattern, '', vsOwned, CaseNode.Line, CaseNode.Col, False);
-        if Assigned(CaseNode.Guard) then
-          CheckExpr(CaseNode.Guard, accRead);
-        for J := 0 to CaseNode.Body.Count - 1 do
-          CheckStmt(TASTStmt(CaseNode.Body[J]));
-      finally
-        LeaveScope;
+          ArmSnap := CaptureSnapshot;
+          try
+            if not AnyNonDiv then
+            begin
+              MergedSnap := CloneSnapshot(ArmSnap);
+              AnyNonDiv := True;
+            end
+            else
+            begin
+              RestoreSnapshot(MergedSnap);
+              MergeSnapshotIntoCurrent(ArmSnap);
+              FreeSnapshot(MergedSnap);
+              MergedSnap := CaptureSnapshot;
+            end;
+          finally
+            FreeSnapshot(ArmSnap);
+          end;
+        end;
       end;
+
+      if HasWildcard and (not AnyNonDiv) then
+      begin
+        RestoreSnapshot(PreSnap);
+        Result := True;
+      end
+      else if AnyNonDiv then
+      begin
+        RestoreSnapshot(MergedSnap);
+        if not HasWildcard then
+          MergeSnapshotIntoCurrent(PreSnap);
+      end
+      else
+        RestoreSnapshot(PreSnap);
+    finally
+      FreeSnapshot(MergedSnap);
+      FreeSnapshot(PreSnap);
     end;
   end;
 
@@ -1148,12 +1748,18 @@ begin
     FCurrentScope.ReleaseTemporaryBorrows;
 end;
 
+procedure TDelSafeBorrowChecker.CheckStmt(Stmt: TASTStmt);
+begin
+  CheckStmtFlow(Stmt);
+end;
+
 procedure TDelSafeBorrowChecker.CheckFunction(Func: TASTFunction);
 var
   I: Integer;
   Param: TASTParam;
   VarDecl: TASTVarDecl;
-  OldGenericParam: string;
+  VarInfo: TBorrowVarInfo;
+  OldGenericParam, BorrowOrigin: string;
 begin
   OldGenericParam := FCurrentGenericParam;
   FCurrentGenericParam := Func.GenericParam;
@@ -1163,7 +1769,10 @@ begin
     for I := 0 to Func.Params.Count - 1 do
     begin
       Param := TASTParam(Func.Params[I]);
-      FCurrentScope.AddVar(Param.Name, Param.TypeName, vsOwned, Param.Line, Param.Col, IsPrimitiveType(Param.TypeName));
+      FCurrentScope.AddVar(Param.Name, Param.TypeName, vsOwned, Param.Line, Param.Col,
+        IsPrimitiveType(Param.TypeName),
+        not (Param.Ownership in [owBorrow, owMutBorrow, owOut]),
+        Param.Ownership in [owMutBorrow, owOut]);
     end;
 
     // Extern functions have no statement body
@@ -1174,16 +1783,27 @@ begin
     for I := 0 to Func.LocalVars.Count - 1 do
     begin
       VarDecl := TASTVarDecl(Func.LocalVars[I]);
+      BorrowOrigin := '';
       if Assigned(VarDecl.InitialExpr) then
+      begin
         CheckExpr(VarDecl.InitialExpr, accRead);
-      FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName));
+        BorrowOrigin := GetExprLocalBorrowOrigin(VarDecl.InitialExpr);
+      end;
+      FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False);
+      if BorrowOrigin <> '' then
+      begin
+        VarInfo := FCurrentScope.ResolveLocal(VarDecl.Name);
+        if Assigned(VarInfo) then
+          VarInfo.BorrowedFromLocal := BorrowOrigin;
+      end;
     end;
 
     // Body statements
     for I := 0 to Func.Body.Count - 1 do
     begin
       try
-        CheckStmt(TASTStmt(Func.Body[I]));
+        if CheckStmtFlow(TASTStmt(Func.Body[I])) then
+          Break;
       except
         on E: EDelSafeBorrowError do
         begin
@@ -1222,13 +1842,14 @@ begin
           end;
         end;
       end;
-      FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName));
+      FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False);
     end;
 
     for I := 0 to Prog.Body.Count - 1 do
     begin
       try
-        CheckStmt(TASTStmt(Prog.Body[I]));
+        if CheckStmtFlow(TASTStmt(Prog.Body[I])) then
+          Break;
       except
         on E: EDelSafeBorrowError do
         begin
@@ -1270,7 +1891,7 @@ begin
           end;
         end;
       end;
-      FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName));
+      FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), False, False);
     end;
 
     for I := 0 to AModule.Functions.Count - 1 do

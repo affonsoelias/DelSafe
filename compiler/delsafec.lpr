@@ -13,6 +13,7 @@ uDelSafeParser,
 uDelSafeSymbols,
 uDelSafeTypeChecker,
 uDelSafeBorrowChecker,
+uDelSafeLowering,
 uDelSafeEmitterPascal,
 uDelSafeEmitterC,
 uDelSafeToolchain,
@@ -1435,6 +1436,7 @@ Var
   Parser: TDelSafeParser;
   TypeChecker: TDelSafeTypeChecker;
   BorrowChecker: TDelSafeBorrowChecker;
+  Lowering: TDelSafeLowering;
   Optimizer: TDelSafeOptimizer;
   ModuleNode: TASTModule;
   GenDir, IntermediateFile, FinalExe: string;
@@ -1706,6 +1708,14 @@ If CheckOnly Then
       WriteLn('--check-only mode completed successfully.');
     Exit;
   End;
+
+// 3.25 Shared AST Lowering / Desugaring Pass (before Optimizer & both emitters)
+Lowering := TDelSafeLowering.Create;
+Try
+  Lowering.LowerModule(ModuleNode);
+Finally
+  Lowering.Free;
+End;
 
 // 3.5 AST Optimizations (Constant Folding & Dead Code Elimination)
 If RunOptimizer Or ReleaseMode Then
@@ -2220,6 +2230,7 @@ Var
   Parser: TDelSafeParser;
   TypeChecker: TDelSafeTypeChecker;
   BorrowChecker: TDelSafeBorrowChecker;
+  Lowering: TDelSafeLowering;
   ModuleNode: TASTModule;
   BaseProjDir, Dummy, TargetDir, FinalTargetFile, FinalHeaderFile, LpkPath, LpkPkgName: string;
   GeneratedCode, HeaderCode: string;
@@ -2321,6 +2332,13 @@ Begin
         raise EDelSafeDiagnosticBatch.Create(GlobalLastDiagnostics.CombinedMessage);
     Finally
       TypeChecker.Free;
+    End;
+
+    Lowering := TDelSafeLowering.Create;
+    Try
+      Lowering.LowerModule(ModuleNode);
+    Finally
+      Lowering.Free;
     End;
 
     HeaderCode := '';
@@ -2680,6 +2698,7 @@ Var
   Parser: TDelSafeParser;
   TypeChecker: TDelSafeTypeChecker;
   BorrowChecker: TDelSafeBorrowChecker;
+  Lowering: TDelSafeLowering;
   ModuleNode: TASTModule;
   EmitterPas: TDelSafeEmitterPascal;
   EmitterC: TDelSafeEmitterC;
@@ -2743,6 +2762,13 @@ Begin
       End;
     Finally
       TypeChecker.Free;
+    End;
+
+    Lowering := TDelSafeLowering.Create;
+    Try
+      Lowering.LowerModule(ModuleNode);
+    Finally
+      Lowering.Free;
     End;
 
     If TargetPascal Then
@@ -3515,6 +3541,7 @@ Var
   Visited, DepFiles, EffIncludes, EffCSources, EffLibDirs, EffLibs, EffCFlags, AutoLibs: TStringList;
   TypeChecker: TDelSafeTypeChecker;
   BorrowChecker: TDelSafeBorrowChecker;
+  Lowering: TDelSafeLowering;
   EmitterC: TDelSafeEmitterC;
   TargetFunc, CandFunc: TASTFunction;
   EntryKind: TFuzzEntryKind;
@@ -3656,6 +3683,13 @@ Begin
 
     // Ensure emitter retains entry function and does not synthesize a conflicting main()
     TargetFunc.IsExport := True;
+
+    Lowering := TDelSafeLowering.Create;
+    Try
+      Lowering.LowerModule(ModuleNode);
+    Finally
+      Lowering.Free;
+    End;
 
     EmitterC := TDelSafeEmitterC.Create;
     Try

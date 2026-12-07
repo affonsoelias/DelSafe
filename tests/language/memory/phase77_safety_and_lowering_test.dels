@@ -1,0 +1,233 @@
+module phase77_safety_and_lowering_test;
+
+type
+    Percent = 0..100;
+
+    Choice = enum
+        Alpha,
+        Beta
+    end enum;
+
+    DynIntArr = array of Int32;
+
+    OwnedPacket = record
+        code: Int32;
+        tag: String;
+    end record;
+
+    DropLog = record
+        count: Int32;
+        seq: Int32;
+    end record;
+
+    PtrDropLog = ^DropLog;
+
+    Guard = record
+        id: Int32;
+        log: PtrDropLog;
+    end record;
+
+    PtrGuard = ^Guard;
+
+impl Drop for Guard
+    procedure Drop(mut borrow self) is
+    begin
+        unsafe
+            self.log^.count := self.log^.count + 1;
+            self.log^.seq := (self.log^.seq * 10) + self.id;
+        end unsafe;
+    end Drop;
+end impl;
+
+function ConsumePacket(take pkt: OwnedPacket) return Int32 is
+begin
+    return pkt.code + 100;
+end ConsumePacket;
+
+// 1. Divergence-aware branch-sensitive move: moving inside an early-return branch
+function EarlyReturnMoveOk(flag: Bool; take pkt: OwnedPacket) return Int32 is
+begin
+    if flag then
+        return ConsumePacket(take pkt);
+    end if;
+    return pkt.code;
+end EarlyReturnMoveOk;
+
+// 2. Cross-arm match move: both arms may independently move the same variable
+function CrossArmMatchMove(c: Choice; take pkt: OwnedPacket) return Int32 is
+var
+    res: Int32;
+begin
+    res := 0;
+    match c do
+        case Choice.Alpha:
+            res := ConsumePacket(take pkt) + 1;
+        case Choice.Beta:
+            res := ConsumePacket(take pkt) + 2;
+    end match;
+    return res;
+end CrossArmMatchMove;
+
+// 3. Loop move followed immediately by unconditional break is sound
+function LoopMoveWithBreak(limit: Int32; take pkt: OwnedPacket) return Int32 is
+var
+    i, outVal: Int32;
+begin
+    i := 0;
+    outVal := -1;
+    while i < limit do
+        if i = 1 then
+            outVal := ConsumePacket(take pkt);
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    return outVal;
+end LoopMoveWithBreak;
+
+// 4. Returning a Span<Int32> derived from a `borrow` parameter is safe (non-local storage)
+function SliceBorrowedArray(borrow arr: DynIntArr) return Span<Int32> is
+begin
+    return SubSpan(SpanFromArray(arr), 1, 3);
+end SliceBorrowedArray;
+
+// 5. Static contracts + subranges proven cleanly on valid constants and subrange values
+function BoostScore(p: Percent; delta: Int32) return Int32 is
+contract
+    require
+        (p >= 0) and (delta >= 0);
+    ensure
+        result >= 0;
+begin
+    return (p as Int32) + delta;
+end BoostScore;
+
+// 6. Lowered Result '?' + defer + impl Drop + nested if/match expressions
+function StepChecked(v: Int32) return Result<Int32, Int32> is
+begin
+    if v < 0 then
+        return Err(-1);
+    end if;
+    return Ok(v * 2);
+end StepChecked;
+
+function ProcessPipeline(a, b: Int32; mut borrow trace: DropLog) return Result<Int32, Int32> is
+var
+    g1, g2: Guard;
+begin
+    unsafe
+        g1 := Guard(1, @trace);
+        g2 := Guard(2, @trace);
+    end unsafe;
+    defer trace.seq := (trace.seq * 10) + 9;
+    let x := StepChecked(a)?;
+    let y := StepChecked(b)?;
+    let adj := match (if x > y then 1 else 2) do
+        case 1 => x + 10;
+        case 2 => y + 20;
+        case _ => 0;
+    end match;
+    return Ok(adj);
+end ProcessPipeline;
+
+function SumOptionPair(a, b: Int32) return Option<Int32> is
+var
+    o1, o2: Option<Int32>;
+begin
+    if a >= 0 then o1 := Some(a); else o1 := None; end if;
+    if b >= 0 then o2 := Some(b); else o2 := None; end if;
+    let va := o1?;
+    let vb := o2?;
+    return Some(va + vb);
+end SumOptionPair;
+
+// 7. Lowered for..in over fixed array, dynamic array, and Span with continue/break + defer
+function SumCollectionsWithDefer(mut borrow log: Int32) return Int32 is
+var
+    fixedArr: array[4] of Int32;
+    dynArr: array of Int32;
+    sp: Span<Int32>;
+    total: Int32;
+begin
+    fixedArr := [10, 20, 30, 40];
+    SetLength(dynArr, 3);
+    dynArr[0] := 5;
+    dynArr[1] := 6;
+    dynArr[2] := 7;
+    sp := SpanFromArray(fixedArr);
+    total := 0;
+
+    for v in fixedArr do
+        defer log := log + 1;
+        if v = 20 then
+            continue;
+        end if;
+        if v = 40 then
+            break;
+        end if;
+        total := total + v;
+    end for;
+
+    for d in dynArr do
+        total := total + d;
+    end for;
+
+    for s in sp do
+        total := total + s;
+    end for;
+
+    return total;
+end SumCollectionsWithDefer;
+
+program Main;
+var
+    myArr: DynIntArr;
+    sp: Span<Int32>;
+    log: DropLog;
+    r1, r2: Result<Int32, Int32>;
+    optOk, optFail: Option<Int32>;
+    loopLog, loopTotal: Int32;
+    pct: Percent;
+begin
+    assert(EarlyReturnMoveOk(true, take OwnedPacket(5, "a")) = 105);
+    assert(EarlyReturnMoveOk(false, take OwnedPacket(5, "b")) = 5);
+    assert(CrossArmMatchMove(Choice.Alpha, take OwnedPacket(10, "c")) = 111);
+    assert(CrossArmMatchMove(Choice.Beta, take OwnedPacket(10, "d")) = 112);
+    assert(LoopMoveWithBreak(4, take OwnedPacket(7, "e")) = 107);
+
+    SetLength(myArr, 5);
+    myArr[0] := 1;
+    myArr[1] := 2;
+    myArr[2] := 3;
+    myArr[3] := 4;
+    myArr[4] := 5;
+    sp := SliceBorrowedArray(borrow myArr);
+    assert((sp.len = 3) and (sp[0] = 2) and (sp[2] = 4));
+
+    pct := 40;
+    assert(BoostScore(pct, 15) = 55);
+
+    log := DropLog(0, 0);
+    r1 := ProcessPipeline(3, 5, mut borrow log);
+    assert(r1.is_ok and (r1.value = 30));
+    // defer (9) runs, then g2 (2) and g1 (1) drop LIFO without double-drop
+    assert((log.count = 2) and (log.seq = 921));
+
+    log := DropLog(0, 0);
+    r2 := ProcessPipeline(3, -1, mut borrow log);
+    assert(r2.is_err and (r2.error = -1));
+    // Early '?' exit still runs defer (9) and g2 (2), g1 (1) exactly once
+    assert((log.count = 2) and (log.seq = 921));
+
+    optOk := SumOptionPair(11, 22);
+    optFail := SumOptionPair(11, -1);
+    assert(optOk.is_some and (optOk.value = 33));
+    assert(optFail.is_none);
+
+    loopLog := 0;
+    loopTotal := SumCollectionsWithDefer(mut borrow loopLog);
+    // fixedArr (10+30) + dynArr (5+6+7) + sp (10+20+30+40) = 40 + 18 + 100 = 158; all 4 loop visits run defer
+    assert((loopTotal = 158) and (loopLog = 4));
+
+    PrintLn("=== PHASE 77 TEST PASSED (FLOW BORROWS, LIFETIMES, STATIC PROOFS & SHARED LOWERING) ===");
+end phase77_safety_and_lowering_test.

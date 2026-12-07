@@ -88,6 +88,8 @@ type
   public
     Op: string;
     Expr: TASTExpr;
+    ResolvedType: string;
+    ResolvedMonadType: string;
     constructor Create(ALine, ACol: Integer; const AOp: string; AExpr: TASTExpr);
     destructor Destroy; override;
     function Dump(Indent: Integer = 0): string; override;
@@ -184,6 +186,7 @@ type
     Condition: TASTExpr;
     ThenExpr: TASTExpr;
     ElseExpr: TASTExpr;
+    ResolvedType: string;
     constructor Create(ALine, ACol: Integer; ACond, AThen, AElse: TASTExpr);
     destructor Destroy; override;
     function Dump(Indent: Integer = 0): string; override;
@@ -193,6 +196,7 @@ type
   public
     Expr: TASTExpr;
     Cases: TASTNodeList; // TASTMatchCase
+    ResolvedType: string;
     constructor Create(ALine, ACol: Integer; AExpr: TASTExpr);
     destructor Destroy; override;
     function Dump(Indent: Integer = 0): string; override;
@@ -268,6 +272,8 @@ type
     StartExpr: TASTExpr;
     EndExpr: TASTExpr;
     CollectionExpr: TASTExpr;
+    ResolvedCollType: string;
+    ResolvedElemType: string;
     IsDownTo: Boolean;
     Body: TASTNodeList;
     constructor Create(ALine, ACol: Integer; const AVarName: string; AStart, AEnd: TASTExpr; AIsDownTo: Boolean = False);
@@ -416,6 +422,7 @@ type
     HasExplicitType: Boolean;
     InitialExpr: TASTExpr;
     IsMutable: Boolean;
+    SkipAutoDrop: Boolean;
     ExpectedTupleArity: Integer;
     AlignBytes: Integer;
     SectionName: string;
@@ -859,6 +866,8 @@ begin
   inherited Create(ALine, ACol);
   Op := AOp;
   Expr := AExpr;
+  ResolvedType := '';
+  ResolvedMonadType := '';
 end;
 
 destructor TASTUnaryExpr.Destroy;
@@ -1102,6 +1111,7 @@ begin
   Condition := ACond;
   ThenExpr := AThen;
   ElseExpr := AElse;
+  ResolvedType := '';
 end;
 
 destructor TASTIfExpr.Destroy;
@@ -1127,6 +1137,7 @@ begin
   inherited Create(ALine, ACol);
   Expr := AExpr;
   Cases := TASTNodeList.Create;
+  ResolvedType := '';
 end;
 
 destructor TASTMatchExpr.Destroy;
@@ -1351,6 +1362,8 @@ begin
   StartExpr := AStart;
   EndExpr := AEnd;
   CollectionExpr := nil;
+  ResolvedCollType := '';
+  ResolvedElemType := '';
   IsDownTo := AIsDownTo;
   Body := TASTNodeList.Create;
 end;
@@ -1720,6 +1733,7 @@ begin
   HasExplicitType := ATypeName <> '';
   InitialExpr := AInit;
   IsMutable := AMut;
+  SkipAutoDrop := False;
   ExpectedTupleArity := 0;
   AlignBytes := 0;
   SectionName := '';
@@ -2366,7 +2380,12 @@ begin
   else if Node is TASTBinaryExpr then
     Exit(TASTBinaryExpr.Create(Node.Line, Node.Col, TASTExpr(CloneASTNode(TASTBinaryExpr(Node).Left)), TASTBinaryExpr(Node).Op, TASTExpr(CloneASTNode(TASTBinaryExpr(Node).Right))))
   else if Node is TASTUnaryExpr then
-    Exit(TASTUnaryExpr.Create(Node.Line, Node.Col, TASTUnaryExpr(Node).Op, TASTExpr(CloneASTNode(TASTUnaryExpr(Node).Expr))))
+  begin
+    Result := TASTUnaryExpr.Create(Node.Line, Node.Col, TASTUnaryExpr(Node).Op, TASTExpr(CloneASTNode(TASTUnaryExpr(Node).Expr)));
+    TASTUnaryExpr(Result).ResolvedType := TASTUnaryExpr(Node).ResolvedType;
+    TASTUnaryExpr(Result).ResolvedMonadType := TASTUnaryExpr(Node).ResolvedMonadType;
+    Exit;
+  end
   else if Node is TASTCastExpr then
     Exit(TASTCastExpr.Create(Node.Line, Node.Col, TASTExpr(CloneASTNode(TASTCastExpr(Node).Expr)), TASTCastExpr(Node).TargetType))
   else if Node is TASTAwaitExpr then
@@ -2434,13 +2453,18 @@ begin
     Exit;
   end
   else if Node is TASTIfExpr then
-    Exit(TASTIfExpr.Create(Node.Line, Node.Col,
+  begin
+    Result := TASTIfExpr.Create(Node.Line, Node.Col,
       TASTExpr(CloneASTNode(TASTIfExpr(Node).Condition)),
       TASTExpr(CloneASTNode(TASTIfExpr(Node).ThenExpr)),
-      TASTExpr(CloneASTNode(TASTIfExpr(Node).ElseExpr))))
+      TASTExpr(CloneASTNode(TASTIfExpr(Node).ElseExpr)));
+    TASTIfExpr(Result).ResolvedType := TASTIfExpr(Node).ResolvedType;
+    Exit;
+  end
   else if Node is TASTMatchExpr then
   begin
     Result := TASTMatchExpr.Create(Node.Line, Node.Col, TASTExpr(CloneASTNode(TASTMatchExpr(Node).Expr)));
+    TASTMatchExpr(Result).ResolvedType := TASTMatchExpr(Node).ResolvedType;
     for I := 0 to TASTMatchExpr(Node).Cases.Count - 1 do
       TASTMatchExpr(Result).Cases.Add(CloneASTNode(TASTMatchExpr(Node).Cases[I]));
     Exit;
@@ -2500,6 +2524,8 @@ begin
     if Assigned(TASTForStmt(Node).CollectionExpr) then
       TASTForStmt(Result).CollectionExpr := TASTExpr(CloneASTNode(TASTForStmt(Node).CollectionExpr));
     TASTForStmt(Result).ValVarName := TASTForStmt(Node).ValVarName;
+    TASTForStmt(Result).ResolvedCollType := TASTForStmt(Node).ResolvedCollType;
+    TASTForStmt(Result).ResolvedElemType := TASTForStmt(Node).ResolvedElemType;
     for I := 0 to TASTForStmt(Node).Body.Count - 1 do
       TASTForStmt(Result).Body.Add(CloneASTNode(TASTForStmt(Node).Body[I]));
     Exit;
@@ -2610,7 +2636,10 @@ begin
       InitNode := TASTExpr(CloneASTNode(TASTVarDecl(Node).InitialExpr));
     Result := TASTVarDecl.Create(Node.Line, Node.Col, TASTVarDecl(Node).Name, TASTVarDecl(Node).TypeName, InitNode, TASTVarDecl(Node).IsMutable);
     TASTVarDecl(Result).HasExplicitType := TASTVarDecl(Node).HasExplicitType;
+    TASTVarDecl(Result).SkipAutoDrop := TASTVarDecl(Node).SkipAutoDrop;
     TASTVarDecl(Result).ExpectedTupleArity := TASTVarDecl(Node).ExpectedTupleArity;
+    TASTVarDecl(Result).AlignBytes := TASTVarDecl(Node).AlignBytes;
+    TASTVarDecl(Result).SectionName := TASTVarDecl(Node).SectionName;
     Exit;
   end;
 

@@ -1,0 +1,22 @@
+// expect-error: E0310
+module borrow_return_local_ptr_fail;
+
+type
+    PtrInt = ^Int32;
+
+function BadLocalPtr return PtrInt is
+var
+    x: Int32;
+    p: PtrInt;
+begin
+    x := 42;
+    p := @x;
+    return p;
+end BadLocalPtr;
+
+program Main;
+var
+    q: PtrInt;
+begin
+    q := BadLocalPtr();
+end borrow_return_local_ptr_fail.

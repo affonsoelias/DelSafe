@@ -6,7 +6,7 @@ interface
 
 uses
   SysUtils, Classes,
-  uDelSafeAST;
+  uDelSafeAST, uDelSafeLowering;
 
 type
   TDelSafeEmitterC = class
@@ -6022,273 +6022,23 @@ begin
 end;
 
 function TDelSafeEmitterC.FindDropFunc(const ATypeName: string): TASTFunction;
-var
-  BaseT: string;
-  Fn: TASTFunction;
 begin
-  Result := nil;
-  BaseT := ResolveAliasType(ATypeName);
-  if BaseT = '' then Exit;
-  Fn := FindFunction(BaseT + '_Drop');
-  if Assigned(Fn) and (not Fn.IsExtern) and (Fn.GenericParams.Count = 0) and (Fn.GenericParam = '') and (Fn.Params.Count = 1) then
-    Result := Fn;
+  Result := LowerFindDropFunc(FModule, ATypeName);
 end;
 
 function TDelSafeEmitterC.RaiiExprUsesVar(Expr: TASTExpr; const AVarName: string): Boolean;
-var
-  I: Integer;
-  C: TASTCallExpr;
 begin
-  Result := False;
-  if not Assigned(Expr) then Exit;
-  if Expr is TASTIdentifierExpr then
-    Exit(SameText(TASTIdentifierExpr(Expr).Name, AVarName));
-  if Expr is TASTUnaryExpr then
-    Exit(RaiiExprUsesVar(TASTUnaryExpr(Expr).Expr, AVarName));
-  if Expr is TASTCastExpr then
-    Exit(RaiiExprUsesVar(TASTCastExpr(Expr).Expr, AVarName));
-  if Expr is TASTBinaryExpr then
-    Exit(RaiiExprUsesVar(TASTBinaryExpr(Expr).Left, AVarName) or RaiiExprUsesVar(TASTBinaryExpr(Expr).Right, AVarName));
-  if Expr is TASTMemberAccessExpr then
-    Exit(RaiiExprUsesVar(TASTMemberAccessExpr(Expr).Target, AVarName));
-  if Expr is TASTIndexExpr then
-  begin
-    if RaiiExprUsesVar(TASTIndexExpr(Expr).Target, AVarName) then Exit(True);
-    for I := 0 to TASTIndexExpr(Expr).Indices.Count - 1 do
-      if RaiiExprUsesVar(TASTExpr(TASTIndexExpr(Expr).Indices[I]), AVarName) then Exit(True);
-  end;
-  if Expr is TASTAwaitExpr then
-    Exit(RaiiExprUsesVar(TASTAwaitExpr(Expr).Expr, AVarName));
-  if Expr is TASTSpawnExpr then
-    Exit(RaiiExprUsesVar(TASTSpawnExpr(Expr).CallExpr, AVarName));
-  if Expr is TASTCallExpr then
-  begin
-    C := TASTCallExpr(Expr);
-    if Assigned(C.CalleeExpr) and RaiiExprUsesVar(C.CalleeExpr, AVarName) then Exit(True);
-    for I := 0 to C.Args.Count - 1 do
-      if RaiiExprUsesVar(TASTCallArg(C.Args[I]).Expr, AVarName) then Exit(True);
-  end;
-  if Expr is TASTTupleLiteralExpr then
-  begin
-    for I := 0 to TASTTupleLiteralExpr(Expr).Elements.Count - 1 do
-      if RaiiExprUsesVar(TASTExpr(TASTTupleLiteralExpr(Expr).Elements[I]), AVarName) then Exit(True);
-  end;
-  if Expr is TASTLambdaExpr then
-  begin
-    for I := 0 to TASTLambdaExpr(Expr).CaptureNames.Count - 1 do
-      if SameText(TASTLambdaExpr(Expr).CaptureNames[I], AVarName) then Exit(True);
-    if RaiiExprUsesVar(TASTLambdaExpr(Expr).BodyExpr, AVarName) then Exit(True);
-  end;
-  if Expr is TASTSetLiteralExpr then
-  begin
-    for I := 0 to TASTSetLiteralExpr(Expr).Elements.Count - 1 do
-      if RaiiExprUsesVar(TASTExpr(TASTSetLiteralExpr(Expr).Elements[I]), AVarName) then Exit(True);
-  end;
-  if Expr is TASTMapLiteralExpr then
-  begin
-    for I := 0 to TASTMapLiteralExpr(Expr).Keys.Count - 1 do
-      if RaiiExprUsesVar(TASTExpr(TASTMapLiteralExpr(Expr).Keys[I]), AVarName) or
-         RaiiExprUsesVar(TASTExpr(TASTMapLiteralExpr(Expr).Values[I]), AVarName) then Exit(True);
-  end;
-  if Expr is TASTIfExpr then
-    Exit(RaiiExprUsesVar(TASTIfExpr(Expr).Condition, AVarName) or
-         RaiiExprUsesVar(TASTIfExpr(Expr).ThenExpr, AVarName) or
-         RaiiExprUsesVar(TASTIfExpr(Expr).ElseExpr, AVarName));
-  if Expr is TASTMatchExpr then
-  begin
-    if RaiiExprUsesVar(TASTMatchExpr(Expr).Expr, AVarName) then Exit(True);
-    for I := 0 to TASTMatchExpr(Expr).Cases.Count - 1 do
-      if RaiiExprUsesVar(TASTMatchCase(TASTMatchExpr(Expr).Cases[I]).ValueExpr, AVarName) then Exit(True);
-  end;
+  Result := LowerRaiiExprUsesVar(Expr, AVarName);
 end;
 
 function TDelSafeEmitterC.IsNonBorrowArgCapture(Call: TASTCallExpr; ArgIdx: Integer): Boolean;
-var
-  Fn: TASTFunction;
 begin
-  if SameText(Call.Callee, 'PrintLn') or SameText(Call.Callee, 'Print') or SameText(Call.Callee, 'WriteLn') or SameText(Call.Callee, 'Assert') or
-     SameText(Call.Callee, 'Length') or SameText(Call.Callee, 'Count') or SameText(Call.Callee, 'Contains') or
-     SameText(Call.Callee, 'High') or SameText(Call.Callee, 'Low') or SameText(Call.Callee, 'Pop') or
-     SameText(Call.Callee, 'Clear') or SameText(Call.Callee, 'Remove') or SameText(Call.Callee, 'Delete') or
-     SameText(Call.Callee, 'Slice') or SameText(Call.Callee, 'SetLength') or SameText(Call.Callee, 'Free') or
-     SameText(Call.Callee, 'Dispose') or SameText(Call.Callee, 'Addr') or
-     SameText(Call.Callee, 'Split') or SameText(Call.Callee, 'Join') or SameText(Call.Callee, 'PadLeft') or
-     SameText(Call.Callee, 'PadRight') or SameText(Call.Callee, 'RepeatStr') or SameText(Call.Callee, 'StrToFloat') or
-     SameText(Call.Callee, 'TryStrToInt') or SameText(Call.Callee, 'TryStrToFloat') or SameText(Call.Callee, 'GetEnv') or
-     SameText(Call.Callee, 'SetEnv') or SameText(Call.Callee, 'ListDir') or SameText(Call.Callee, 'CopyFile') or
-     SameText(Call.Callee, 'RenameFile') then
-    Exit(False);
-  if SameText(Call.Callee, 'Push') then
-    Exit(ArgIdx = 1);
-  if SameText(Call.Callee, 'Insert') then
-    Exit(ArgIdx = 2);
-  if SameText(Call.Callee, 'Some') or SameText(Call.Callee, 'Ok') or SameText(Call.Callee, 'Err') or
-     SameText(Call.Callee, 'Box') then
-    Exit(True);
-  Fn := FindFunction(Call.Callee);
-  if Assigned(Fn) and (ArgIdx < Fn.Params.Count) then
-    Exit(not (TASTParam(Fn.Params[ArgIdx]).Ownership in [owBorrow, owMutBorrow, owOut]));
-  Result := True;
+  Result := LowerIsNonBorrowArgCapture(FModule, Call, ArgIdx);
 end;
 
 function TDelSafeEmitterC.IsVarEscapedInStmts(const AVarName: string; Stmts: TASTNodeList): Boolean;
-  function ExprCapturesDirectVar(Expr: TASTExpr): Boolean;
-  var
-    I: Integer;
-  begin
-    Result := False;
-    if not Assigned(Expr) then Exit;
-    if Expr is TASTIdentifierExpr then
-      Exit(SameText(TASTIdentifierExpr(Expr).Name, AVarName));
-    if Expr is TASTIfExpr then
-      Exit(ExprCapturesDirectVar(TASTIfExpr(Expr).ThenExpr) or
-           ExprCapturesDirectVar(TASTIfExpr(Expr).ElseExpr));
-    if Expr is TASTMatchExpr then
-      for I := 0 to TASTMatchExpr(Expr).Cases.Count - 1 do
-        if ExprCapturesDirectVar(TASTMatchCase(TASTMatchExpr(Expr).Cases[I]).ValueExpr) then Exit(True);
-  end;
-
-  function CheckExprEscape(Expr: TASTExpr): Boolean;
-  var
-    I: Integer;
-    C: TASTCallExpr;
-    U: TASTUnaryExpr;
-    Arg: TASTCallArg;
-  begin
-    Result := False;
-    if not Assigned(Expr) then Exit;
-    if Expr is TASTUnaryExpr then
-    begin
-      U := TASTUnaryExpr(Expr);
-      if (U.Op = '@') and RaiiExprUsesVar(U.Expr, AVarName) then Exit(True);
-      Exit(CheckExprEscape(U.Expr));
-    end;
-    if Expr is TASTCastExpr then
-      Exit(CheckExprEscape(TASTCastExpr(Expr).Expr));
-    if Expr is TASTBinaryExpr then
-      Exit(CheckExprEscape(TASTBinaryExpr(Expr).Left) or CheckExprEscape(TASTBinaryExpr(Expr).Right));
-    if Expr is TASTMemberAccessExpr then
-      Exit(CheckExprEscape(TASTMemberAccessExpr(Expr).Target));
-    if Expr is TASTIndexExpr then
-    begin
-      if CheckExprEscape(TASTIndexExpr(Expr).Target) then Exit(True);
-      for I := 0 to TASTIndexExpr(Expr).Indices.Count - 1 do
-        if CheckExprEscape(TASTExpr(TASTIndexExpr(Expr).Indices[I])) then Exit(True);
-    end;
-    if Expr is TASTCallExpr then
-    begin
-      C := TASTCallExpr(Expr);
-      for I := 0 to C.Args.Count - 1 do
-      begin
-        Arg := TASTCallArg(C.Args[I]);
-        if (Arg.Ownership = owTake) and ExprCapturesDirectVar(Arg.Expr) then Exit(True);
-        if (Arg.Expr is TASTIdentifierExpr) and SameText(TASTIdentifierExpr(Arg.Expr).Name, AVarName) then
-        begin
-          if IsNonBorrowArgCapture(C, I) then Exit(True);
-        end
-        else if CheckExprEscape(Arg.Expr) then
-          Exit(True);
-      end;
-    end;
-    if Expr is TASTSetLiteralExpr then
-    begin
-      for I := 0 to TASTSetLiteralExpr(Expr).Elements.Count - 1 do
-        if ExprCapturesDirectVar(TASTExpr(TASTSetLiteralExpr(Expr).Elements[I])) or
-           CheckExprEscape(TASTExpr(TASTSetLiteralExpr(Expr).Elements[I])) then Exit(True);
-    end;
-    if Expr is TASTMapLiteralExpr then
-    begin
-      for I := 0 to TASTMapLiteralExpr(Expr).Keys.Count - 1 do
-        if ExprCapturesDirectVar(TASTExpr(TASTMapLiteralExpr(Expr).Keys[I])) or
-           ExprCapturesDirectVar(TASTExpr(TASTMapLiteralExpr(Expr).Values[I])) or
-           CheckExprEscape(TASTExpr(TASTMapLiteralExpr(Expr).Keys[I])) or
-           CheckExprEscape(TASTExpr(TASTMapLiteralExpr(Expr).Values[I])) then Exit(True);
-    end;
-    if Expr is TASTIfExpr then
-      Exit(CheckExprEscape(TASTIfExpr(Expr).Condition) or
-           CheckExprEscape(TASTIfExpr(Expr).ThenExpr) or
-           CheckExprEscape(TASTIfExpr(Expr).ElseExpr));
-    if Expr is TASTMatchExpr then
-    begin
-      if CheckExprEscape(TASTMatchExpr(Expr).Expr) then Exit(True);
-      for I := 0 to TASTMatchExpr(Expr).Cases.Count - 1 do
-        if CheckExprEscape(TASTMatchCase(TASTMatchExpr(Expr).Cases[I]).ValueExpr) then Exit(True);
-    end;
-  end;
-var
-  I, J: Integer;
-  S: TASTStmt;
-  VD: TASTVarDecl;
 begin
-  Result := False;
-  if not Assigned(Stmts) then Exit;
-  for I := 0 to Stmts.Count - 1 do
-  begin
-    S := TASTStmt(Stmts[I]);
-    if S is TASTReturnStmt then
-    begin
-      if ExprCapturesDirectVar(TASTReturnStmt(S).Expr) or CheckExprEscape(TASTReturnStmt(S).Expr) then Exit(True);
-    end
-    else if S is TASTVarDeclStmt then
-    begin
-      for J := 0 to TASTVarDeclStmt(S).Decls.Count - 1 do
-      begin
-        VD := TASTVarDecl(TASTVarDeclStmt(S).Decls[J]);
-        if Assigned(VD.InitialExpr) and
-           (ExprCapturesDirectVar(VD.InitialExpr) or CheckExprEscape(VD.InitialExpr)) then Exit(True);
-      end;
-    end
-    else if S is TASTAssignStmt then
-    begin
-      if not ((TASTAssignStmt(S).Target is TASTIdentifierExpr) and
-              SameText(TASTIdentifierExpr(TASTAssignStmt(S).Target).Name, AVarName)) then
-      begin
-        if ExprCapturesDirectVar(TASTAssignStmt(S).Expr) or CheckExprEscape(TASTAssignStmt(S).Expr) then Exit(True);
-      end
-      else if CheckExprEscape(TASTAssignStmt(S).Expr) then
-        Exit(True);
-    end
-    else if S is TASTCallStmt then
-    begin
-      if CheckExprEscape(TASTCallStmt(S).CallExpr) then Exit(True);
-    end
-    else if S is TASTIfStmt then
-    begin
-      if CheckExprEscape(TASTIfStmt(S).Condition) or
-         IsVarEscapedInStmts(AVarName, TASTIfStmt(S).ThenBranch) or
-         IsVarEscapedInStmts(AVarName, TASTIfStmt(S).ElseBranch) then Exit(True);
-    end
-    else if S is TASTWhileStmt then
-    begin
-      if CheckExprEscape(TASTWhileStmt(S).Condition) or
-         IsVarEscapedInStmts(AVarName, TASTWhileStmt(S).Body) then Exit(True);
-    end
-    else if S is TASTForStmt then
-    begin
-      if CheckExprEscape(TASTForStmt(S).CollectionExpr) or
-         IsVarEscapedInStmts(AVarName, TASTForStmt(S).Body) then Exit(True);
-    end
-    else if S is TASTRepeatStmt then
-    begin
-      if IsVarEscapedInStmts(AVarName, TASTRepeatStmt(S).Body) or
-         CheckExprEscape(TASTRepeatStmt(S).Condition) then Exit(True);
-    end
-    else if S is TASTUnsafeStmt then
-    begin
-      if IsVarEscapedInStmts(AVarName, TASTUnsafeStmt(S).Body) then Exit(True);
-    end
-    else if S is TASTTryStmt then
-    begin
-      if IsVarEscapedInStmts(AVarName, TASTTryStmt(S).TryBody) or
-         IsVarEscapedInStmts(AVarName, TASTTryStmt(S).ExceptBody) then Exit(True);
-    end
-    else if S is TASTMatchStmt then
-    begin
-      if CheckExprEscape(TASTMatchStmt(S).Expr) then Exit(True);
-      for J := 0 to TASTMatchStmt(S).Cases.Count - 1 do
-        if IsVarEscapedInStmts(AVarName, TASTMatchCase(TASTMatchStmt(S).Cases[J]).Body) then Exit(True);
-    end;
-  end;
+  Result := LowerIsVarEscapedInStmts(FModule, AVarName, Stmts);
 end;
 
 procedure TDelSafeEmitterC.RegisterRaiiVar(const AVarName, ATypeName: string; ScopeStmts: TASTNodeList);
@@ -6738,7 +6488,8 @@ begin
         EmitLocalVarDecl(VD, FProgramBlock.Body)
       else
         EmitLocalVarDecl(VD, nil);
-      RegisterRaiiVar(VD.Name, VD.TypeName, FCurrentScopeList);
+      if not VD.SkipAutoDrop then
+        RegisterRaiiVar(VD.Name, VD.TypeName, FCurrentScopeList);
     end;
   end
   else if Stmt is TASTAssignStmt then
@@ -7985,7 +7736,8 @@ begin
   FCurrentScopeList := Func.Body;
   FTryDepth := 0;
   for I := 0 to Func.LocalVars.Count - 1 do
-    RegisterRaiiVar(TASTVarDecl(Func.LocalVars[I]).Name, TASTVarDecl(Func.LocalVars[I]).TypeName, Func.Body);
+    if not TASTVarDecl(Func.LocalVars[I]).SkipAutoDrop then
+      RegisterRaiiVar(TASTVarDecl(Func.LocalVars[I]).Name, TASTVarDecl(Func.LocalVars[I]).TypeName, Func.Body);
   EmitStmtList(Func.Body);
   FActiveDefers.Clear;
 
@@ -8096,7 +7848,8 @@ begin
   FCurrentScopeList := Prog.Body;
   FTryDepth := 0;
   for I := 0 to Prog.LocalVars.Count - 1 do
-    RegisterRaiiVar(TASTVarDecl(Prog.LocalVars[I]).Name, TASTVarDecl(Prog.LocalVars[I]).TypeName, Prog.Body);
+    if not TASTVarDecl(Prog.LocalVars[I]).SkipAutoDrop then
+      RegisterRaiiVar(TASTVarDecl(Prog.LocalVars[I]).Name, TASTVarDecl(Prog.LocalVars[I]).TypeName, Prog.Body);
   EmitStmtList(Prog.Body);
   FActiveDefers.Clear;
   if (Prog.Body.Count = 0) or not (Prog.Body[Prog.Body.Count - 1] is TASTReturnStmt) then

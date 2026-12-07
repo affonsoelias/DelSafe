@@ -1,0 +1,19 @@
+// expect-error: E0310
+module borrow_return_local_span_fail;
+
+function BadLocalSpan return Span<Int32> is
+var
+    buf: array[4] of Int32;
+begin
+    buf[0] := 10;
+    buf[1] := 20;
+    return SpanFromArray(buf);
+end BadLocalSpan;
+
+program Main;
+var
+    s: Span<Int32>;
+begin
+    s := BadLocalSpan();
+    PrintLn("%d", s.len);
+end borrow_return_local_span_fail.

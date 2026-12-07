@@ -1481,8 +1481,16 @@ begin
       'The call or type instantiation provided fewer or more arguments than declared.'
   else if C = 'E0133' then
     Result :=
-      'E0133: Contract Violation or Missing Safety Invariant' + LineEnding + LineEnding +
-      'Preconditions/postconditions (`require`/`ensure`) must evaluate to Bool.'
+      'E0133: Compile-Time Contract or Subrange Invariant Violation' + LineEnding + LineEnding +
+      'Preconditions/postconditions (`require`/`ensure`) must evaluate to Bool, and statically provable constant/subrange violations fail at compile time.' + LineEnding + LineEnding +
+      'Common causes:' + LineEnding +
+      '  - Calling a function with constant arguments that violate its `contract require` clause' + LineEnding +
+      '  - Returning a constant expression that violates the function''s `contract ensure` postcondition' + LineEnding +
+      '  - Assigning or passing a constant/interval outside a declared subrange type (`0..100`)' + LineEnding + LineEnding +
+      'Fixed example:' + LineEnding +
+      '  function ClampPercent(v: Int32) return Int32 is' + LineEnding +
+      '  contract require (v >= 0) and (v <= 100); ensure result >= 0;' + LineEnding +
+      '  begin return v; end ClampPercent;'
   else if C = 'E0282' then
     Result :=
       'E0282: Type Annotation Needed' + LineEnding + LineEnding +
@@ -1501,8 +1509,15 @@ begin
       '  var s: String := CStrToString(c_ptr);'
   else if (C = 'E0309') or (C = 'E0310') then
     Result :=
-      C + ': Lifetime or Return Borrowing Violation' + LineEnding + LineEnding +
-      'Ensure referenced/borrowed values outlive the scope in which they are returned or stored.'
+      C + ': Lifetime or Returned Borrow Violation' + LineEnding + LineEnding +
+      'A borrowed reference, pointer (`@localVar`), `Span<T>`, or `CStr` derived from a local stack variable cannot be returned from a function or assigned to a module global / `mut borrow` out-parameter because it would dangle after the local scope ends.' + LineEnding + LineEnding +
+      'Failing example:' + LineEnding +
+      '  function BadSpan() return Span<Int32> is' + LineEnding +
+      '  var buf: array[4] of Int32;' + LineEnding +
+      '  begin return SpanFromArray(buf); end BadSpan; // E0310!' + LineEnding + LineEnding +
+      'Fixed example:' + LineEnding +
+      '  function SliceParam(borrow buf: array[4] of Int32) return Span<Int32> is' + LineEnding +
+      '  begin return SpanFromArray(buf); end SliceParam;'
   else if C = 'E0312' then
     Result :=
       'E0312: Operation Requires "unsafe" Block' + LineEnding + LineEnding +
@@ -1587,7 +1602,7 @@ begin
     '  E0053  Trait / interface method signature mismatch' + LineEnding +
     '  E0061  Wrong number of function arguments' + LineEnding +
     '  E0107  Wrong number of generic type arguments' + LineEnding +
-    '  E0133  Contract expression violation' + LineEnding +
+    '  E0133  Contract or static subrange violation' + LineEnding +
     '  E0277  Trait bound not satisfied' + LineEnding +
     '  E0282  Type annotation needed' + LineEnding +
     '  E0301  Invalid control flow (break/continue outside loop)' + LineEnding +

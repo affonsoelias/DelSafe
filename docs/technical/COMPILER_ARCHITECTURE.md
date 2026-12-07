@@ -20,13 +20,16 @@ The official DelSafe compiler (`delsafec`) is implemented in **Free Pascal** as 
   [ 3. Symbol Table & Type Checker ] ------------> Validates Scopes, Types & Exhaustiveness
            |                                        (uDelSafeSymbols, uDelSafeTypeChecker)
            v
-  [ 4. Ownership Analyzer (Borrow Checker) ] ----> Enforces Ownership, Disjoint Fields & RAII Drop
+  [ 4. Ownership Analyzer (Borrow Checker) ] ----> Branch Flow, Lifetimes & Ownership
            |                                        (uDelSafeBorrowChecker)
            v
-  [ 5. AST Optimizer & Incremental Cache ] ------> Constant Folding / DCE (uDelSafeOptimizer)
+  [ 5. Shared AST Lowering Pass ] ---------------> Desugars if/match-expr, '?', for..in, defer & Drop
+           |                                        (uDelSafeLowering)
+           v
+  [ 6. AST Optimizer & Incremental Cache ] ------> Constant Folding / DCE (uDelSafeOptimizer)
            |                                        + SHA-256 Graph Cache (uDelSafeIncremental)
            v
-  [ 6. Code Emitters & Toolchain (uDelSafeToolchain) ]
+  [ 7. Code Emitters & Toolchain (uDelSafeToolchain) ]
            |-- Option A (Default): Object Pascal Emitter (uDelSafeEmitterPascal) -> FPC / Pas2JS
            '-- Option B (--target=c/wasm): C99 Emitter (uDelSafeEmitterC) -------> GCC / Clang
 ```
@@ -42,7 +45,8 @@ The official DelSafe compiler (`delsafec`) is implemented in **Free Pascal** as 
 - **`uDelSafeParser.pas`**: Hand-written recursive-descent parser for Units (`interface`/`implementation`), generics, tuples, lambdas, `match` guards, contracts, and mandatory typed `end <construct>;` closers, including trailing attribute forwarding across `const`/`type` sections.
 - **`uDelSafeCfg.pas`** & **`uDelSafeDerives.pas`**: `@cfg(...)` inactive AST branch pruning (including `@cfg(freestanding)`, `@cfg(hosted)`, `@cfg(profile = "...")`, and `@cfg(os/target_os/arch/target_arch/macos)` for cross-compilation) and automatic `[derive(Debug, JSON, Clone, Equals)]` code synthesis.
 - **`uDelSafeSymbols.pas`** & **`uDelSafeTypeChecker.pas`**: Lexical symbol tables, strict typing (`CChar`..`CULong`, strict `E0425` typed-`extern` enforcement, `CStr`/`String` isolation, C variadics), `let` immutability, monomorphization, UFCS resolution, `match` exhaustiveness checking, and `--freestanding` semantic enforcement (`E0950`).
-- **`uDelSafeBorrowChecker.pas`**: Static ownership analyzer tracking `vsOwned`, `vsMoved`, `vsBorrowedShared`, `vsBorrowedMut`, disjoint field borrows, partial moves, and LIFO RAII `Drop` emission (`E0382`, `E0502`).
+- **`uDelSafeBorrowChecker.pas`**: Static ownership analyzer with branch-sensitive snapshot flow and divergence tracking (`if`/`match`/`try`/loops), loop-iteration move soundness (`E0382`), disjoint field borrows, returned/escaping local borrow lifetime verification (`E0310`), and borrow conflict detection (`E0499`/`E0502`/`E0505`).
+- **`uDelSafeLowering.pas`**: Shared post-borrow-check AST desugaring pass factoring `TASTIfExpr`, `TASTMatchExpr`, statement-level `?`, 1-D array/`Span<T>` `for..in` loops, LIFO `TASTDeferStmt` splicing, explicit `impl Drop` lowering (`SkipAutoDrop` double-drop guard), and shared RAII/escape analysis ahead of both emitters.
 - **`uDelSafeDiagnostics.pas`** & **`uDelSafeJSONDiag.pas`**: Multi-error recovery (`TDiagnosticsBag`), Rust-grade ANSI multi-span source snippet renderer, Levenshtein `"did you mean"` hints, built-in `delsafec --explain` manual, `delsafec fix` `MachineApplicable` edits, and `--emit-json-diag` `v2.0` structured JSON output.
 
 ### Optimization, Caching & Code Generation

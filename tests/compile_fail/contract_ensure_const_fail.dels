@@ -1,0 +1,15 @@
+// expect-error: E0133
+module contract_ensure_const_fail;
+
+function AlwaysTenOrMore return Int32 is
+contract
+    ensure
+        result >= 10;
+begin
+    return 4;
+end AlwaysTenOrMore;
+
+program Main;
+begin
+    PrintLn("%d", AlwaysTenOrMore());
+end contract_ensure_const_fail.

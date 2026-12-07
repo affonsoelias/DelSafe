@@ -1,0 +1,31 @@
+// expect-error: E0382
+module borrow_conditional_move_fail;
+
+type
+    Payload = record
+        id: Int32;
+        tag: String;
+    end record;
+
+procedure Consume(take p: Payload) is
+begin
+    PrintLn("%d", p.id);
+end Consume;
+
+function CheckIt(flag: Bool; take p: Payload) return Int32 is
+begin
+    if flag then
+        Consume(take p);
+    else
+        PrintLn("kept: %d", p.id);
+    end if;
+    return p.id;
+end CheckIt;
+
+program Main;
+var
+    x: Payload;
+begin
+    x := Payload(7, "cond");
+    PrintLn("%d", CheckIt(true, take x));
+end borrow_conditional_move_fail.

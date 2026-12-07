@@ -11,6 +11,24 @@ uses
   uDelSafeDiagnostics;
 
 type
+  TIntInterval = record
+    HasBounds: Boolean;
+    MinVal: Int64;
+    MaxVal: Int64;
+  end;
+
+  TConstBinding = record
+    Name: string;
+    IsKnown: Boolean;
+    IsBool: Boolean;
+    IntVal: Int64;
+    BoolVal: Boolean;
+    HasInterval: Boolean;
+    MinVal: Int64;
+    MaxVal: Int64;
+  end;
+  TConstBindingArray = array of TConstBinding;
+
   PTraitImplInfo = ^TTraitImplInfo;
   TTraitImplInfo = record
     TargetType: string;
@@ -125,6 +143,13 @@ type
     procedure SubstituteGenericInStmts(Stmts: TASTNodeList; GenericParams, ConcreteArgs: TStringList);
     function HasForeignImports: Boolean;
     procedure CheckVisibility(AIsPublic: Boolean; const ASrcMod, ASymName: string; ALine, ACol: Integer);
+    function TryParseSubrangeBound(const S: string; out Val: Int64): Boolean;
+    function TryGetTypeInterval(const AType: string; out Iv: TIntInterval): Boolean;
+    function TryEvalConstInt(Expr: TASTExpr; out Val: Int64; const Bindings: TConstBindingArray; Depth: Integer = 0): Boolean;
+    function TryEvalIntInterval(Expr: TASTExpr; out Iv: TIntInterval; const Bindings: TConstBindingArray; Depth: Integer = 0): Boolean;
+    function TryEvalConstBool(Expr: TASTExpr; out Val: Boolean; const Bindings: TConstBindingArray; Depth: Integer = 0): Boolean;
+    procedure CheckSubrangeBounds(const TargetType: string; Expr: TASTExpr; ALine, ACol: Integer);
+    function FinalizeResolvedExprType(const AType: string): string;
     function IsModulePrefix(const APrefix: string; out AModName: string): Boolean;
     function IsPascalUnitPrefix(const APrefix: string; out AUnitName: string): Boolean;
     function MatchesModuleName(const AImpName, ASrcMod: string): Boolean;
@@ -206,6 +231,509 @@ begin
     end;
   end;
   FDiagnostics.Add(BuildEnrichedDiagnostic(E.Code, E.Message, ErrFile, SrcText, E.Line, E.Col, 0, 0, FModule, FSymbols));
+end;
+
+function TDelSafeTypeChecker.FinalizeResolvedExprType(const AType: string): string;
+begin
+  Result := NormalizeTypeName(AType);
+  if Result = 'IntLiteral' then
+    Result := 'Int32'
+  else if Result = 'FloatLiteral' then
+    Result := 'Float64';
+end;
+
+function TDelSafeTypeChecker.TryParseSubrangeBound(const S: string; out Val: Int64): Boolean;
+var
+  Clean, BinDigits: string;
+  I: Integer;
+begin
+  Val := 0;
+  Clean := Trim(S);
+  if Clean = '' then Exit(False);
+  if (Length(Clean) = 3) and (Clean[1] = '''') and (Clean[3] = '''') then
+  begin
+    Val := Ord(Clean[2]);
+    Exit(True);
+  end;
+  Clean := StringReplace(Clean, '_', '', [rfReplaceAll]);
+  if (Length(Clean) > 2) and ((Copy(Clean, 1, 2) = '0x') or (Copy(Clean, 1, 2) = '0X')) then
+    Clean := '$' + Copy(Clean, 3, Length(Clean))
+  else if (Length(Clean) > 2) and ((Copy(Clean, 1, 2) = '0b') or (Copy(Clean, 1, 2) = '0B')) then
+  begin
+    BinDigits := Copy(Clean, 3, Length(Clean));
+    if BinDigits = '' then Exit(False);
+    Val := 0;
+    for I := 1 to Length(BinDigits) do
+    begin
+      if (BinDigits[I] <> '0') and (BinDigits[I] <> '1') then Exit(False);
+      if Val > (High(Int64) - 1) div 2 then Exit(False);
+      Val := (Val shl 1) + (Ord(BinDigits[I]) - Ord('0'));
+    end;
+    Exit(True);
+  end;
+  Result := TryStrToInt64(Clean, Val);
+end;
+
+function TDelSafeTypeChecker.TryGetTypeInterval(const AType: string; out Iv: TIntInterval): Boolean;
+var
+  T: string;
+  Sym: TSymbol;
+  SubR: TASTSubrangeDecl;
+  LowV, HighV: Int64;
+begin
+  Iv.HasBounds := False;
+  Iv.MinVal := 0;
+  Iv.MaxVal := 0;
+  T := NormalizeTypeName(ResolveAliasType(AType));
+  if T = '' then Exit(False);
+
+  Sym := FSymbols.ResolveTypeSymbol(T);
+  if Assigned(Sym) and (Sym.Node is TASTSubrangeDecl) then
+  begin
+    SubR := TASTSubrangeDecl(Sym.Node);
+    if TryParseSubrangeBound(SubR.LowBound, LowV) and TryParseSubrangeBound(SubR.HighBound, HighV) then
+    begin
+      Iv.HasBounds := True;
+      Iv.MinVal := LowV;
+      Iv.MaxVal := HighV;
+      Exit(True);
+    end;
+  end;
+
+  if T = 'Int8' then begin Iv.HasBounds := True; Iv.MinVal := -128; Iv.MaxVal := 127; Exit(True); end;
+  if T = 'UInt8' then begin Iv.HasBounds := True; Iv.MinVal := 0; Iv.MaxVal := 255; Exit(True); end;
+  if T = 'Int16' then begin Iv.HasBounds := True; Iv.MinVal := -32768; Iv.MaxVal := 32767; Exit(True); end;
+  if T = 'UInt16' then begin Iv.HasBounds := True; Iv.MinVal := 0; Iv.MaxVal := 65535; Exit(True); end;
+  if T = 'UInt32' then begin Iv.HasBounds := True; Iv.MinVal := 0; Iv.MaxVal := 4294967295; Exit(True); end;
+  Result := False;
+end;
+
+function TDelSafeTypeChecker.TryEvalConstInt(Expr: TASTExpr; out Val: Int64; const Bindings: TConstBindingArray; Depth: Integer): Boolean;
+var
+  Lit: TASTLiteralExpr;
+  Id: TASTIdentifierExpr;
+  Un: TASTUnaryExpr;
+  Bin: TASTBinaryExpr;
+  Cast: TASTCastExpr;
+  Sym: TSymbol;
+  I: Integer;
+  LVal, RVal: Int64;
+  Tgt: string;
+begin
+  Result := False;
+  Val := 0;
+  if (not Assigned(Expr)) or (Depth > 16) then Exit(False);
+
+  if Expr is TASTLiteralExpr then
+  begin
+    Lit := TASTLiteralExpr(Expr);
+    if Lit.Kind = lkInt then
+      Exit(TryParseSubrangeBound(Lit.Value, Val))
+    else if (Lit.Kind = lkChar) and (Length(Lit.Value) >= 1) then
+    begin
+      Val := Ord(Lit.Value[1]);
+      Exit(True);
+    end;
+    Exit(False);
+  end;
+
+  if Expr is TASTIdentifierExpr then
+  begin
+    Id := TASTIdentifierExpr(Expr);
+    for I := 0 to High(Bindings) do
+    begin
+      if SameText(Bindings[I].Name, Id.Name) then
+      begin
+        if Bindings[I].IsKnown and (not Bindings[I].IsBool) then
+        begin
+          Val := Bindings[I].IntVal;
+          Exit(True);
+        end;
+        Exit(False);
+      end;
+    end;
+    Sym := FSymbols.Resolve(Id.Name);
+    if Assigned(Sym) and (Sym.Kind = skConstant) and Assigned(Sym.Node) and (Sym.Node is TASTConstDecl) and
+       Assigned(TASTConstDecl(Sym.Node).ValueExpr) then
+      Exit(TryEvalConstInt(TASTConstDecl(Sym.Node).ValueExpr, Val, Bindings, Depth + 1));
+    Exit(False);
+  end;
+
+  if Expr is TASTUnaryExpr then
+  begin
+    Un := TASTUnaryExpr(Expr);
+    if Un.Op = '-' then
+    begin
+      if TryEvalConstInt(Un.Expr, LVal, Bindings, Depth + 1) and (LVal > Low(Int64)) then
+      begin
+        Val := -LVal;
+        Exit(True);
+      end;
+    end
+    else if Un.Op = '+' then
+      Exit(TryEvalConstInt(Un.Expr, Val, Bindings, Depth + 1))
+    else if SameText(Un.Op, 'not') then
+    begin
+      if TryEvalConstInt(Un.Expr, LVal, Bindings, Depth + 1) then
+      begin
+        Val := not LVal;
+        Exit(True);
+      end;
+    end;
+    Exit(False);
+  end;
+
+  if Expr is TASTCastExpr then
+  begin
+    Cast := TASTCastExpr(Expr);
+    Tgt := NormalizeTypeName(ResolveAliasType(Cast.TargetType));
+    if IsIntegerType(Tgt) then
+      Exit(TryEvalConstInt(Cast.Expr, Val, Bindings, Depth + 1));
+    Exit(False);
+  end;
+
+  if Expr is TASTBinaryExpr then
+  begin
+    Bin := TASTBinaryExpr(Expr);
+    if (not TryEvalConstInt(Bin.Left, LVal, Bindings, Depth + 1)) or
+       (not TryEvalConstInt(Bin.Right, RVal, Bindings, Depth + 1)) then
+      Exit(False);
+    if Bin.Op = '+' then
+    begin
+      if ((RVal > 0) and (LVal > High(Int64) - RVal)) or ((RVal < 0) and (LVal < Low(Int64) - RVal)) then
+        Exit(False);
+      Val := LVal + RVal;
+      Exit(True);
+    end
+    else if Bin.Op = '-' then
+    begin
+      if ((RVal < 0) and (LVal > High(Int64) + RVal)) or ((RVal > 0) and (LVal < Low(Int64) + RVal)) then
+        Exit(False);
+      Val := LVal - RVal;
+      Exit(True);
+    end
+    else if Bin.Op = '*' then
+    begin
+      if (LVal <> 0) and (RVal <> 0) and (Abs(LVal) > (High(Int64) div 2) div Abs(RVal)) then
+        Exit(False);
+      Val := LVal * RVal;
+      Exit(True);
+    end
+    else if SameText(Bin.Op, 'div') then
+    begin
+      if (RVal = 0) or ((LVal = Low(Int64)) and (RVal = -1)) then Exit(False);
+      Val := LVal div RVal;
+      Exit(True);
+    end
+    else if SameText(Bin.Op, 'mod') or (Bin.Op = '%') then
+    begin
+      if (RVal = 0) or ((LVal = Low(Int64)) and (RVal = -1)) then Exit(False);
+      Val := LVal mod RVal;
+      Exit(True);
+    end
+    else if SameText(Bin.Op, 'shl') then
+    begin
+      if (RVal < 0) or (RVal >= 63) then Exit(False);
+      Val := LVal shl RVal;
+      Exit(True);
+    end
+    else if SameText(Bin.Op, 'shr') then
+    begin
+      if (RVal < 0) or (RVal >= 63) then Exit(False);
+      Val := LVal shr RVal;
+      Exit(True);
+    end
+    else if SameText(Bin.Op, 'and') then
+    begin
+      Val := LVal and RVal;
+      Exit(True);
+    end
+    else if SameText(Bin.Op, 'or') then
+    begin
+      Val := LVal or RVal;
+      Exit(True);
+    end
+    else if SameText(Bin.Op, 'xor') then
+    begin
+      Val := LVal xor RVal;
+      Exit(True);
+    end;
+  end;
+  Result := False;
+end;
+
+function TDelSafeTypeChecker.TryEvalIntInterval(Expr: TASTExpr; out Iv: TIntInterval; const Bindings: TConstBindingArray; Depth: Integer): Boolean;
+var
+  ExactVal: Int64;
+  Id: TASTIdentifierExpr;
+  Sym: TSymbol;
+  Bin: TASTBinaryExpr;
+  IvL, IvR: TIntInterval;
+  I: Integer;
+begin
+  Iv.HasBounds := False;
+  Iv.MinVal := 0;
+  Iv.MaxVal := 0;
+  if (not Assigned(Expr)) or (Depth > 16) then Exit(False);
+
+  if TryEvalConstInt(Expr, ExactVal, Bindings, Depth) then
+  begin
+    Iv.HasBounds := True;
+    Iv.MinVal := ExactVal;
+    Iv.MaxVal := ExactVal;
+    Exit(True);
+  end;
+
+  if Expr is TASTIdentifierExpr then
+  begin
+    Id := TASTIdentifierExpr(Expr);
+    for I := 0 to High(Bindings) do
+    begin
+      if SameText(Bindings[I].Name, Id.Name) then
+      begin
+        if Bindings[I].HasInterval then
+        begin
+          Iv.HasBounds := True;
+          Iv.MinVal := Bindings[I].MinVal;
+          Iv.MaxVal := Bindings[I].MaxVal;
+          Exit(True);
+        end;
+        Exit(False);
+      end;
+    end;
+    Sym := FSymbols.Resolve(Id.Name);
+    if Assigned(Sym) and ((Sym.Kind = skVariable) or (Sym.Kind = skConstant)) then
+      Exit(TryGetTypeInterval(Sym.TypeName, Iv));
+    Exit(False);
+  end;
+
+  if Expr is TASTBinaryExpr then
+  begin
+    Bin := TASTBinaryExpr(Expr);
+    if (Bin.Op = '+') or (Bin.Op = '-') then
+    begin
+      if TryEvalIntInterval(Bin.Left, IvL, Bindings, Depth + 1) and
+         TryEvalIntInterval(Bin.Right, IvR, Bindings, Depth + 1) and
+         IvL.HasBounds and IvR.HasBounds then
+      begin
+        if Bin.Op = '+' then
+        begin
+          if (Abs(IvL.MinVal) > 1000000000000000) or (Abs(IvR.MinVal) > 1000000000000000) or
+             (Abs(IvL.MaxVal) > 1000000000000000) or (Abs(IvR.MaxVal) > 1000000000000000) then
+            Exit(False);
+          Iv.HasBounds := True;
+          Iv.MinVal := IvL.MinVal + IvR.MinVal;
+          Iv.MaxVal := IvL.MaxVal + IvR.MaxVal;
+          Exit(True);
+        end
+        else
+        begin
+          if (Abs(IvL.MinVal) > 1000000000000000) or (Abs(IvR.MinVal) > 1000000000000000) or
+             (Abs(IvL.MaxVal) > 1000000000000000) or (Abs(IvR.MaxVal) > 1000000000000000) then
+            Exit(False);
+          Iv.HasBounds := True;
+          Iv.MinVal := IvL.MinVal - IvR.MaxVal;
+          Iv.MaxVal := IvL.MaxVal - IvR.MinVal;
+          Exit(True);
+        end;
+      end;
+    end;
+  end;
+  Result := False;
+end;
+
+function TDelSafeTypeChecker.TryEvalConstBool(Expr: TASTExpr; out Val: Boolean; const Bindings: TConstBindingArray; Depth: Integer): Boolean;
+var
+  Lit: TASTLiteralExpr;
+  Id: TASTIdentifierExpr;
+  Un: TASTUnaryExpr;
+  Bin: TASTBinaryExpr;
+  Sym: TSymbol;
+  I: Integer;
+  HasL, HasR, LB, RB: Boolean;
+  LI, RI: Int64;
+  IvL, IvR: TIntInterval;
+begin
+  Val := False;
+  if (not Assigned(Expr)) or (Depth > 16) then Exit(False);
+
+  if Expr is TASTLiteralExpr then
+  begin
+    Lit := TASTLiteralExpr(Expr);
+    if Lit.Kind = lkBool then
+    begin
+      if SameText(Lit.Value, 'true') then begin Val := True; Exit(True); end;
+      if SameText(Lit.Value, 'false') then begin Val := False; Exit(True); end;
+    end;
+    Exit(False);
+  end;
+
+  if Expr is TASTIdentifierExpr then
+  begin
+    Id := TASTIdentifierExpr(Expr);
+    for I := 0 to High(Bindings) do
+    begin
+      if SameText(Bindings[I].Name, Id.Name) then
+      begin
+        if Bindings[I].IsKnown and Bindings[I].IsBool then
+        begin
+          Val := Bindings[I].BoolVal;
+          Exit(True);
+        end;
+        Exit(False);
+      end;
+    end;
+    Sym := FSymbols.Resolve(Id.Name);
+    if Assigned(Sym) and (Sym.Kind = skConstant) and Assigned(Sym.Node) and (Sym.Node is TASTConstDecl) and
+       Assigned(TASTConstDecl(Sym.Node).ValueExpr) then
+      Exit(TryEvalConstBool(TASTConstDecl(Sym.Node).ValueExpr, Val, Bindings, Depth + 1));
+    Exit(False);
+  end;
+
+  if Expr is TASTUnaryExpr then
+  begin
+    Un := TASTUnaryExpr(Expr);
+    if SameText(Un.Op, 'not') then
+    begin
+      if TryEvalConstBool(Un.Expr, LB, Bindings, Depth + 1) then
+      begin
+        Val := not LB;
+        Exit(True);
+      end;
+    end;
+    Exit(False);
+  end;
+
+  if Expr is TASTBinaryExpr then
+  begin
+    Bin := TASTBinaryExpr(Expr);
+    if SameText(Bin.Op, 'and') then
+    begin
+      HasL := TryEvalConstBool(Bin.Left, LB, Bindings, Depth + 1);
+      if HasL and (not LB) then begin Val := False; Exit(True); end;
+      HasR := TryEvalConstBool(Bin.Right, RB, Bindings, Depth + 1);
+      if HasR and (not RB) then begin Val := False; Exit(True); end;
+      if HasL and HasR then begin Val := LB and RB; Exit(True); end;
+      Exit(False);
+    end
+    else if SameText(Bin.Op, 'or') then
+    begin
+      HasL := TryEvalConstBool(Bin.Left, LB, Bindings, Depth + 1);
+      if HasL and LB then begin Val := True; Exit(True); end;
+      HasR := TryEvalConstBool(Bin.Right, RB, Bindings, Depth + 1);
+      if HasR and RB then begin Val := True; Exit(True); end;
+      if HasL and HasR then begin Val := LB or RB; Exit(True); end;
+      Exit(False);
+    end
+    else if SameText(Bin.Op, 'implies') then
+    begin
+      HasL := TryEvalConstBool(Bin.Left, LB, Bindings, Depth + 1);
+      if HasL and (not LB) then begin Val := True; Exit(True); end;
+      HasR := TryEvalConstBool(Bin.Right, RB, Bindings, Depth + 1);
+      if HasR and RB then begin Val := True; Exit(True); end;
+      if HasL and HasR then begin Val := (not LB) or RB; Exit(True); end;
+      Exit(False);
+    end
+    else if SameText(Bin.Op, 'xor') then
+    begin
+      if TryEvalConstBool(Bin.Left, LB, Bindings, Depth + 1) and
+         TryEvalConstBool(Bin.Right, RB, Bindings, Depth + 1) then
+      begin
+        Val := LB xor RB;
+        Exit(True);
+      end;
+      Exit(False);
+    end
+    else if (Bin.Op = '=') or (Bin.Op = '<>') or (Bin.Op = '<') or (Bin.Op = '<=') or (Bin.Op = '>') or (Bin.Op = '>=') then
+    begin
+      if TryEvalConstInt(Bin.Left, LI, Bindings, Depth + 1) and
+         TryEvalConstInt(Bin.Right, RI, Bindings, Depth + 1) then
+      begin
+        if Bin.Op = '=' then Val := LI = RI
+        else if Bin.Op = '<>' then Val := LI <> RI
+        else if Bin.Op = '<' then Val := LI < RI
+        else if Bin.Op = '<=' then Val := LI <= RI
+        else if Bin.Op = '>' then Val := LI > RI
+        else Val := LI >= RI;
+        Exit(True);
+      end;
+      if ((Bin.Op = '=') or (Bin.Op = '<>')) and
+         TryEvalConstBool(Bin.Left, LB, Bindings, Depth + 1) and
+         TryEvalConstBool(Bin.Right, RB, Bindings, Depth + 1) then
+      begin
+        if Bin.Op = '=' then Val := LB = RB else Val := LB <> RB;
+        Exit(True);
+      end;
+      if TryEvalIntInterval(Bin.Left, IvL, Bindings, Depth + 1) and
+         TryEvalIntInterval(Bin.Right, IvR, Bindings, Depth + 1) and
+         IvL.HasBounds and IvR.HasBounds then
+      begin
+        if Bin.Op = '<' then
+        begin
+          if IvL.MaxVal < IvR.MinVal then begin Val := True; Exit(True); end;
+          if IvL.MinVal >= IvR.MaxVal then begin Val := False; Exit(True); end;
+        end
+        else if Bin.Op = '<=' then
+        begin
+          if IvL.MaxVal <= IvR.MinVal then begin Val := True; Exit(True); end;
+          if IvL.MinVal > IvR.MaxVal then begin Val := False; Exit(True); end;
+        end
+        else if Bin.Op = '>' then
+        begin
+          if IvL.MinVal > IvR.MaxVal then begin Val := True; Exit(True); end;
+          if IvL.MaxVal <= IvR.MinVal then begin Val := False; Exit(True); end;
+        end
+        else if Bin.Op = '>=' then
+        begin
+          if IvL.MinVal >= IvR.MaxVal then begin Val := True; Exit(True); end;
+          if IvL.MaxVal < IvR.MinVal then begin Val := False; Exit(True); end;
+        end
+        else if Bin.Op = '=' then
+        begin
+          if (IvL.MaxVal < IvR.MinVal) or (IvR.MaxVal < IvL.MinVal) then begin Val := False; Exit(True); end;
+          if (IvL.MinVal = IvL.MaxVal) and (IvR.MinVal = IvR.MaxVal) and (IvL.MinVal = IvR.MinVal) then begin Val := True; Exit(True); end;
+        end
+        else if Bin.Op = '<>' then
+        begin
+          if (IvL.MaxVal < IvR.MinVal) or (IvR.MaxVal < IvL.MinVal) then begin Val := True; Exit(True); end;
+          if (IvL.MinVal = IvL.MaxVal) and (IvR.MinVal = IvR.MaxVal) and (IvL.MinVal = IvR.MinVal) then begin Val := False; Exit(True); end;
+        end;
+      end;
+    end;
+  end;
+  Result := False;
+end;
+
+procedure TDelSafeTypeChecker.CheckSubrangeBounds(const TargetType: string; Expr: TASTExpr; ALine, ACol: Integer);
+var
+  TgtNorm: string;
+  Sym: TSymbol;
+  SubR: TASTSubrangeDecl;
+  EmptyBindings: TConstBindingArray;
+  LowV, HighV, ConstV: Int64;
+  Iv: TIntInterval;
+begin
+  if not Assigned(Expr) then Exit;
+  TgtNorm := NormalizeTypeName(ResolveAliasType(TargetType));
+  if TgtNorm = '' then Exit;
+  Sym := FSymbols.ResolveTypeSymbol(TgtNorm);
+  if (not Assigned(Sym)) or (not (Sym.Node is TASTSubrangeDecl)) then Exit;
+  SubR := TASTSubrangeDecl(Sym.Node);
+  if (not TryParseSubrangeBound(SubR.LowBound, LowV)) or (not TryParseSubrangeBound(SubR.HighBound, HighV)) then Exit;
+
+  SetLength(EmptyBindings, 0);
+  if TryEvalConstInt(Expr, ConstV, EmptyBindings) then
+  begin
+    if (ConstV < LowV) or (ConstV > HighV) then
+      Error('E0133', Format('Compile-time subrange violation: value %d is outside "%s" (%s..%s)',
+        [ConstV, SubR.Name, SubR.LowBound, SubR.HighBound]), ALine, ACol);
+  end
+  else if TryEvalIntInterval(Expr, Iv, EmptyBindings) and Iv.HasBounds then
+  begin
+    if (Iv.MaxVal < LowV) or (Iv.MinVal > HighV) then
+      Error('E0133', Format('Compile-time subrange violation: range [%d..%d] is disjoint from "%s" (%s..%s)',
+        [Iv.MinVal, Iv.MaxVal, SubR.Name, SubR.LowBound, SubR.HighBound]), ALine, ACol);
+  end;
 end;
 
 procedure TDelSafeTypeChecker.CheckFreestandingType(const AType: string; ALine, ACol: Integer);
@@ -2164,7 +2692,9 @@ begin
       if not TypesAreCompatible(FuncErrType, ErrType) then
         Error('E0308', Format('Error type "%s" in "?" is incompatible with error "%s" in return type of "%s"',
           [ErrType, FuncErrType, FCurrentFunction.Name]), Un.Line, Un.Col);
-      Exit(NormalizeTypeName(ValType));
+      Un.ResolvedMonadType := OperandType;
+      Un.ResolvedType := NormalizeTypeName(ValType);
+      Exit(Un.ResolvedType);
     end
     else if Pos('Option<', OperandType) = 1 then
     begin
@@ -2172,7 +2702,9 @@ begin
       if Pos('Option<', FuncRet) <> 1 then
         Error('E0308', Format('Operator "?" on "%s" requires function "%s" to return Option, but it returns "%s"',
           [OperandType, FCurrentFunction.Name, FCurrentFunction.ReturnType]), Un.Line, Un.Col);
-      Exit(NormalizeTypeName(ValType));
+      Un.ResolvedMonadType := OperandType;
+      Un.ResolvedType := NormalizeTypeName(ValType);
+      Exit(Un.ResolvedType);
     end
     else
       Error('E0308', Format('Operator "?" / "try" requires a Result<T, E> or Option<T> expression, got "%s"', [OperandType]), Un.Line, Un.Col);
@@ -2579,6 +3111,10 @@ var
   T1, T2, T3, NormArg, FieldNameTarget, FnRet, CalleeT, ChanBase, ChanElem: string;
   ConcreteArgs, Inferred, FnParams, ChanArgs: TStringList;
   RecExpr: TASTExpr;
+  ReqBindings, EmptyBindings: TConstBindingArray;
+  ConstIntVal: Int64;
+  ConstBoolVal: Boolean;
+  ArgIv: TIntInterval;
 begin
   if Assigned(Call.CalleeExpr) then
   begin
@@ -4713,12 +5249,62 @@ begin
           if not TypesAreCompatible(ExpectedType, ArgType) then
             Error('E0308', Format('Argument %d of function "%s" expects "%s", but got "%s"',
               [I + 1, FuncNode.Name, ExpectedType, ArgType]), Arg.Line, Arg.Col);
+          if (FuncNode.GenericParams.Count = 0) and (FuncNode.GenericParam = '') then
+            CheckSubrangeBounds(ExpectedType, Arg.Expr, Arg.Line, Arg.Col);
         end
         else
         begin
           ArgType := CheckExpr(Arg.Expr);
           if FFreestanding then
             CheckFreestandingType(ArgType, Arg.Line, Arg.Col);
+        end;
+      end;
+      if (FuncNode.GenericParams.Count = 0) and (FuncNode.GenericParam = '') and (FuncNode.Requires.Count > 0) then
+      begin
+        // Build static argument bindings for compile-time precondition verification
+        SetLength(ReqBindings, FuncNode.Params.Count);
+        SetLength(EmptyBindings, 0);
+        for I := 0 to FuncNode.Params.Count - 1 do
+        begin
+          ReqBindings[I].Name := TASTParam(FuncNode.Params[I]).Name;
+          ReqBindings[I].IsKnown := False;
+          ReqBindings[I].IsBool := False;
+          ReqBindings[I].IntVal := 0;
+          ReqBindings[I].BoolVal := False;
+          ReqBindings[I].HasInterval := False;
+          ReqBindings[I].MinVal := 0;
+          ReqBindings[I].MaxVal := 0;
+          if I < Call.Args.Count then
+          begin
+            Arg := TASTCallArg(Call.Args[I]);
+            if TryEvalConstInt(Arg.Expr, ConstIntVal, EmptyBindings) then
+            begin
+              ReqBindings[I].IsKnown := True;
+              ReqBindings[I].IsBool := False;
+              ReqBindings[I].IntVal := ConstIntVal;
+              ReqBindings[I].HasInterval := True;
+              ReqBindings[I].MinVal := ConstIntVal;
+              ReqBindings[I].MaxVal := ConstIntVal;
+            end
+            else if TryEvalConstBool(Arg.Expr, ConstBoolVal, EmptyBindings) then
+            begin
+              ReqBindings[I].IsKnown := True;
+              ReqBindings[I].IsBool := True;
+              ReqBindings[I].BoolVal := ConstBoolVal;
+            end
+            else if TryEvalIntInterval(Arg.Expr, ArgIv, EmptyBindings) and ArgIv.HasBounds then
+            begin
+              ReqBindings[I].HasInterval := True;
+              ReqBindings[I].MinVal := ArgIv.MinVal;
+              ReqBindings[I].MaxVal := ArgIv.MaxVal;
+            end;
+          end;
+        end;
+        for I := 0 to FuncNode.Requires.Count - 1 do
+        begin
+          if TryEvalConstBool(TASTExpr(FuncNode.Requires[I]), ConstBoolVal, ReqBindings) and (not ConstBoolVal) then
+            Error('E0133', Format('Compile-time contract violation: call to "%s" violates "require" precondition',
+              [FuncNode.Name]), Call.Line, Call.Col);
         end;
       end;
       if FuncNode.IsAsync then
@@ -5139,26 +5725,28 @@ begin
     CondT := MergeInferredMonadTypes(T1, T2);
     AnnotateMonadExpr(IfExpr.ThenExpr, CondT);
     AnnotateMonadExpr(IfExpr.ElseExpr, CondT);
-    if T1 = 'NilLiteral' then Exit(T2);
-    if T2 = 'NilLiteral' then Exit(T1);
-    if T1 = 'Option<GenericNone>' then Exit(T2);
-    if T2 = 'Option<GenericNone>' then Exit(T1);
-    if (Pos('Result<', CondT) = 1) or (Pos('Option<', CondT) = 1) then Exit(CondT);
-    if (T1 = 'Float64') or (T2 = 'Float64') then Exit('Float64')
-    else if (T1 = 'Float32') or (T2 = 'Float32') then Exit('Float32')
-    else if (T1 = 'FloatLiteral') and (T2 = 'FloatLiteral') then Exit('FloatLiteral')
-    else if T1 = 'FloatLiteral' then Exit(T2)
-    else if T2 = 'FloatLiteral' then Exit(T1)
-    else if (T1 = 'Int64') or (T2 = 'Int64') then Exit('Int64')
-    else if (T1 = 'UInt64') or (T2 = 'UInt64') then Exit('UInt64')
-    else if (T1 = 'USize') or (T2 = 'USize') then Exit('USize')
-    else if (T1 = 'ISize') or (T2 = 'ISize') then Exit('ISize')
-    else if (T1 = 'CULong') or (T2 = 'CULong') then Exit('CULong')
-    else if (T1 = 'CLong') or (T2 = 'CLong') then Exit('CLong')
-    else if (T1 = 'IntLiteral') and (T2 = 'IntLiteral') then Exit('IntLiteral')
-    else if T1 = 'IntLiteral' then Exit(T2)
-    else if T2 = 'IntLiteral' then Exit(T1)
-    else Exit(T1);
+    if (T1 = 'NilLiteral') then Result := T2
+    else if (T2 = 'NilLiteral') then Result := T1
+    else if (T1 = 'Option<GenericNone>') then Result := T2
+    else if (T2 = 'Option<GenericNone>') then Result := T1
+    else if (Pos('Result<', CondT) = 1) or (Pos('Option<', CondT) = 1) then Result := CondT
+    else if (T1 = 'Float64') or (T2 = 'Float64') then Result := 'Float64'
+    else if (T1 = 'Float32') or (T2 = 'Float32') then Result := 'Float32'
+    else if (T1 = 'FloatLiteral') and (T2 = 'FloatLiteral') then Result := 'FloatLiteral'
+    else if T1 = 'FloatLiteral' then Result := T2
+    else if T2 = 'FloatLiteral' then Result := T1
+    else if (T1 = 'Int64') or (T2 = 'Int64') then Result := 'Int64'
+    else if (T1 = 'UInt64') or (T2 = 'UInt64') then Result := 'UInt64'
+    else if (T1 = 'USize') or (T2 = 'USize') then Result := 'USize'
+    else if (T1 = 'ISize') or (T2 = 'ISize') then Result := 'ISize'
+    else if (T1 = 'CULong') or (T2 = 'CULong') then Result := 'CULong'
+    else if (T1 = 'CLong') or (T2 = 'CLong') then Result := 'CLong'
+    else if (T1 = 'IntLiteral') and (T2 = 'IntLiteral') then Result := 'IntLiteral'
+    else if T1 = 'IntLiteral' then Result := T2
+    else if T2 = 'IntLiteral' then Result := T1
+    else Result := T1;
+    IfExpr.ResolvedType := FinalizeResolvedExprType(Result);
+    Exit(Result);
   end
   else
     Result := 'Unknown';
@@ -5338,6 +5926,8 @@ begin
   end
   else if not TypesAreCompatible(TargetType, ValueType) then
     Error('E0308', Format('Cannot assign "%s" to variable of type "%s"', [ValueType, TargetType]), Assign.Line, Assign.Col);
+  if (not Assigned(FCurrentFunction)) or ((FCurrentFunction.GenericParams.Count = 0) and (FCurrentFunction.GenericParam = '')) then
+    CheckSubrangeBounds(TargetType, Assign.Expr, Assign.Line, Assign.Col);
 
   if Assign.Target is TASTIdentifierExpr then
   begin
@@ -5472,6 +6062,9 @@ begin
       if ElemType = '' then
         Error('E0308', Format('Type "%s" is not iterable in a "for..in" loop', [ColType]), ForStmt.Line, ForStmt.Col);
 
+      ForStmt.ResolvedCollType := ColType;
+      ForStmt.ResolvedElemType := NormalizeTypeName(ElemType);
+
       VarSym := FSymbols.Resolve(ForStmt.VarName);
       if not Assigned(VarSym) then
         FSymbols.Define(TSymbol.Create(ForStmt.VarName, skVariable, ElemType, ForStmt.Line, ForStmt.Col, True))
@@ -5510,6 +6103,11 @@ end;
 procedure TDelSafeTypeChecker.CheckReturn(Ret: TASTReturnStmt);
 var
   RetType: string;
+  EnsBindings, EmptyBindings: TConstBindingArray;
+  ConstIntVal: Int64;
+  ConstBoolVal: Boolean;
+  RetIv: TIntInterval;
+  I: Integer;
 begin
   if not Assigned(FCurrentFunction) then
     Error('E0572', '"return" statement outside of a function body', Ret.Line, Ret.Col);
@@ -5543,6 +6141,51 @@ begin
   if not TypesAreCompatible(FCurrentFunction.ReturnType, RetType) then
     Error('E0308', Format('Function "%s" expects return type "%s", but statement returned "%s"',
       [FCurrentFunction.Name, FCurrentFunction.ReturnType, RetType]), Ret.Line, Ret.Col);
+
+  if (FCurrentFunction.GenericParams.Count = 0) and (FCurrentFunction.GenericParam = '') then
+  begin
+    CheckSubrangeBounds(FCurrentFunction.ReturnType, Ret.Expr, Ret.Line, Ret.Col);
+    if FCurrentFunction.Ensures.Count > 0 then
+    begin
+      SetLength(EmptyBindings, 0);
+      SetLength(EnsBindings, 1);
+      EnsBindings[0].Name := 'result';
+      EnsBindings[0].IsKnown := False;
+      EnsBindings[0].IsBool := False;
+      EnsBindings[0].IntVal := 0;
+      EnsBindings[0].BoolVal := False;
+      EnsBindings[0].HasInterval := False;
+      EnsBindings[0].MinVal := 0;
+      EnsBindings[0].MaxVal := 0;
+      if TryEvalConstInt(Ret.Expr, ConstIntVal, EmptyBindings) then
+      begin
+        EnsBindings[0].IsKnown := True;
+        EnsBindings[0].IsBool := False;
+        EnsBindings[0].IntVal := ConstIntVal;
+        EnsBindings[0].HasInterval := True;
+        EnsBindings[0].MinVal := ConstIntVal;
+        EnsBindings[0].MaxVal := ConstIntVal;
+      end
+      else if TryEvalConstBool(Ret.Expr, ConstBoolVal, EmptyBindings) then
+      begin
+        EnsBindings[0].IsKnown := True;
+        EnsBindings[0].IsBool := True;
+        EnsBindings[0].BoolVal := ConstBoolVal;
+      end
+      else if TryEvalIntInterval(Ret.Expr, RetIv, EmptyBindings) and RetIv.HasBounds then
+      begin
+        EnsBindings[0].HasInterval := True;
+        EnsBindings[0].MinVal := RetIv.MinVal;
+        EnsBindings[0].MaxVal := RetIv.MaxVal;
+      end;
+      for I := 0 to FCurrentFunction.Ensures.Count - 1 do
+      begin
+        if TryEvalConstBool(TASTExpr(FCurrentFunction.Ensures[I]), ConstBoolVal, EnsBindings) and (not ConstBoolVal) then
+          Error('E0133', Format('Compile-time contract violation: return value in "%s" violates "ensure" postcondition',
+            [FCurrentFunction.Name]), Ret.Line, Ret.Col);
+      end;
+    end;
+  end;
 end;
 
 function TDelSafeTypeChecker.CheckMatchInternal(MatchTarget: TASTExpr; Cases: TASTNodeList; IsExpr: Boolean; MLine, MCol: Integer): string;
@@ -5884,6 +6527,7 @@ end;
 function TDelSafeTypeChecker.CheckMatchExpr(MatchExpr: TASTMatchExpr): string;
 begin
   Result := CheckMatchInternal(MatchExpr.Expr, MatchExpr.Cases, True, MatchExpr.Line, MatchExpr.Col);
+  MatchExpr.ResolvedType := FinalizeResolvedExprType(Result);
 end;
 
 procedure TDelSafeTypeChecker.CheckMatch(MatchStmt: TASTMatchStmt);
@@ -6245,6 +6889,8 @@ begin
     else if not TypesAreCompatible(VarDecl.TypeName, VarInitType) then
       Error('E0308', Format('Initializer for "%s" expects "%s", but got "%s"',
         [VarDecl.Name, VarDecl.TypeName, VarInitType]), VarDecl.Line, VarDecl.Col);
+    if (not Assigned(FCurrentFunction)) or ((FCurrentFunction.GenericParams.Count = 0) and (FCurrentFunction.GenericParam = '')) then
+      CheckSubrangeBounds(VarDecl.TypeName, VarDecl.InitialExpr, VarDecl.Line, VarDecl.Col);
   end;
 
   Sym := TSymbol.Create(VarDecl.Name, skVariable, VarDecl.TypeName, VarDecl.Line, VarDecl.Col, VarDecl.IsMutable);
@@ -6308,8 +6954,11 @@ end;
 
 procedure TDelSafeTypeChecker.CheckFunction(Func: TASTFunction);
 var
-  I: Integer;
+  I, J: Integer;
   Param: TASTParam;
+  EmptyReqBindings: TConstBindingArray;
+  ParamIv: TIntInterval;
+  ReqConstBool: Boolean;
 begin
   FCurrentFunction := Func;
   if FFreestanding and Func.IsAsync then
@@ -6381,6 +7030,24 @@ begin
       try
         if CheckExpr(TASTExpr(Func.Requires[I])) <> 'Bool' then
           Error('E0308', '"require" contract expression must be of type Bool', Func.Line, Func.Col);
+        if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
+        begin
+          SetLength(EmptyReqBindings, Func.Params.Count);
+          for J := 0 to Func.Params.Count - 1 do
+          begin
+            EmptyReqBindings[J].Name := TASTParam(Func.Params[J]).Name;
+            EmptyReqBindings[J].IsKnown := False;
+            EmptyReqBindings[J].IsBool := False;
+            EmptyReqBindings[J].IntVal := 0;
+            EmptyReqBindings[J].BoolVal := False;
+            EmptyReqBindings[J].HasInterval := TryGetTypeInterval(TASTParam(Func.Params[J]).TypeName, ParamIv);
+            EmptyReqBindings[J].MinVal := ParamIv.MinVal;
+            EmptyReqBindings[J].MaxVal := ParamIv.MaxVal;
+          end;
+          if TryEvalConstBool(TASTExpr(Func.Requires[I]), ReqConstBool, EmptyReqBindings) and (not ReqConstBool) then
+            Error('E0133', Format('Unsatisfiable contract "require" on "%s": condition is statically always false',
+              [Func.Name]), TASTExpr(Func.Requires[I]).Line, TASTExpr(Func.Requires[I]).Col);
+        end;
       except
         on E: EDelSafeTypeError do
         begin

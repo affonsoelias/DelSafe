@@ -1,0 +1,13 @@
+// expect-error: E0133
+module subrange_const_oob_fail;
+
+type
+    Percent = 0..100;
+
+program Main;
+var
+    p: Percent;
+begin
+    p := 150;
+    PrintLn("%d", p);
+end subrange_const_oob_fail.

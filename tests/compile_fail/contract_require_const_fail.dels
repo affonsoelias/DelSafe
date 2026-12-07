@@ -1,0 +1,18 @@
+// expect-error: E0133
+module contract_require_const_fail;
+
+function NeedPositive(x: Int32) return Int32 is
+contract
+    require
+        x > 0;
+begin
+    return x * 2;
+end NeedPositive;
+
+program Main;
+var
+    r: Int32;
+begin
+    r := NeedPositive(-5);
+    PrintLn("%d", r);
+end contract_require_const_fail.

@@ -1,0 +1,26 @@
+// expect-error: E0382
+module borrow_loop_move_fail;
+
+type
+    Payload = record
+        id: Int32;
+        tag: String;
+    end record;
+
+procedure Consume(take p: Payload) is
+begin
+    PrintLn("%d", p.id);
+end Consume;
+
+program Main;
+var
+    item: Payload;
+    i: Int32;
+begin
+    item := Payload(1, "loop");
+    i := 0;
+    while i < 2 do
+        Consume(take item);
+        i := i + 1;
+    end while;
+end borrow_loop_move_fail.
