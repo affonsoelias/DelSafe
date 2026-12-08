@@ -731,9 +731,33 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
+### 📋 Phase 85: Complete Learning Manual, Compiler Internals Guide & Code Documentation (`v0.6.0` Target) (Planned)
+
+> **Goal**: Turn `docs/` and `compiler/src/` into a crystal-clear, progressive manual written in **plain, accessible English** — guiding complete beginners from zero to mastering DelSafe, and teaching anyone how every compiler stage and repository directory works internally.
+
+- [ ] **85.1 Glossary, Project Map & Doc Sync (`docs/GLOSSARY.md`, `docs/README.md`, `README.md`)**:
+  - Add a jargon-free `docs/GLOSSARY.md` explaining core concepts in plain English with everyday analogies (Compiler, Lexer, Parser, AST, Lowering, Stack vs. Heap, Ownership/Borrow, ABI, `cdecl`/`stdcall`, `Span<T>`, `Option`/`Result`, Freestanding, UFCS, FFI, Monomorphization).
+  - Synchronize `docs/README.md`, `README.md`, and `docs/user-guide/` to reflect all 22 `std/` modules (`Path`, `Env`, `Url`, `Random`), `delsafec config`, `docs/technical/ABI_AND_STABILITY.md`, `tests/abi/`, and Phase 83–84 features.
+- [ ] **85.2 Progressive Beginner-to-Master Course (`docs/course/`)**:
+  - Add `00_FUNDAMENTALS.md` (zero-prerequisite introduction to compilers, memory, types, and safety before syntax) and `14_SYSTEMS_BAREMETAL.md` (`unsafe`, `Span<T>`/`ReadOnlySpan<T>`, `packed` bitfields, `union`, MMIO, and `--freestanding`, bridging directly into OS kernels like **Kernel Safira**).
+  - Refresh Chapters `01`–`13` with plain-English intros ("In Simple Words"), line-by-line commented runnable examples, and small hands-on exercises covering Phases 79–84.
+- [ ] **85.3 Compiler Internals Book (`docs/compiler-guide/`)**:
+  - Write a 7-chapter gradual guide to understanding and modifying `delsafec`:
+    - `00_PROJECT_MAP.md` (repository layout: `compiler/`, `std/`, `tests/`, `editors/`, `scripts/`, `docs/`, build scripts)
+    - `01_LIFE_OF_A_PROGRAM.md` (step-by-step trace of a 10-line `.dels` program through Tokens -> AST -> Type/Borrow Check -> Lowering -> Pascal/C99 -> executable)
+    - `02_FRONTEND_LEXER_AST.md` (`uDelSafeTokens`, `uDelSafeLexer`, `uDelSafeAST`, `uDelSafeParser`, `uDelSafeCfg`, `uDelSafeDerives`)
+    - `03_SEMANTICS_SAFETY.md` (`uDelSafeSymbols`, `uDelSafeTypeChecker`, `uDelSafeBorrowChecker`, `uDelSafeLowering`, `uDelSafeOptimizer`, `uDelSafeDiagnostics`/`uDelSafeJSONDiag`)
+    - `04_BACKENDS_AND_ABI.md` (`uDelSafeEmitterPascal`, `uDelSafeEmitterC`, `uDelSafeHeaderGen`, `uDelSafeToolchain`, `uDelSafeConfig`, `uDelSafeIncremental`)
+    - `05_TOOLING_ECOSYSTEM.md` (`uDelSafeLSP`, `uDelSafeProject`, `uDelSafeRegistry`, `uDelSafeBindgen`, `uDelSafeFormatter`, `uDelSafeLinter`, `uDelSafeDoc`, `uDelSafeFuzzer`, `uDelSafeBenchmark`, `uDelSafeProfiler`, `uDelSafeUpgrade`)
+    - `06_HOW_TO_CONTRIBUTE.md` (step-by-step recipes: adding an `E0xxx` diagnostic, adding a builtin, adding a lint rule, and writing tests)
+- [ ] **85.4 In-Code Compiler Documentation (`compiler/delsafec.lpr`, `compiler/src/*.pas`)**:
+  - Add a standardized plain-English module header comment at the top of all 30 `compiler/src/*.pas` units (purpose, inputs/outputs, callers, and reading order) plus section index banners in the largest files (`delsafec.lpr`, `uDelSafeParser.pas`, `uDelSafeTypeChecker.pas`, `uDelSafeEmitterPascal.pas`, `uDelSafeEmitterC.pas`, `uDelSafeLSP.pas`).
+
+---
+
 ## 🎯 Target Release: `v0.6.0`
 
-All remaining planned milestones (**Phases 78–84**) converge into the **`v0.6.0`** release alongside already completed Phases **75–77**:
+All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.0`** release alongside already completed Phases **75–77**:
 
 | Scope | Phases | Focus |
 | :--- | :--- | :--- |
@@ -743,12 +767,22 @@ All remaining planned milestones (**Phases 78–84**) converge into the **`v0.6.
 | **Distribution & Release Readiness** | Phase 82 *(Planned)* | Installers (`winget`/PowerShell, `curl | sh`), VS Code Marketplace, multi-OS CI & `v0.6.0` readiness review |
 | **High-Assurance Safety & Verification** | Phase 83 *(Planned)* | `Send`/`Sync` thread isolation for `spawn`, configurable overflow checks, `Span<T>`/record provenance, intervals & static contracts, `@must_use` for `Result`/`Task`, `distinct type`, definite initialization & soundness/TSan hardening (ABI-neutral) |
 | **Ergonomics, Views & Systems Polish** | Phase 84 *(Planned)* | `ReadOnlySpan<T>`, `record with (...)` copy-update, UFCS collection helpers (`Filter`/`Map`/`Find`/`Any`/`All`/`Fold`), `errdefer`, and declarative `packed` bitfields (ABI-neutral) |
+| **Learning Manual & Compiler Guide** | Phase 85 *(Planned)* | Plain-English `GLOSSARY.md`, `00_FUNDAMENTALS.md`, `14_SYSTEMS_BAREMETAL.md`, refreshed `docs/course/`, 7-chapter `docs/compiler-guide/`, and in-code headers/section maps across `compiler/src/*.pas` |
 
 ---
 
-## 🔭 Optional Long-Term Safety Tooling (Post-`v0.6.0`, Non-Blocking)
+## 🔭 Post-`v0.6.0` Expansion Directions (Optional / Non-Blocking)
+
+### Safety Tooling (Zero Syntax Complexity)
 
 > **Design Boundary**: DelSafe intentionally excludes Rust-style explicit lifetime parameters (`'a`/`'b`/`'static`), `Pin`/`Unpin`, and dependent types to preserve low cognitive load and Pascal/Ada readability. Future safety investments stay **invisible or opt-in** with zero syntax burden and zero ABI impact:
 
 - [ ] **Optional Formal Contract Verifier (`delsafec verify` / SMT-Z3)**: Opt-in verification command exporting existing `contract require` / `contract ensure` clauses and subrange bounds to an external SMT solver (Ada/SPARK-inspired) to mathematically prove critical functions (e.g., OS kernel or financial routines) without adding syntax complexity for everyday code.
 - [ ] **Internal Borrow Provenance Refinements (Zero `'a` Annotations)**: Continually refine internal compiler provenance inference (and at most lightweight opt-in attributes like `@noescape` if real-world usage in **Kernel Safira** warrants it) without exposing explicit lifetime syntax to users.
+
+### Standard Library & Ecosystem Strategy
+
+> **Two-Layer Principle**: Keep `std/` lean with universal, dependency-light primitives while scaling heavier domains through `delsafe-ecosystem` and automated `delsafec bindgen` C/Pascal interop:
+
+- [ ] **Lean Universal `std/` Additions**: `std/csv`, `std/toml` / `std/ini`, `std/regex`, `std/compress` (gzip/deflate/zip), lightweight HTTP server support in `std/http`, and monotonic clock / timers (`Instant`, `Stopwatch`, `Sleep`).
+- [ ] **Ecosystem Packages (`delsafe-ecosystem` + `bindgen`)**: Keep heavy or specialized domains (databases such as SQLite/PostgreSQL, graphics/audio such as Raylib/SDL2, image/PDF codecs, advanced TLS, and Lazarus/FCL GUI interop) as external ecosystem packages instead of bloating `std/`.
