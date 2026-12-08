@@ -714,9 +714,26 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
+### 📋 Phase 84: Ergonomic Value Semantics, Zero-Copy Views & Systems Polish (`v0.6.0` Target) (Planned)
+
+> **Goal**: Adopt the highest-leverage zero-GC ergonomics from modern C# and Zig/Ada (`ReadOnlySpan<T>`, `record with`, UFCS collection pipelines, `errdefer`, and exact `packed` bitfields) while preserving DelSafe's lean Pascal/Ada DNA and **zero ABI changes**.
+
+- [ ] **84.1 `ReadOnlySpan<T>` (Immutable Zero-Copy View)**:
+  - Add compile-time read-only slice view `ReadOnlySpan<T>` (`const T* ptr; size_t len;` in C99 / `{ ptr; len }` in FPC — ABI-identical to `Span<T>`), rejecting element mutation (`s[i] := ...`), allowing zero-copy conversion from `Span<T>` and `String.AsBytes()`, and full `--freestanding` compatibility.
+- [ ] **84.2 Immutable Record Copy-Update (`record with (...)`)**:
+  - Support `let prod := dev with (host: "0.0.0.0", port: 443);` reusing DelSafe's named record constructor syntax, desugared purely in `TDelSafeLowering` to a value copy plus field overrides (works in hosted and `--freestanding`, zero ABI impact).
+- [ ] **84.3 Lightweight UFCS Functional Helpers in `std/collections.dels`**:
+  - Add generic zero-syntax-overhead collection helpers (`Filter`, `Map`, `Find`, `Any`, `All`, `Fold`) over arrays and `Span<T>`/`ReadOnlySpan<T>` usable via UFCS without adding SQL-like query syntax or expression trees.
+- [ ] **84.4 Error-Path Cleanup (`errdefer`)**:
+  - Add Zig/Swift-style `errdefer <stmt>;` executing LIFO cleanup statements only when a routine exits via `Err(...)`, `None`, or `raise` (skipped on `Ok(...)` / `Some(...)` / normal return), lowered cleanly in `TDelSafeLowering` alongside `defer` with zero ABI impact.
+- [ ] **84.5 Declarative Typed Bitfields in `packed record`**:
+  - Support exact bit-width fields in `packed record` (Zig/Ada-inspired) with compile-time total-width verification for hardware registers, GDT/IDT descriptors, and page-table entries (`PTE`) in bare-metal systems like **Kernel Safira**, eliminating error-prone manual bit shifts/masks across FPC (`bitpacked record`) and C99 (`uint64_t field : N`).
+
+---
+
 ## 🎯 Target Release: `v0.6.0`
 
-All remaining planned milestones (**Phases 78–83**) converge into the **`v0.6.0`** release alongside already completed Phases **75–77**:
+All remaining planned milestones (**Phases 78–84**) converge into the **`v0.6.0`** release alongside already completed Phases **75–77**:
 
 | Scope | Phases | Focus |
 | :--- | :--- | :--- |
@@ -725,6 +742,7 @@ All remaining planned milestones (**Phases 78–83**) converge into the **`v0.6.
 | **ABI Stability & Real-World Stress** | Phase 81 *(Done)* | Unified typed monads, `E0960` FFI boundary guards, ABI golden tests, compiler edge-case polish & **Kernel Safira** dual-backend validation |
 | **Distribution & Release Readiness** | Phase 82 *(Planned)* | Installers (`winget`/PowerShell, `curl | sh`), VS Code Marketplace, multi-OS CI & `v0.6.0` readiness review |
 | **High-Assurance Safety & Verification** | Phase 83 *(Planned)* | `Send`/`Sync` thread isolation for `spawn`, configurable overflow checks, `Span<T>`/record provenance, intervals & static contracts, `@must_use` for `Result`/`Task`, `distinct type`, definite initialization & soundness/TSan hardening (ABI-neutral) |
+| **Ergonomics, Views & Systems Polish** | Phase 84 *(Planned)* | `ReadOnlySpan<T>`, `record with (...)` copy-update, UFCS collection helpers (`Filter`/`Map`/`Find`/`Any`/`All`/`Fold`), `errdefer`, and declarative `packed` bitfields (ABI-neutral) |
 
 ---
 
