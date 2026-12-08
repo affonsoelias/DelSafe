@@ -7878,6 +7878,17 @@ begin
   EmitLineDirective(Prog.Line, Prog.SourceModule);
   Emit('int main(int argc, char* argv[]) {');
   IncIndent;
+  if (not FFreestanding) and (not FAsUnit) then
+  begin
+    Emit('#if defined(_WIN32) && !defined(__wasm__)');
+    Emit('#ifndef _WINDOWS_');
+    Emit('__declspec(dllimport) int __stdcall SetConsoleOutputCP(unsigned int wCodePageID);');
+    Emit('__declspec(dllimport) int __stdcall SetConsoleCP(unsigned int wCodePageID);');
+    Emit('#endif');
+    Emit('SetConsoleOutputCP(65001);');
+    Emit('SetConsoleCP(65001);');
+    Emit('#endif');
+  end;
   if FNeedCliArgs then
   begin
     Emit('g_delsafe_argc = argc;');

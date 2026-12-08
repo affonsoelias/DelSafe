@@ -8044,6 +8044,16 @@ End;
 
 Emit('begin');
 IncIndent;
+If Not FFreestanding Then
+  Begin
+    Emit('{$IFDEF WINDOWS}{$IFNDEF PAS2JS}');
+    Emit('SetMultiByteConversionCodePage(CP_UTF8);');
+    Emit('SetTextCodePage(Output, CP_UTF8);');
+    Emit('SetTextCodePage(Input, CP_UTF8);');
+    Emit('DelSafeSetConsoleOutputCP(65001);');
+    Emit('DelSafeSetConsoleCP(65001);');
+    Emit('{$ENDIF}{$ENDIF}');
+  End;
 If Assigned(FModule) Then
   Begin
     For I := 0 To FModule.ModuleVars.Count - 1 Do
@@ -13255,7 +13265,10 @@ Begin
         If FFreestanding Then
           Emit('{$mode fpc}{$modeswitch result}{$H-}{$asmmode intel}{$assertions off}{$implicitexceptions off}')
         Else
-          Emit('{$mode objfpc}{$H+}{$assertions on}');
+          Begin
+            Emit('{$mode objfpc}{$H+}{$assertions on}');
+            Emit('{$codepage utf8}');
+          End;
         Emit('');
         If UsesClause <> '' Then
           Begin
@@ -13514,7 +13527,17 @@ Begin
             Emit('end.');
           End
         Else If Assigned(AModule.ProgramBlock) Then
-               EmitProgramBlock(AModule.ProgramBlock)
+               Begin
+                 If Not FFreestanding Then
+                   Begin
+                     Emit('{$IFDEF WINDOWS}{$IFNDEF PAS2JS}');
+                     Emit('function DelSafeSetConsoleOutputCP(wCodePageID: LongWord): LongBool; stdcall; external ''kernel32.dll'' name ''SetConsoleOutputCP'';');
+                     Emit('function DelSafeSetConsoleCP(wCodePageID: LongWord): LongBool; stdcall; external ''kernel32.dll'' name ''SetConsoleCP'';');
+                     Emit('{$ENDIF}{$ENDIF}');
+                     Emit('');
+                   End;
+                 EmitProgramBlock(AModule.ProgramBlock);
+               End
         Else
           Begin
             Emit('begin');
