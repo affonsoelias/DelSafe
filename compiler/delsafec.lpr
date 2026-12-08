@@ -4500,6 +4500,7 @@ Var
   WsPasPassSum, WsPasTotalSum, WsCPassSum, WsCTotalSum, WsDiffPassSum, WsDiffTotalSum, WsMembersTested: Integer;
   WsRunnableCount: Integer;
 Begin
+  SetMultiByteConversionCodePage(CP_UTF8);
   InitGlobalPaths;
   InputFile := '';
   OutputExe := '';

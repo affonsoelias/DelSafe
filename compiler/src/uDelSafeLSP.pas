@@ -73,14 +73,14 @@ begin
   end;
 end;
 
-function ReadLSPMessage: UTF8String;
+function ReadLSPMessage: RawByteString;
 var
   HeaderBuf: string;
   C: Char;
   BytesRead: Integer;
   ContentLength, SepPos, Code, LineEndPos: Integer;
   LenStr: string;
-  Payload: UTF8String;
+  Payload: RawByteString;
 begin
   Result := '';
   HeaderBuf := '';
@@ -120,16 +120,17 @@ begin
     Inc(BytesRead, Code);
   end;
 
+  SetCodePage(Payload, CP_UTF8, False);
   Result := Payload;
 end;
 
-procedure SendLSPMessage(const Payload: UTF8String);
+procedure SendLSPMessage(const Payload: RawByteString);
 var
-  Header: UTF8String;
-  Msg: UTF8String;
+  Header: RawByteString;
+  Msg: RawByteString;
   Written, Total, Res: Integer;
 begin
-  Header := Format('Content-Length: %d'#13#10#13#10, [Length(Payload)]);
+  Header := RawByteString(Format('Content-Length: %d'#13#10#13#10, [Length(Payload)]));
   Msg := Header + Payload;
   Total := Length(Msg);
   Written := 0;
@@ -3736,7 +3737,7 @@ end;
 
 procedure RunDelSafeLSP;
 var
-  RawMsg: UTF8String;
+  RawMsg: RawByteString;
   JSON: TJSONData;
   Req: TJSONObject;
   Method: string;
@@ -3749,6 +3750,7 @@ var
   Ver, I: Integer;
   ChangesArr, FoldersArr: TJSONArray;
 begin
+  SetMultiByteConversionCodePage(CP_UTF8);
   FWorkspaceRoots := TStringList.Create;
   try
     while True do
