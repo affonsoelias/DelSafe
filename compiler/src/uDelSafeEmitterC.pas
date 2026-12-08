@@ -79,6 +79,7 @@ type
     function IsSetType(const AName: string): Boolean;
     function IsDynamicArrayType(const AName: string): Boolean;
     function IsFixedArrayType(const AName: string): Boolean;
+    function TryGetFixedArrayInfo(const AType: string; out ElemType: string; out ElemCount: Integer): Boolean;
     function IsValueOptionType(const AType: string): Boolean;
     function SplitResultTypes(const AType: string; out ValType, ErrType: string): Boolean;
     function SplitFnType(const AType: string; ParamTypes: TStrings; out RetType: string): Boolean;
@@ -437,6 +438,41 @@ begin
          SameText(TASTArrayDecl(FModule.Types[I]).Name, T) and
          (TASTArrayDecl(FModule.Types[I]).Dims.Count > 0) then
         Exit(True);
+end;
+
+function TDelSafeEmitterC.TryGetFixedArrayInfo(const AType: string; out ElemType: string; out ElemCount: Integer): Boolean;
+var
+  T, DimsPart: string;
+  P1, P2, I: Integer;
+  ArrDecl: TASTArrayDecl;
+begin
+  Result := False;
+  ElemType := '';
+  ElemCount := 0;
+  T := ResolveAliasType(AType);
+  if Pos('array[', LowerCase(T)) = 1 then
+  begin
+    P1 := Pos('[', T);
+    P2 := Pos('] of ', LowerCase(T));
+    if P2 > P1 then
+    begin
+      DimsPart := Trim(Copy(T, P1 + 1, P2 - P1 - 1));
+      ElemType := Trim(Copy(T, P2 + 5, Length(T)));
+      ElemCount := StrToIntDef(DimsPart, 0);
+      Exit(ElemCount > 0);
+    end;
+  end;
+  if Assigned(FModule) then
+    for I := 0 to FModule.Types.Count - 1 do
+      if (TASTNode(FModule.Types[I]) is TASTArrayDecl) and
+         SameText(TASTArrayDecl(FModule.Types[I]).Name, T) and
+         (TASTArrayDecl(FModule.Types[I]).Dims.Count = 1) then
+      begin
+        ArrDecl := TASTArrayDecl(FModule.Types[I]);
+        ElemType := ArrDecl.ElemType;
+        ElemCount := StrToIntDef(Trim(ArrDecl.Dims[0]), 0);
+        Exit(ElemCount > 0);
+      end;
 end;
 
 function TDelSafeEmitterC.IsValueOptionType(const AType: string): Boolean;
@@ -1232,9 +1268,10 @@ begin
   if not IsValueOptionType(AType) then Exit(False);
   T := ResolveAliasType(AType);
   InnerT := ResolveAliasType(SafeUnwrapGeneric(T, 'Option'));
-  if (InnerT = '') or (InnerT = 'GenericNone') or (InnerT = 'IntLiteral') or (InnerT = 'FloatLiteral') then
+  if (InnerT = '') or (InnerT = 'GenericNone') or (InnerT = 'IntLiteral') or
+     (InnerT = 'FloatLiteral') or (InnerT = 'Void') then
     Exit(False);
-  Result := IsCompoundMonadType(InnerT) or IsEnumName(InnerT);
+  Result := True;
 end;
 
 function TDelSafeEmitterC.IsTypedResult(const AType: string; out ValT, ErrT: string): Boolean;
@@ -1242,9 +1279,11 @@ begin
   if not SplitResultTypes(AType, ValT, ErrT) then Exit(False);
   ValT := ResolveAliasType(ValT);
   ErrT := ResolveAliasType(ErrT);
-  if (ValT = 'GenericValue') or (ErrT = 'GenericError') or (ValT = 'IntLiteral') or (ValT = 'FloatLiteral') then
+  if (ValT = '') or (ErrT = '') or (ValT = 'GenericValue') or
+     (ErrT = 'GenericError') or (ValT = 'IntLiteral') or
+     (ErrT = 'FloatLiteral') or (ValT = 'Void') or (ErrT = 'Void') then
     Exit(False);
-  Result := IsCompoundMonadType(ValT) or IsCompoundMonadType(ErrT);
+  Result := True;
 end;
 
 function TDelSafeEmitterC.GetMatchArmBindingCount(CaseNode: TASTMatchCase): Integer;
@@ -1515,7 +1554,13 @@ begin
             (Call.Args.Count >= 1) then
       CollectTypedMonadsFromType(GetExprTypeName(Call), OptTags, OptInners, ResTags, ResVals, ResErrs)
     else if (Call.Callee = 'Some') and (Call.Args.Count >= 1) then
-      CollectTypedMonadsFromType('Option<' + GetExprTypeName(TASTCallArg(Call.Args[0]).Expr) + '>', OptTags, OptInners, ResTags, ResVals, ResErrs);
+      CollectTypedMonadsFromType('Option<' + GetExprTypeName(TASTCallArg(Call.Args[0]).Expr) + '>', OptTags, OptInners, ResTags, ResVals, ResErrs)
+    else if ((Call.Callee = 'Ok') and (Call.Args.Count >= 1)) or (Call.Callee = 'Err') then
+      CollectTypedMonadsFromType(GetExprTypeName(Call), OptTags, OptInners, ResTags, ResVals, ResErrs)
+    else if SameText(Call.Callee, 'TryStrToInt') then
+      CollectTypedMonadsFromType('Option<Int32>', OptTags, OptInners, ResTags, ResVals, ResErrs)
+    else if SameText(Call.Callee, 'TryStrToFloat') then
+      CollectTypedMonadsFromType('Option<Float64>', OptTags, OptInners, ResTags, ResVals, ResErrs);
     for I := 0 to Call.Args.Count - 1 do
       CollectTypedMonadsFromExpr(TASTCallArg(Call.Args[I]).Expr, OptTags, OptInners, ResTags, ResVals, ResErrs);
   end
@@ -3952,7 +3997,7 @@ begin
        SameText(Call.Callee, 'ReadFence') or SameText(Call.Callee, 'WriteFence') or
        SameText(Call.Callee, 'CompilerFence') or SameText(Call.Callee, 'CpuRelax') then
       Exit('Void');
-    if IsTypeIdentifier(Call.Callee) then Exit(Call.Callee);
+    if IsRecordName(Call.Callee) or IsTypeIdentifier(Call.Callee) then Exit(Call.Callee);
     if Assigned(FModule) then
     begin
       for I := 0 to FModule.Functions.Count - 1 do
@@ -4731,7 +4776,9 @@ begin
     if Call.Callee = 'Ok' then
     begin
       ArgStr := EmitExpr(TASTCallArg(Call.Args[0]).Expr);
-      if (Call.ResolvedMonadType <> '') and IsTypedResult(Call.ResolvedMonadType, ValF, ErrF) then
+      MTag := Call.ResolvedMonadType;
+      if MTag = '' then MTag := GetExprTypeName(Call);
+      if IsTypedResult(MTag, ValF, ErrF) then
       begin
         MTag := MangleTypeTag(ValF) + '__' + MangleTypeTag(ErrF);
         Result := Format('DelSafeOk_%s(%s)', [MTag, ArgStr]);
@@ -4750,7 +4797,9 @@ begin
     if Call.Callee = 'Err' then
     begin
       ArgStr := EmitExpr(TASTCallArg(Call.Args[0]).Expr);
-      if (Call.ResolvedMonadType <> '') and IsTypedResult(Call.ResolvedMonadType, ValF, ErrF) then
+      MTag := Call.ResolvedMonadType;
+      if MTag = '' then MTag := GetExprTypeName(Call);
+      if IsTypedResult(MTag, ValF, ErrF) then
       begin
         MTag := MangleTypeTag(ValF) + '__' + MangleTypeTag(ErrF);
         Result := Format('DelSafeErr_%s(%s)', [MTag, ArgStr]);
@@ -4881,7 +4930,13 @@ begin
       if (TASTCallArg(Call.Args[0]).Expr is TASTIdentifierExpr) and IsTypeIdentifier(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name) then
         Result := '((int32_t)sizeof(' + EmitTypeRef(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name) + '))'
       else
-        Result := '((int32_t)sizeof(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + '))';
+      begin
+        ArgType := GetExprTypeName(TASTCallArg(Call.Args[0]).Expr);
+        if TryGetFixedArrayInfo(ArgType, ValF, J) then
+          Result := Format('((int32_t)(%d * sizeof(%s)))', [J, EmitTypeRef(ValF)])
+        else
+          Result := '((int32_t)sizeof(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + '))';
+      end;
       Exit;
     end;
 
@@ -4933,6 +4988,8 @@ begin
       TargetStr := EmitExpr(TASTCallArg(Call.Args[0]).Expr);
       if IsDynamicArrayType(ArgType) then
         Result := Format('((DelSafeSpan_%s){ (%s), DelSafeDynLen(%s) })', [Tag, TargetStr, TargetStr])
+      else if TryGetFixedArrayInfo(ArgType, ErrF, J) then
+        Result := Format('((DelSafeSpan_%s){ &((%s)[0]), (size_t)%d })', [Tag, TargetStr, J])
       else
         Result := Format('((DelSafeSpan_%s){ &((%s)[0]), (size_t)(sizeof(%s) / sizeof((%s)[0])) })', [Tag, TargetStr, TargetStr, TargetStr]);
       Exit;
@@ -5135,6 +5192,8 @@ begin
         Result := Format('((int32_t)(%s).len)', [TargetStr])
       else if IsDynamicArrayType(ArgType) then
         Result := '(int32_t)DelSafeDynLen(' + TargetStr + ')'
+      else if TryGetFixedArrayInfo(ArgType, ValF, J) then
+        Result := Format('((int32_t)%d)', [J])
       else if (ArgType = 'String') or (ArgType = '') then
         Result := '(int32_t)strlen(' + TargetStr + ')'
       else
@@ -8441,7 +8500,9 @@ begin
   SetLength(OptUsed, OptTags.Count);
   for I := 0 to OptTags.Count - 1 do
     OptUsed[I] := KeepAll or (Pos('DelSafeOpt_' + OptTags[I], ReachText) > 0) or
-      (Pos('DelSafeSome_' + OptTags[I], ReachText) > 0) or (Pos('DelSafeNone_' + OptTags[I], ReachText) > 0);
+      (Pos('DelSafeSome_' + OptTags[I], ReachText) > 0) or (Pos('DelSafeNone_' + OptTags[I], ReachText) > 0) or
+      ((OptTags[I] = 'Int32') and (Pos('DelSafeTryStrToInt', ReachText) > 0)) or
+      ((OptTags[I] = 'Float64') and (Pos('DelSafeTryStrToFloat', ReachText) > 0));
 
   SetLength(ResUsed, ResTags.Count);
   for I := 0 to ResTags.Count - 1 do
@@ -8466,7 +8527,9 @@ begin
       for I := 0 to OptTags.Count - 1 do
       begin
         if (not OptUsed[I]) and ((Pos('DelSafeOpt_' + OptTags[I], ReachText) > 0) or
-           (Pos('DelSafeSome_' + OptTags[I], ReachText) > 0) or (Pos('DelSafeNone_' + OptTags[I], ReachText) > 0)) then
+           (Pos('DelSafeSome_' + OptTags[I], ReachText) > 0) or (Pos('DelSafeNone_' + OptTags[I], ReachText) > 0) or
+           ((OptTags[I] = 'Int32') and (Pos('DelSafeTryStrToInt', ReachText) > 0)) or
+           ((OptTags[I] = 'Float64') and (Pos('DelSafeTryStrToFloat', ReachText) > 0))) then
         begin
           OptUsed[I] := True;
           ReachText := ReachText + #10 + EmitTypeRef(OptInners[I]);
@@ -8553,8 +8616,7 @@ begin
               (Pos('DelSafePascalNow', ReachText) > 0) or (Pos('DelSafePascalGetTickCount64', ReachText) > 0) or
               (Pos('DelSafeRandomInt', ReachText) > 0) or (Pos('DelSafeRandomFloat', ReachText) > 0);
   NeedResult := (Pos('DelSafeResult', ReachText) > 0);
-  NeedOption := (Pos('DelSafeOption', ReachText) > 0) or (Pos('DelSafeTryStrToInt', ReachText) > 0) or
-                (Pos('DelSafeTryStrToFloat', ReachText) > 0);
+  NeedOption := (Pos('DelSafeOption', ReachText) > 0);
   NeedTask := (Pos('DelSafeTask', ReachText) > 0) or (FTaskTags.Count > 0) or (FChanTags.Count > 0) or (FSpawns.Count > 0);
   NeedSync := (Pos('DelSafeSync', ReachText) > 0) or (Pos('DelSafeOSMutex', ReachText) > 0) or (Pos('DelSafeThreadYield', ReachText) > 0);
   FNeedCliArgs := (Pos('DelSafeParamCount', ReachText) > 0) or (Pos('DelSafeParamStr', ReachText) > 0);
@@ -9927,39 +9989,6 @@ begin
     Emit('');
   end;
 
-  if Pos('DelSafeTryStrToInt', ReachText) > 0 then
-  begin
-    Emit('static inline DelSafeOption DelSafeTryStrToInt(const char* s) {');
-    Emit('    if (!s) return ((DelSafeOption){ .is_some = false, .is_none = true, .num_val = 0, .str_val = "" });');
-    Emit('    while (*s == '' '' || *s == ''\t'' || *s == ''\n'' || *s == ''\r'') s++;');
-    Emit('    if (*s == ''\0'') return ((DelSafeOption){ .is_some = false, .is_none = true, .num_val = 0, .str_val = "" });');
-    Emit('    char* endp = NULL;');
-    Emit('    long long v = strtoll(s, &endp, 10);');
-    Emit('    if (endp == s) return ((DelSafeOption){ .is_some = false, .is_none = true, .num_val = 0, .str_val = "" });');
-    Emit('    while (*endp == '' '' || *endp == ''\t'' || *endp == ''\n'' || *endp == ''\r'') endp++;');
-    Emit('    if (*endp != ''\0'' || v < (-2147483647LL - 1LL) || v > 2147483647LL)');
-    Emit('        return ((DelSafeOption){ .is_some = false, .is_none = true, .num_val = 0, .str_val = "" });');
-    Emit('    return ((DelSafeOption){ .is_some = true, .is_none = false, .num_val = (double)(int32_t)v, .str_val = "" });');
-    Emit('}');
-    Emit('');
-  end;
-
-  if Pos('DelSafeTryStrToFloat', ReachText) > 0 then
-  begin
-    Emit('static inline DelSafeOption DelSafeTryStrToFloat(const char* s) {');
-    Emit('    if (!s) return ((DelSafeOption){ .is_some = false, .is_none = true, .num_val = 0, .str_val = "" });');
-    Emit('    while (*s == '' '' || *s == ''\t'' || *s == ''\n'' || *s == ''\r'') s++;');
-    Emit('    if (*s == ''\0'') return ((DelSafeOption){ .is_some = false, .is_none = true, .num_val = 0, .str_val = "" });');
-    Emit('    char* endp = NULL;');
-    Emit('    double v = strtod(s, &endp);');
-    Emit('    if (endp == s) return ((DelSafeOption){ .is_some = false, .is_none = true, .num_val = 0, .str_val = "" });');
-    Emit('    while (*endp == '' '' || *endp == ''\t'' || *endp == ''\n'' || *endp == ''\r'') endp++;');
-    Emit('    if (*endp != ''\0'') return ((DelSafeOption){ .is_some = false, .is_none = true, .num_val = 0, .str_val = "" });');
-    Emit('    return ((DelSafeOption){ .is_some = true, .is_none = false, .num_val = v, .str_val = "" });');
-    Emit('}');
-    Emit('');
-  end;
-
   if Pos('DelSafeStrSplit', ReachText) > 0 then
   begin
     Emit('static inline const char** DelSafeStrSplit(const char* s, const char* sep) {');
@@ -10548,6 +10577,38 @@ begin
   end;
 
   EmitTypedMonadHelpers(UOptTags, UOptInners, UResTags, UResVals, UResErrs);
+  if Pos('DelSafeTryStrToInt', ReachText) > 0 then
+  begin
+    Emit('static inline DelSafeOpt_Int32 DelSafeTryStrToInt(const char* s) {');
+    Emit('    DelSafeOpt_Int32 r; memset(&r, 0, sizeof(r)); r.is_none = true;');
+    Emit('    if (!s) return r;');
+    Emit('    while (*s == '' '' || *s == ''\t'' || *s == ''\n'' || *s == ''\r'') s++;');
+    Emit('    if (*s == ''\0'') return r;');
+    Emit('    char* endp = NULL;');
+    Emit('    long long v = strtoll(s, &endp, 10);');
+    Emit('    if (endp == s) return r;');
+    Emit('    while (*endp == '' '' || *endp == ''\t'' || *endp == ''\n'' || *endp == ''\r'') endp++;');
+    Emit('    if (*endp != ''\0'' || v < (-2147483647LL - 1LL) || v > 2147483647LL) return r;');
+    Emit('    r.is_some = true; r.is_none = false; r.value = (int32_t)v; return r;');
+    Emit('}');
+    Emit('');
+  end;
+  if Pos('DelSafeTryStrToFloat', ReachText) > 0 then
+  begin
+    Emit('static inline DelSafeOpt_Float64 DelSafeTryStrToFloat(const char* s) {');
+    Emit('    DelSafeOpt_Float64 r; memset(&r, 0, sizeof(r)); r.is_none = true;');
+    Emit('    if (!s) return r;');
+    Emit('    while (*s == '' '' || *s == ''\t'' || *s == ''\n'' || *s == ''\r'') s++;');
+    Emit('    if (*s == ''\0'') return r;');
+    Emit('    char* endp = NULL;');
+    Emit('    double v = strtod(s, &endp);');
+    Emit('    if (endp == s) return r;');
+    Emit('    while (*endp == '' '' || *endp == ''\t'' || *endp == ''\n'' || *endp == ''\r'') endp++;');
+    Emit('    if (*endp != ''\0'') return r;');
+    Emit('    r.is_some = true; r.is_none = false; r.value = v; return r;');
+    Emit('}');
+    Emit('');
+  end;
   EmitMapRuntimeHelpers(MapTags, MapKeys, MapVals);
   EmitChanRuntimeHelpers(UOptTags, UOptInners);
 

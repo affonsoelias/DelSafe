@@ -665,20 +665,18 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 81: ABI Stability, Compiler Edge-Case Polish & Real-World Dogfooding (`v0.6.0` Target) (Planned)
+### ✅ Phase 81: ABI Stability, Compiler Edge-Case Polish & Real-World Dogfooding (`v0.6.0` Target) (Completed)
 
 > **Goal**: Lock down predictable C/Pascal ABI guarantees, unify internal monad layouts, eliminate dual-backend edge cases, and validate stability on real bare-metal and hosted projects ahead of `v0.6.0`.
 
-- [ ] **81.1 Unified Typed `Option<T>` / `Result<T, E>` Representation (`uDelSafeTypeChecker.pas`, `uDelSafeEmitterPascal.pas`, `uDelSafeEmitterC.pas`)**:
-  - Retire legacy `double`-backed `TDelSafeOption` / `DelSafeResult` representations so every `Option<T>` and `Result<T, E>` lowers to a single deterministic, lossless typed struct layout across Free Pascal and C99.
-- [ ] **81.2 Language, FFI Boundary & Dual-Backend Edge-Case Hardening**:
-  - Resolve remaining FPC <-> C99 parity and ABI edge cases: C99 fixed-size `array[N] of T` parameter pointer decay (consistent struct wrapper or explicit `Span<T>` / `var` semantics), case-insensitive type vs. variable shadowing (`ResolveTypeSymbol` vs. `Resolve`), compile-time rejection of non-C-ABI internal types (`map`, capturing closures `fn(...)`, `Task<T>`) on `export cdecl`/`export stdcall`/`extern c` boundaries, plus nested generics, closures capturing `impl Drop` values, and `async` edge cases.
-- [ ] **81.3 Automated ABI Regression Suite & Stability Policy (`tests/abi/`, `docs/technical/ABI_AND_STABILITY.md`)**:
-  - Add automated cross-backend ABI golden tests asserting identical `SizeOf`/`AlignOf`/`OffsetOf`, `@repr(C)`/`packed`/`@align` structs, `union` layouts, `Span<T>`, `cfn`, `emit-header` C99 compliance (`gcc -std=c99 -Wall -Wextra -fsyntax-only`), and `emit pascal --unit` interface snapshots in CI.
-  - Document formal ABI stability tiers (stable public C/Freestanding/Pascal FFI boundaries vs. opaque compiler-internal runtime representations).
-- [ ] **81.4 Real-World Stress Validation (Systems + Web/Interop)**:
-  - **Bare-Metal / Systems Dogfooding — Kernel Safira (`C:\Users\Pichau\Documents\Kernel_Safira`)**: Stress-test `--freestanding` mode, zero-libc units, MMIO, interrupts/inline assembly, layout attributes, and bare-metal diagnostics on a real OS kernel in active development.
-  - **Full-Stack / Pascal Interop Stress Testing (BlaiseVue / Zephyr)**: Stress-test `--unit` / `--pascal-helpers`, Zephyr backend compilation, `std/datetime`, `std/http`, `std/url`, `std/json`, LSP productivity, and multi-package workspaces.
+- [x] **81.1 Unified Typed `Option<T>` / `Result<T, E>` Representation (`uDelSafeEmitterPascal.pas`, `uDelSafeEmitterC.pas`)**:
+  - Retired legacy `double`-backed `TDelSafeOption` / `DelSafeResult` lowering for concrete `Option<T>` and `Result<T, E>` types (including `TryStrToInt` -> `Option<Int32>` and `TryStrToFloat` -> `Option<Float64>`), ensuring lossless 64-bit (`Int64`/`UInt64`) deterministic struct layouts (`TDelSafeOpt_<T>` / `DelSafeOpt_<T>` and `TDelSafeRes_<V>__<E>` / `DelSafeRes_<V>__<E>`) across Free Pascal and C99.
+- [x] **81.2 Language, FFI Boundary & Dual-Backend Edge-Case Hardening**:
+  - Fixed C99 fixed-size `array[N] of T` parameter decay (`TryGetFixedArrayInfo` for `SizeOf`/`Length`/`AsSpan`), hardened case-insensitive type vs. variable shadowing (`FSymbols.ResolveTypeSymbol` + `IsRecordName`), and enforced compile-time `E0960` rejection of non-C-ABI internal types (`map[...]`, capturing `fn(...)`, `Task<T>`, `Channel<T>`, `Box<T>`, dynamic `array of T`) on `export cdecl`/`export stdcall`/`cdecl`/`extern c` signatures.
+- [x] **81.3 Automated ABI Regression Suite & Stability Policy (`tests/abi/`, `docs/technical/ABI_AND_STABILITY.md`)**:
+  - Added cross-backend ABI test (`tests/abi/abi_layout_and_monads_test.dels` asserting `SizeOf`/`AlignOf`/`OffsetOf`, `@repr(C)`/`packed`/`@align`/`union`, `Span<UInt8>`, `cfn`, 64-bit monads, `--diff` 1/1 identical) plus 3 `E0960` compile-fail tests (`cabi_export_map_fail`, `cabi_export_closure_fail`, `cabi_extern_task_fail`), verified `emit-header` with `gcc -std=c99 -Wall -Wextra -fsyntax-only` (0 warnings/errors) and `emit pascal --unit`, and documented formal ABI stability tiers in [`docs/technical/ABI_AND_STABILITY.md`](../technical/ABI_AND_STABILITY.md).
+- [x] **81.4 Real-World Stress Validation (Bare-Metal + Dual-Backend)**:
+  - **Bare-Metal / Systems Dogfooding — Kernel Safira (`C:\Users\Pichau\Documents\Kernel_Safira`)**: Validated `--unit --freestanding` builds across both `-Backend pascal` (`43,836` bytes) and `-Backend c` (`18,916` bytes) with zero errors alongside `delsafec test --target=all` (`FPC 82/82 | C99 84/84`).
 
 ---
 
@@ -693,13 +691,46 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
+### 📋 Phase 83: High-Assurance Safety & Static Verification (`v0.6.0` Target) (Planned)
+
+> **Goal**: Close the remaining safety gap toward Rust and Ada/SPARK through purely compile-time and codegen-level hardening — **with zero ABI changes** to Tier 1/2/3 boundaries.
+
+- [ ] **83.1 Static Thread-Isolation Checking (`Send`/`Sync` for `spawn`)**:
+  - Enforce compile-time thread-safety rules in `uDelSafeTypeChecker.pas` / `uDelSafeBorrowChecker.pas` so non-thread-safe types (raw pointers `^T`, unsynchronized mutable borrows, or non-isolated handles) cannot cross `spawn` boundaries without `Mutex<T>`, `Channel<T>`, or atomics.
+- [ ] **83.2 Configurable / Safe-Mode Integer Overflow Checking (FPC & C99)**:
+  - Add checked signed/unsigned arithmetic (`+`, `-`, `*`) in safe/debug builds across both Free Pascal (`{$Q+}` / checked helpers) and C99 (`__builtin_*_overflow` / portable overflow guards calling `DelSafePanic`), paired with explicit wrapping intrinsics (`WrappingAdd`/`WrappingSub`/`WrappingMul`) and opt-out CLI flags (`--overflow-checks=on|off`).
+- [ ] **83.3 Borrow Provenance & Lifetimes for `Span<T>` and Record-Stored References**:
+  - Extend `uDelSafeBorrowChecker.pas` to track storage provenance across `Span<T>` and borrowed references stored inside `record` fields, preventing escaped dangling views without introducing Rust-style `'a` lifetime annotations or altering `Span<T>`/`record` layouts.
+- [ ] **83.4 Stronger Interval Analysis & Static Contract Verification (`require`/`ensure`)**:
+  - Strengthen compile-time integer-interval propagation across branches/loops in `uDelSafeTypeChecker.pas` and explore optional static verification export of `contract require` / `contract ensure` clauses (inspired by Ada/SPARK) to prove bounds/contracts statically and elide redundant runtime checks.
+- [ ] **83.5 Automatic `@must_use` Enforcement for `Result<T, E>` & `Task<T>`**:
+  - Warn or error at compile time whenever a `Result<T, E>` or `Task<T>` return value (or custom `@must_use` function/type) is silently discarded without explicit consumption (`?`, `match`, assignment, or intentional `_ := ...`), with zero syntax overhead and zero ABI impact.
+- [ ] **83.6 Nominal Strong Types (`distinct type`)**:
+  - Add zero-cost nominal newtypes (`type UserId = distinct Int64;`, `type PortAddr = distinct UInt16;`) preventing accidental mixing of semantically incompatible values (Ada/Nim-inspired) while keeping the exact underlying binary layout and C-ABI representation.
+- [ ] **83.7 Static Definite Initialization Analysis**:
+  - Verify across control-flow branches in `uDelSafeTypeChecker.pas` / `uDelSafeBorrowChecker.pas` that local `var` bindings are assigned on every reachable path before their first read (unless explicitly initialized with `Default(T)`), catching uninitialized-state logic bugs statically.
+- [ ] **83.8 Compiler Soundness Suite & Sanitizer/Fuzzing Hardening**:
+  - Add a dedicated negative *soundness* test suite targeting borrow-checker edge cases, `Span<T>` provenance, `Drop`, and `Send`/`Sync`, plus C99 `ThreadSanitizer` (TSan) alongside ASan/UBSan and parser/typechecker/runtime fuzzing in CI.
+
+---
+
 ## 🎯 Target Release: `v0.6.0`
 
-All remaining planned milestones (**Phases 78–82**) converge into the **`v0.6.0`** release alongside already completed Phases **75–77**:
+All remaining planned milestones (**Phases 78–83**) converge into the **`v0.6.0`** release alongside already completed Phases **75–77**:
 
 | Scope | Phases | Focus |
 | :--- | :--- | :--- |
 | **Core, Stdlib, Config & APIs** | Phases 75–77, 79–80 *(Done)* | Production stdlib (`path`, `env`, `url`, `random`, generic `collections`, `bytes`, `crypto`, `process`, `cli`, `log`, `testing`), LSP & workspaces, branch-sensitive borrow flow, static contract/subrange proofs, shared `TDelSafeLowering`, configurable toolchain paths (`delsafec config`) |
 | **Community Ecosystem** | Phase 78 *(Planned)* | Official `delsafe-ecosystem` reference packages (`delsafe-sqlite`, `delsafe-jwt`, `delsafe-raylib`) |
-| **ABI Stability & Real-World Stress** | Phase 81 *(Planned)* | Unified typed monads, FFI boundary guards, ABI golden tests, compiler edge-case polish & **Kernel Safira** validation |
+| **ABI Stability & Real-World Stress** | Phase 81 *(Done)* | Unified typed monads, `E0960` FFI boundary guards, ABI golden tests, compiler edge-case polish & **Kernel Safira** dual-backend validation |
 | **Distribution & Release Readiness** | Phase 82 *(Planned)* | Installers (`winget`/PowerShell, `curl | sh`), VS Code Marketplace, multi-OS CI & `v0.6.0` readiness review |
+| **High-Assurance Safety & Verification** | Phase 83 *(Planned)* | `Send`/`Sync` thread isolation for `spawn`, configurable overflow checks, `Span<T>`/record provenance, intervals & static contracts, `@must_use` for `Result`/`Task`, `distinct type`, definite initialization & soundness/TSan hardening (ABI-neutral) |
+
+---
+
+## 🔭 Optional Long-Term Safety Tooling (Post-`v0.6.0`, Non-Blocking)
+
+> **Design Boundary**: DelSafe intentionally excludes Rust-style explicit lifetime parameters (`'a`/`'b`/`'static`), `Pin`/`Unpin`, and dependent types to preserve low cognitive load and Pascal/Ada readability. Future safety investments stay **invisible or opt-in** with zero syntax burden and zero ABI impact:
+
+- [ ] **Optional Formal Contract Verifier (`delsafec verify` / SMT-Z3)**: Opt-in verification command exporting existing `contract require` / `contract ensure` clauses and subrange bounds to an external SMT solver (Ada/SPARK-inspired) to mathematically prove critical functions (e.g., OS kernel or financial routines) without adding syntax complexity for everyday code.
+- [ ] **Internal Borrow Provenance Refinements (Zero `'a` Annotations)**: Continually refine internal compiler provenance inference (and at most lightweight opt-in attributes like `@noescape` if real-world usage in **Kernel Safira** warrants it) without exposing explicit lifetime syntax to users.

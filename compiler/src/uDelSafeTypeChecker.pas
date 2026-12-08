@@ -66,6 +66,7 @@ type
     procedure Error(const ACode, AMsg: string; ALine, ACol: Integer);
     procedure RecordTypeError(E: EDelSafeTypeError);
     procedure CheckFreestandingType(const AType: string; ALine, ACol: Integer);
+    procedure CheckCAbiBoundaryType(const AType, RoutineName: string; ALine, ACol: Integer);
     function IsSpanType(const AType: string; out ElemType: string): Boolean;
     function ExprUsesTypeLayout(Expr: TASTExpr): Boolean;
     function IsUnionPodType(const AType: string; Depth: Integer = 0): Boolean;
@@ -762,6 +763,29 @@ begin
     Error('E0950', 'Closure "fn(...)" requires heap/runtime and is forbidden in --freestanding mode (use "cdecl procedure/function")', ALine, ACol);
 end;
 
+procedure TDelSafeTypeChecker.CheckCAbiBoundaryType(const AType, RoutineName: string; ALine, ACol: Integer);
+var
+  T, InnerT: string;
+begin
+  T := NormalizeTypeName(ResolveAliasType(AType));
+  if T = '' then Exit;
+  if IsSpanType(T, InnerT) then
+  begin
+    CheckCAbiBoundaryType(InnerT, RoutineName, ALine, ACol);
+    Exit;
+  end;
+  if Pos('map[', T) = 1 then
+    Error('E0960', Format('Associative map "%s" cannot cross C-ABI boundary in "%s"', [T, RoutineName]), ALine, ACol);
+  if Pos('fn(', T) = 1 then
+    Error('E0960', Format('Capturing closure "%s" cannot cross C-ABI boundary in "%s" (use "cdecl" / "extern c" callback)', [T, RoutineName]), ALine, ACol);
+  if (Pos('Task<', T) = 1) or (Pos('Channel<', T) = 1) then
+    Error('E0960', Format('Concurrency runtime type "%s" cannot cross C-ABI boundary in "%s"', [T, RoutineName]), ALine, ACol);
+  if Pos('Box<', T) = 1 then
+    Error('E0960', Format('Heap wrapper "%s" cannot cross C-ABI boundary in "%s" (pass raw pointer ^T instead)', [T, RoutineName]), ALine, ACol);
+  if Pos('array of ', T) = 1 then
+    Error('E0960', Format('Dynamic array "%s" cannot cross C-ABI boundary in "%s" (use Span<T> or ^T + length instead)', [T, RoutineName]), ALine, ACol);
+end;
+
 function TDelSafeTypeChecker.IsFreestandingAllowedBuiltin(const AName: string): Boolean;
 begin
   Result := SameText(AName, 'Ord') or SameText(AName, 'Chr') or SameText(AName, 'SizeOf') or
@@ -970,7 +994,7 @@ begin
     Exit(True);
   if Assigned(FSymbols) then
   begin
-    Sym := FSymbols.Resolve(T);
+    Sym := FSymbols.ResolveTypeSymbol(T);
     if (Sym <> nil) and (Sym.Kind = skType) and (Sym.Node is TASTSetDecl) then
       Exit(True);
   end;
@@ -992,7 +1016,7 @@ begin
   end;
   if Assigned(FSymbols) then
   begin
-    Sym := FSymbols.Resolve(T);
+    Sym := FSymbols.ResolveTypeSymbol(T);
     if (Sym <> nil) and (Sym.Kind = skType) and (Sym.Node is TASTArrayDecl) then
     begin
       ArrDecl := TASTArrayDecl(Sym.Node);
@@ -1034,7 +1058,7 @@ begin
   end;
   if Assigned(FSymbols) then
   begin
-    Sym := FSymbols.Resolve(T);
+    Sym := FSymbols.ResolveTypeSymbol(T);
     if Assigned(Sym) and (Sym.Kind = skType) and (Sym.Node is TASTArrayDecl) then
     begin
       ArrDecl := TASTArrayDecl(Sym.Node);
@@ -2313,13 +2337,13 @@ begin
   // Compatibility with subranges and user-defined types
   if Assigned(FSymbols) then
   begin
-    if Assigned(FSymbols.Resolve(T)) and (FSymbols.Resolve(T).Node is TASTSubrangeDecl) then
+    if Assigned(FSymbols.ResolveTypeSymbol(T)) and (FSymbols.ResolveTypeSymbol(T).Node is TASTSubrangeDecl) then
     begin
-      if TypesAreCompatible(TASTSubrangeDecl(FSymbols.Resolve(T).Node).BaseType, S) then Exit(True);
+      if TypesAreCompatible(TASTSubrangeDecl(FSymbols.ResolveTypeSymbol(T).Node).BaseType, S) then Exit(True);
     end;
-    if Assigned(FSymbols.Resolve(S)) and (FSymbols.Resolve(S).Node is TASTSubrangeDecl) then
+    if Assigned(FSymbols.ResolveTypeSymbol(S)) and (FSymbols.ResolveTypeSymbol(S).Node is TASTSubrangeDecl) then
     begin
-      if TypesAreCompatible(T, TASTSubrangeDecl(FSymbols.Resolve(S).Node).BaseType) then Exit(True);
+      if TypesAreCompatible(T, TASTSubrangeDecl(FSymbols.ResolveTypeSymbol(S).Node).BaseType) then Exit(True);
     end;
   end;
   Result := False;
@@ -2432,7 +2456,7 @@ begin
       Exit(NormalizeTypeName(Sym.TypeName));
     end;
 
-    Sym := FSymbols.Resolve(TASTIdentifierExpr(Acc.Target).Name);
+    Sym := FSymbols.ResolveTypeSymbol(TASTIdentifierExpr(Acc.Target).Name);
     if Assigned(Sym) then
     begin
       // Case Enum.Variant (e.g., MathError.DivisionByZero)
@@ -3148,7 +3172,7 @@ begin
     if Call.Args.Count <> 1 then
       Error('E0061', 'String interpolation expects 1 expression per "{...}" block', Call.Line, Call.Col);
     ArgType := CheckExpr(TASTCallArg(Call.Args[0]).Expr);
-    SubSym := FSymbols.Resolve(ArgType);
+    SubSym := FSymbols.ResolveTypeSymbol(ArgType);
     if IsIntegerType(ArgType) or
        (Assigned(SubSym) and (SubSym.Node is TASTSubrangeDecl) and (TASTSubrangeDecl(SubSym.Node).BaseType <> 'Char')) then
       Call.Callee := 'IntToStr'
@@ -3277,6 +3301,13 @@ begin
       else
       begin
         TypeSym := FSymbols.Resolve(T1);
+        if (not Assigned(TypeSym)) or (TypeSym.Kind <> skType) then
+        begin
+          SubSym := FSymbols.ResolveTypeSymbol(T1);
+          if Assigned(SubSym) and (SubSym.Kind = skType) and
+             ((SubSym.Node is TASTEnumDecl) or (SubSym.Node is TASTExternClassDecl)) then
+            TypeSym := SubSym;
+        end;
         if Assigned(TypeSym) and (TypeSym.Kind = skType) then
         begin
           CheckVisibility(TypeSym.IsPublic, TypeSym.SourceModule, TypeSym.Name, Call.Line, Call.Col);
@@ -3362,7 +3393,7 @@ begin
             IsModulePrefix(TASTIdentifierExpr(TASTMemberAccessExpr(TASTCallArg(Call.Args[0]).Expr).Target).Name, T2) then
     begin
       T1 := TASTMemberAccessExpr(TASTCallArg(Call.Args[0]).Expr).Member;
-      TypeSym := FSymbols.Resolve(T1);
+      TypeSym := FSymbols.ResolveTypeSymbol(T1);
       if (not Assigned(TypeSym)) or (TypeSym.Kind <> skType) or
          ((TypeSym.SourceModule <> '') and (not MatchesModuleName(T2, TypeSym.SourceModule))) then
         Error('E0425', Format('Type "%s" not found in module "%s"',
@@ -3400,7 +3431,7 @@ begin
             IsPascalUnitPrefix(TASTIdentifierExpr(TASTMemberAccessExpr(TASTCallArg(Call.Args[0]).Expr).Target).Name, PasUnit) then
     begin
       T1 := TASTMemberAccessExpr(TASTCallArg(Call.Args[0]).Expr).Member;
-      TypeSym := FSymbols.Resolve(T1);
+      TypeSym := FSymbols.ResolveTypeSymbol(T1);
       if (not Assigned(TypeSym)) or (TypeSym.Kind <> skType) or (not (TypeSym.Node is TASTExternClassDecl)) then
         Error('E0425', Format('Extern Pascal class "%s" not found in unit "%s"', [T1, PasUnit]), Call.Line, Call.Col);
       CheckVisibility(TypeSym.IsPublic, TypeSym.SourceModule, TypeSym.Name, Call.Line, Call.Col);
@@ -3839,7 +3870,7 @@ begin
         Exit('UInt32')
       else if IsDynamicArrayType(ArgType, ElemType) or IsSpanType(ArgType, ElemType) or
               IsMapType(ArgType, KeyType, ValType) or (Pos('array[', ArgType) = 1) or
-              (Assigned(FSymbols.Resolve(ArgType)) and (FSymbols.Resolve(ArgType).Node is TASTArrayDecl)) then
+              (Assigned(FSymbols.ResolveTypeSymbol(ArgType)) and (FSymbols.ResolveTypeSymbol(ArgType).Node is TASTArrayDecl)) then
         Exit('Int32')
       else
         Error('E0308', Format('Function "%s" expects String, Array, or Map, got: "%s"', [Call.Callee, ArgType]), Call.Line, Call.Col);
@@ -7007,7 +7038,11 @@ begin
     if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
       Func.ReturnType := NormalizeTypeName(Func.ReturnType);
     if (not Func.IsProcedure) and (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
+    begin
       CheckFreestandingType(Func.ReturnType, Func.Line, Func.Col);
+      if Func.IsExport or (Func.IsExtern and (Func.ExternAbi = 'c')) or Func.IsCdecl then
+        CheckCAbiBoundaryType(Func.ReturnType, Func.Name, Func.Line, Func.Col);
+    end;
 
     if (not Func.IsProcedure) and ((Func.ReturnType = '') or SameText(Func.ReturnType, 'Void')) then
       Error('E0308', Format('Function "%s" must declare a non-Void return type (use "procedure" instead)', [Func.Name]), Func.Line, Func.Col);
@@ -7022,7 +7057,11 @@ begin
         if not FSymbols.ResolveType(Param.TypeName) then
           Error('E0412', Format('Type "%s" of parameter "%s" not found', [Param.TypeName, Param.Name]), Param.Line, Param.Col);
         if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
+        begin
           CheckFreestandingType(Param.TypeName, Param.Line, Param.Col);
+          if Func.IsExport or (Func.IsExtern and (Func.ExternAbi = 'c')) or Func.IsCdecl then
+            CheckCAbiBoundaryType(Param.TypeName, Func.Name, Param.Line, Param.Col);
+        end;
         FSymbols.Define(TSymbol.Create(Param.Name, skVariable, Param.TypeName, Param.Line, Param.Col, Param.Ownership in [owMutBorrow, owOut], Param.Ownership));
       except
         on E: EDelSafeTypeError do

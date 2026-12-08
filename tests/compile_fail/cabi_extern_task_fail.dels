@@ -1,0 +1,8 @@
+// expect-error: E0960
+module cabi_extern_task_fail;
+
+extern c function SpawnNativeJob() return Task<Int32>;
+
+program Main;
+begin
+end cabi_extern_task_fail.

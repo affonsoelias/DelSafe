@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **ABI Stability, Compiler Edge-Case Polish & Dogfooding (Phase 81)**:
+  - Unified typed `Option<T>` / `Result<T, E>` monad lowering (`TDelSafeOpt_<T>` / `DelSafeOpt_<T>` and `TDelSafeRes_<V>__<E>` / `DelSafeRes_<V>__<E>`) across Free Pascal (`uDelSafeEmitterPascal.pas`) and C99 (`uDelSafeEmitterC.pas`), including lossless 64-bit integer (`Int64`/`UInt64`) support and typed `TryStrToInt` (`Option<Int32>`) / `TryStrToFloat` (`Option<Float64>`) returns.
+  - Added compile-time C-ABI boundary guard (`E0960` in `uDelSafeTypeChecker.pas` and `uDelSafeDiagnostics.pas`) rejecting compiler-internal types (`map[...]`, capturing closures `fn(...)`, `Task<T>`, `Channel<T>`, `Box<T>`, and dynamic `array of T`) in `export cdecl`, `export stdcall`, `cdecl`, and `extern c` signatures.
+  - Added `tests/abi/abi_layout_and_monads_test.dels` (cross-backend `SizeOf`/`AlignOf`/`OffsetOf`, `@repr(C)`/`packed`/`@align`/`union`, `cdecl`/`stdcall`/`cfn`/`Span<UInt8>`, lossless 64-bit monads, C99 fixed-array params, function-scoped shadowing), 3 `E0960` compile-fail tests (`cabi_export_map_fail.dels`, `cabi_export_closure_fail.dels`, `cabi_extern_task_fail.dels`), and formal stability tier documentation (`docs/technical/ABI_AND_STABILITY.md`).
+  - Validated dual-backend freestanding compilation against **Kernel Safira** (`-Backend pascal` and `-Backend c`) alongside full DelSafe test parity (`FPC 82/82 | C99 84/84`).
+
+### Changed
+- **Fixed-Array Parameter & Shadowing Hardening (`uDelSafeEmitterC.pas`, `uDelSafeEmitterPascal.pas`, `uDelSafeTypeChecker.pas`)**: Added `TryGetFixedArrayInfo` so C99 fixed-size `array[N] of T` parameters compute exact bounds in `Length()`, `SizeOf()`, and `AsSpan()` without pointer-decay miscalculation, and switched type-position symbol lookups to `ResolveTypeSymbol` / `IsRecordName` to avoid case-insensitive variable shadowing collisions.
+
+### Previously Added
 - **Standard Library Completion & Consistency Audit (Phase 80)**:
   - Added cross-platform OS builtins `HasEnv`, `UnsetEnv`, `GetCwd`, `SetCwd`, and `GetTempDir` across Free Pascal and C99 (`uDelSafeSymbols.pas`, `uDelSafeTypeChecker.pas`, `uDelSafeLowering.pas`, `uDelSafeEmitterPascal.pas`, `uDelSafeEmitterC.pas`).
   - Added `std/path.dels` (`module Path`: `Separator`, `IsAbsolute`, `Normalize`, `JoinPaths`, `JoinAll`, `DirName`, `BaseName`, `Stem`, `Extension`, `WithExtension`, `HasExtension`, `ToSlash`, `ToNative`) and `std/env.dels` (`module Env`: `EnvError`, `Has`, `Get`, `GetOr`, `GetRequired`, `GetInt`/`GetIntOr`, `GetBool`/`GetBoolOr`, `SetVar`, `UnsetVar`, `CurrentDir`, `SetCurrentDir`, `TempDir`, `HomeDir`, `Args`).

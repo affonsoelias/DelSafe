@@ -1,0 +1,11 @@
+// expect-error: E0960
+module cabi_export_closure_fail;
+
+export cdecl function ApplyClosure(cb: function(Int32) return Int32; x: Int32) return Int32 is
+begin
+    return cb(x);
+end ApplyClosure;
+
+program Main;
+begin
+end cabi_export_closure_fail.

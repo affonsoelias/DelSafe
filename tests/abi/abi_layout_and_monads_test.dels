@@ -1,0 +1,241 @@
+module abi_layout_and_monads_test;
+
+type
+    AbiColor = enum
+        Red,
+        Green,
+        Blue
+    end enum;
+
+    @repr(C)
+    CAbiPoint = record
+        x: CInt;
+        y: CInt;
+    end record;
+
+    @repr(C)
+    CAbiPacket = record
+        tag: UInt8;
+        flags: UInt32;
+        payload: UInt64;
+    end record;
+
+    PackedFrame = packed record
+        opcode: UInt8;
+        addr: UInt32;
+        tail: UInt16;
+    end record;
+
+    @align(16)
+    AlignedVec = record
+        a: UInt64;
+        b: UInt64;
+    end record;
+
+    RegWord = union
+        raw: UInt32;
+        words: array[2] of UInt16;
+    end union;
+
+    PackedBytePair = packed record
+        lo: UInt8;
+        hi: UInt8;
+    end record;
+
+    ByteOverlay = packed union
+        u16: UInt16;
+        hi_lo: PackedBytePair;
+    end union;
+
+    Vec4 = array[4] of Int32;
+    AbiBinOp = extern c function(a: CInt; b: CInt) return CInt;
+
+cdecl function AbiMulAdd(a: CInt; b: CInt) return CInt is
+begin
+    return (a * 10) + b;
+end AbiMulAdd;
+
+export cdecl function AbiAddPoints(a: CAbiPoint; b: CAbiPoint) return CAbiPoint is
+begin
+    return CAbiPoint(x: a.x + b.x, y: a.y + b.y);
+end AbiAddPoints;
+
+export stdcall function AbiStdSumSpan(s: Span<UInt8>) return UInt32 is
+var
+    sum: UInt32;
+    i: Int32;
+begin
+    sum := 0;
+    i := 0;
+    while i < Int32(s.len) do
+        sum := sum + UInt32(s[i]);
+        i := i + 1;
+    end while;
+    return sum;
+end AbiStdSumSpan;
+
+export cdecl function AbiApplyOp(op: AbiBinOp; x: CInt; y: CInt) return CInt is
+begin
+    return op(x, y);
+end AbiApplyOp;
+
+function InspectFixedParam(v: Vec4) return Int32 is
+var
+    sp: Span<Int32>;
+begin
+    Assert(Length(v) = 4, "Fixed array parameter Length() must be 4 in FPC and C99");
+    Assert(SizeOf(v) = 16, "Fixed array parameter SizeOf() must be 16 (4 * Int32)");
+    sp := v.AsSpan();
+    Assert(sp.len = 4, "Fixed array parameter AsSpan().len must be 4");
+    return v[0] + v[3] + Length(v);
+end InspectFixedParam;
+
+function WrapBigOpt(ok: Bool; v: UInt64) return Option<UInt64> is
+begin
+    if ok then
+        return Some(v);
+    else
+        return None;
+    end if;
+end WrapBigOpt;
+
+function WrapBigRes(ok: Bool; v: UInt64) return Result<UInt64, Int32> is
+begin
+    if ok then
+        return Ok(v);
+    else
+        return Err(-17);
+    end if;
+end WrapBigRes;
+
+function WrapScalarStrRes(ok: Bool; v: Int64) return Result<Int64, String> is
+begin
+    if ok then
+        return Ok(v);
+    else
+        return Err("neg-err");
+    end if;
+end WrapScalarStrRes;
+
+function PropagateBigRes(ok: Bool; v: UInt64) return Result<UInt64, Int32> is
+var
+    x: UInt64;
+begin
+    x := WrapBigRes(ok, v)?;
+    return Ok(x + UInt64(1));
+end PropagateBigRes;
+
+function TestTypeVarShadowing(abicolor: AbiColor; packedframe: Int32) return Int32 is
+var
+    f: PackedFrame;
+begin
+    f := Default(PackedFrame);
+    if abicolor = AbiColor.Green then
+        return packedframe + SizeOf(f);
+    end if;
+    return 0;
+end TestTypeVarShadowing;
+
+program Main;
+var
+    pt_in: CAbiPoint;
+    col_in: AbiColor;
+    pt_sum: CAbiPoint;
+    arr: Vec4;
+    bytes_arr: array[3] of UInt8;
+    sp_bytes: Span<UInt8>;
+    rw: RegWord;
+    bo: ByteOverlay;
+    big_u64, big_i64_u: UInt64;
+    big_i64: Int64;
+    opt_u64, opt_none: Option<UInt64>;
+    res_u64, res_err, res_prop_ok, res_prop_err: Result<UInt64, Int32>;
+    res_i64, res_i64_err: Result<Int64, String>;
+    opt_i32, opt_i32_bad: Option<Int32>;
+    opt_f64, opt_f64_bad: Option<Float64>;
+    sum_span: UInt32;
+    op_res: CInt;
+begin
+    // 1. C-ABI layout & alignment invariants across FPC and C99
+    Assert(SizeOf(CAbiPoint) = 8, "CAbiPoint must be 8 bytes");
+    Assert(SizeOf(PackedFrame) = 7, "PackedFrame must be 7 bytes");
+    Assert(AlignOf(PackedFrame) = 1, "PackedFrame align must be 1");
+    Assert(OffsetOf(PackedFrame, addr) = 1, "PackedFrame.addr offset = 1");
+    Assert(OffsetOf(PackedFrame, tail) = 5, "PackedFrame.tail offset = 5");
+    Assert(OffsetOf(CAbiPacket, flags) = 4, "CAbiPacket.flags offset = 4");
+    Assert(OffsetOf(CAbiPacket, payload) = 8, "CAbiPacket.payload offset = 8");
+    Assert(AlignOf(AlignedVec) = 16, "AlignedVec align must be 16");
+    Assert(SizeOf(RegWord) = 4, "RegWord union size = 4");
+    Assert(SizeOf(ByteOverlay) = 2, "ByteOverlay packed union size = 2");
+
+    // 2. Union byte/word layout parity
+    rw := Default(RegWord);
+    bo := Default(ByteOverlay);
+    unsafe
+        rw.raw := UInt32($12345678);
+        Assert(rw.words[0] = UInt16($5678));
+        Assert(rw.words[1] = UInt16($1234));
+        bo.u16 := UInt16($CAFE);
+        Assert(bo.hi_lo.lo = UInt8($FE));
+        Assert(bo.hi_lo.hi = UInt8($CA));
+    end unsafe;
+
+    // 3. Exported cdecl / stdcall / callback / Span C-ABI roundtrip & type/var shadowing
+    pt_in := CAbiPoint(x: 11, y: 22);
+    col_in := AbiColor.Green;
+    Assert(col_in = AbiColor.Green);
+    Assert(TestTypeVarShadowing(col_in, 10) = 17, "Function-scoped type/var shadowing works");
+    Assert(SizeOf(CAbiPoint) = SizeOf(pt_in), "CAbiPoint SizeOf matches instance");
+    pt_sum := AbiAddPoints(pt_in, CAbiPoint(x: 3, y: 4));
+    Assert((pt_sum.x = 14) and (pt_sum.y = 26));
+
+    bytes_arr[0] := 10;
+    bytes_arr[1] := 20;
+    bytes_arr[2] := 30;
+    sp_bytes := bytes_arr.AsSpan();
+    sum_span := AbiStdSumSpan(sp_bytes);
+    Assert(sum_span = 60);
+
+    op_res := AbiApplyOp(AbiMulAdd, 4, 5);
+    Assert(op_res = 45);
+
+    // 4. Fixed-size array[N] parameter decay guard in C99
+    arr[0] := 7; arr[1] := 8; arr[2] := 9; arr[3] := 13;
+    Assert(InspectFixedParam(arr) = 24);
+
+    // 5. Lossless 64-bit typed Option<T> & Result<T, E> (> 2^53 bits preserved!)
+    big_u64 := (UInt64($12345678) shl 32) or UInt64($9ABCDEF1);
+    opt_u64 := WrapBigOpt(true, big_u64);
+    opt_none := WrapBigOpt(false, UInt64(0));
+    Assert(opt_u64.is_some and (opt_u64.value = big_u64), "Option<UInt64> must not lose low bits");
+    Assert(opt_none.is_none);
+
+    res_u64 := WrapBigRes(true, big_u64);
+    res_err := WrapBigRes(false, UInt64(0));
+    Assert(res_u64.is_ok and (res_u64.value = big_u64), "Result<UInt64, Int32> lossless");
+    Assert(res_err.is_err and (res_err.error = -17));
+
+    res_prop_ok := PropagateBigRes(true, big_u64);
+    res_prop_err := PropagateBigRes(false, UInt64(0));
+    Assert(res_prop_ok.is_ok and (res_prop_ok.value = (big_u64 + UInt64(1))));
+    Assert(res_prop_err.is_err and (res_prop_err.error = -17));
+
+    big_i64 := Int64(big_u64);
+    res_i64 := WrapScalarStrRes(true, big_i64);
+    res_i64_err := WrapScalarStrRes(false, 0);
+    Assert(res_i64.is_ok and (res_i64.value = big_i64));
+    Assert(res_i64_err.is_err and (res_i64_err.error = "neg-err"));
+
+    // 6. Typed TryStrToInt / TryStrToFloat options
+    opt_i32 := TryStrToInt("12345");
+    opt_i32_bad := TryStrToInt("xyz");
+    Assert(opt_i32.is_some and (opt_i32.value = 12345) and opt_i32_bad.is_none);
+    opt_f64 := TryStrToFloat("3.25");
+    opt_f64_bad := TryStrToFloat("abc");
+    Assert(opt_f64.is_some and (opt_f64.value = 3.25) and opt_f64_bad.is_none);
+
+    big_i64_u := opt_u64.value;
+    PrintLn("ABI_LAYOUT=%d,%d,%u,%u,%d", SizeOf(CAbiPacket), SizeOf(PackedFrame),
+        UInt32(big_i64_u shr 32), UInt32(big_i64_u and UInt64($FFFFFFFF)), op_res);
+    PrintLn("=== PHASE 81 ABI REGRESSION TEST PASSED ===");
+end abi_layout_and_monads_test.

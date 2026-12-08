@@ -1581,6 +1581,12 @@ begin
     Result :=
       C + ': Freestanding / Bare-Metal Constraint Violation' + LineEnding + LineEnding +
       'Managed heap types (`String`, dynamic `array of T`, `map[...]`, `Box<T>`, closures) and OS libraries are forbidden under `--freestanding`. Use `CStr`, fixed arrays `array[N] of T`, and `Span<T>`.'
+  else if C = 'E0960' then
+    Result :=
+      'E0960: Non-C-ABI Type Across C FFI Boundary' + LineEnding + LineEnding +
+      'Compiler-internal managed/runtime types (`map[...]`, capturing closures `fn(...)`, `Task<T>`, `Channel<T>`, `Box<T>`, and dynamic `array of T`) do not have a stable C ABI layout and cannot appear in `export cdecl`, `export stdcall`, `cdecl`, `stdcall`, or `extern c` signatures.' + LineEnding +
+      LineEnding +
+      'Fix: Pass C-ABI primitives, `@repr(C)`/`packed` records, `union`, `CStr`, pointers `^T`, `Span<T>`, or `cdecl`/`extern c` function pointers (`cfn`).'
   else
     Result := '';
 end;
@@ -1625,7 +1631,8 @@ begin
     '  E0618  Expected function, found non-callable value' + LineEnding +
     '  E0701  Pascal-only FFI unavailable on C/WASM targets' + LineEnding +
     '  E0950  Managed heap/OS feature forbidden in --freestanding' + LineEnding +
-    '  E0951  Unsupported inline assembly in --freestanding';
+    '  E0951  Unsupported inline assembly in --freestanding' + LineEnding +
+    '  E0960  Non-C-ABI type crossing export cdecl / extern c boundary';
 end;
 
 end.
