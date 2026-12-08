@@ -711,12 +711,14 @@ This document tracks the official development status of the compiler toolchain a
   - Verify across control-flow branches in `uDelSafeTypeChecker.pas` / `uDelSafeBorrowChecker.pas` that local `var` bindings are assigned on every reachable path before their first read (unless explicitly initialized with `Default(T)`), catching uninitialized-state logic bugs statically.
 - [ ] **83.8 Compiler Soundness Suite & Sanitizer/Fuzzing Hardening**:
   - Add a dedicated negative *soundness* test suite targeting borrow-checker edge cases, `Span<T>` provenance, `Drop`, and `Send`/`Sync`, plus C99 `ThreadSanitizer` (TSan) alongside ASan/UBSan and parser/typechecker/runtime fuzzing in CI.
+- [ ] **83.9 Didactic Diagnostics (`--explain`) & LSP Quick-Fixes**:
+  - Every new compile-time rule in Phase 83 (`Send`/`Sync`, overflow checks, `Span<T>`/record provenance, `@must_use`, `distinct type`, and definite initialization) must ship with plain-English actionable diagnostics, full `delsafec --explain E0xxx` entries, and `TDiagEdit` quick-fixes in `delsafec fix` / `delsafec lsp` so the compiler teaches instead of frustrating developers.
 
 ---
 
 ### 📋 Phase 84: Ergonomic Value Semantics, Zero-Copy Views & Systems Polish (`v0.6.0` Target) (Planned)
 
-> **Goal**: Adopt the highest-leverage zero-GC ergonomics from modern C# and Zig/Ada (`ReadOnlySpan<T>`, `record with`, UFCS collection pipelines, `errdefer`, and exact `packed` bitfields) while preserving DelSafe's lean Pascal/Ada DNA and **zero ABI changes**.
+> **Goal**: Adopt the highest-leverage zero-GC ergonomics from modern C# and Zig/Ada (`ReadOnlySpan<T>`, `record with`, UFCS collection pipelines, `errdefer`, and exact `packed` bitfields) while preserving DelSafe's lean Pascal/Ada DNA and **zero ABI changes**. Every new check (`ReadOnlySpan<T>` mutation, `record with` unknown fields, `errdefer` scope rules, and `packed` bitfield width mismatches) must include clear didactic diagnostics, `--explain` documentation, and LSP/`delsafec fix` quick-fixes.
 
 - [ ] **84.1 `ReadOnlySpan<T>` (Immutable Zero-Copy View)**:
   - Add compile-time read-only slice view `ReadOnlySpan<T>` (`const T* ptr; size_t len;` in C99 / `{ ptr; len }` in FPC — ABI-identical to `Span<T>`), rejecting element mutation (`s[i] := ...`), allowing zero-copy conversion from `Span<T>` and `String.AsBytes()`, and full `--freestanding` compatibility.
