@@ -41,10 +41,10 @@ function SplitMix64Step(mut borrow state: UInt64) return UInt64 is
 var
     z: UInt64;
 begin
-    state := state + U64($9e3779b9, $7f4a7c15);
+    state := WrappingAdd(state, U64($9e3779b9, $7f4a7c15));
     z := state;
-    z := (z xor (z shr 30)) * U64($bf58476d, $1ce4e5b9);
-    z := (z xor (z shr 27)) * U64($94d049bb, $133111eb);
+    z := WrappingMul(z xor (z shr 30), U64($bf58476d, $1ce4e5b9));
+    z := WrappingMul(z xor (z shr 27), U64($94d049bb, $133111eb));
     return z xor (z shr 31);
 end SplitMix64Step;
 
@@ -87,7 +87,7 @@ function NextUInt64(mut borrow r: Rng) return UInt64 is
 var
     res, t: UInt64;
 begin
-    res := RotL64(r.s1 * UInt64(5), 7) * UInt64(9);
+    res := WrappingMul(RotL64(WrappingMul(r.s1, UInt64(5)), 7), UInt64(9));
     t := r.s1 shl 17;
 
     r.s2 := r.s2 xor r.s0;
@@ -114,18 +114,18 @@ begin
     end if;
     lo_u := UInt64(min_val);
     hi_u := UInt64(max_val);
-    range_diff := hi_u - lo_u;
+    range_diff := WrappingSub(hi_u, lo_u);
     max_u := U64($FFFFFFFF, $FFFFFFFF);
     if range_diff = max_u then
         return Int64(NextUInt64(mut borrow r));
     end if;
-    span := range_diff + UInt64(1);
-    threshold := ((max_u - span) + UInt64(1)) mod span;
+    span := WrappingAdd(range_diff, UInt64(1));
+    threshold := WrappingAdd(max_u - span, UInt64(1)) mod span;
     while true do
         x := NextUInt64(mut borrow r);
         if x >= threshold then
             offset := x mod span;
-            return Int64(lo_u + offset);
+            return Int64(WrappingAdd(lo_u, offset));
         end if;
     end while;
     return min_val;

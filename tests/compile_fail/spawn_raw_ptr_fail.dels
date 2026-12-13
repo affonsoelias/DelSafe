@@ -1,0 +1,24 @@
+// expect-error: E0965
+module spawn_raw_ptr_fail;
+
+function WorkerPtr(p: ^Int32) return Int32 is
+begin
+    if p = nil then
+        return 0;
+    end if;
+    return 1;
+end WorkerPtr;
+
+program Main;
+var
+    x: Int32;
+    p: ^Int32;
+    t: Task<Int32>;
+begin
+    x := 42;
+    unsafe
+        p := @x;
+    end unsafe;
+    t := spawn WorkerPtr(p);
+    PrintLn("%d", await t);
+end spawn_raw_ptr_fail.

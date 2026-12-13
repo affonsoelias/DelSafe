@@ -55,6 +55,8 @@ Type
       FToolchainLoaded: Boolean;
       FFreestanding: Boolean;
       FSharedRuntime: Boolean;
+      FOverflowChecks: Boolean;
+      FInConstExpr: Boolean;
       FVolatileReadTypes: TStringList;
       FVolatileWriteTypes: TStringList;
 
@@ -76,6 +78,8 @@ Type
       Procedure EmitAlignProbeTypes;
       Procedure EmitSpanRuntimeHelpers(DeclOnly: Boolean);
       Procedure EmitBitHelpers(DeclOnly: Boolean);
+      Function ResolveIntArithTag(Const LType, RType: String): string;
+      Procedure EmitOverflowAndWrappingHelpers(Const RefText: String);
       Function AtomicTypeTag(Const AType: String): string;
       Function UsesAtomicHelpers(Const RefText: String): Boolean;
       Procedure EmitAtomicHelpers(Const RefText: String);
@@ -253,6 +257,7 @@ Type
                         Freestanding: Boolean = False; PascalHelpers: Boolean = False): string;
       Class Function GenerateRuntimeUnit: string;
       Class Function GenerateLazarusPackageLpk(Const PkgName: String; UnitFiles: TStrings): string;
+      property OverflowChecks: Boolean read FOverflowChecks write FOverflowChecks;
       End;
 
       Implementation
@@ -297,6 +302,8 @@ Type
         FSpawnRefNames := TStringList.Create;
         FSpawnRefTargets := TStringList.Create;
         FToolchainLoaded := False;
+        FOverflowChecks := False;
+        FInConstExpr := False;
         FVolatileReadTypes := TStringList.Create;
         FVolatileWriteTypes := TStringList.Create;
       End;
@@ -807,6 +814,205 @@ Type
             Emit('end;');
             Emit('');
           End;
+      End;
+
+      Function TDelSafeEmitterPascal.ResolveIntArithTag(Const LType, RType: String): string;
+      Var
+        LT, RT: string;
+
+        Function MapIntTag(Const T: String): string;
+        Var
+          K: Integer;
+        Begin
+          If (T = 'Int8') Or (T = 'ShortInt') Or (T = 'CChar') Then Exit('Int8');
+          If (T = 'Int16') Or (T = 'SmallInt') Or (T = 'CShort') Then Exit('Int16');
+          If (T = 'Int32') Or (T = 'LongInt') Or (T = 'Integer') Or (T = 'CInt') Then Exit('Int32');
+          If (T = 'Int64') Or (T = 'CLong') Then Exit('Int64');
+          If (T = 'UInt8') Or (T = 'Byte') Then Exit('UInt8');
+          If (T = 'UInt16') Or (T = 'Word') Then Exit('UInt16');
+          If (T = 'UInt32') Or (T = 'LongWord') Or (T = 'Cardinal') Or (T = 'CUInt') Then Exit('UInt32');
+          If (T = 'UInt64') Or (T = 'CULong') Or (T = 'QWord') Then Exit('UInt64');
+          If (T = 'ISize') Or (T = 'PtrInt') Or (T = 'SizeInt') Then Exit('ISize');
+          If (T = 'USize') Or (T = 'PtrUInt') Or (T = 'SizeUInt') Then Exit('USize');
+          If Assigned(FModule) Then
+            For K := 0 To FModule.Types.Count - 1 Do
+              If (FModule.Types[K] is TASTSubrangeDecl) And
+                 SameText(TASTSubrangeDecl(FModule.Types[K]).Name, T) And
+                 (TASTSubrangeDecl(FModule.Types[K]).BaseType <> 'Char') Then
+                Exit('Int32');
+          Result := '';
+        End;
+      Begin
+        Result := '';
+        LT := ResolveAliasType(Trim(LType));
+        RT := ResolveAliasType(Trim(RType));
+        If (LT = '') Or (RT = '') Then Exit('');
+        If (LT = 'String') Or (RT = 'String') Or (LT = 'Char') Or (RT = 'Char') Or
+           (LT = 'Float32') Or (RT = 'Float32') Or (LT = 'Float64') Or (RT = 'Float64') Or
+           (LT = 'FloatLiteral') Or (RT = 'FloatLiteral') Or
+           (LT = 'Pointer') Or (RT = 'Pointer') Or (LT = 'CStr') Or (RT = 'CStr') Or
+           (Pos('^', LT) = 1) Or (Pos('^', RT) = 1) Or
+           IsSetType(LT) Or IsSetType(RT) Then Exit('');
+        If (LT = 'IntLiteral') And (RT = 'IntLiteral') Then Exit('');
+        If LT = 'IntLiteral' Then Exit(MapIntTag(RT));
+        If RT = 'IntLiteral' Then Exit(MapIntTag(LT));
+        LT := MapIntTag(LT);
+        RT := MapIntTag(RT);
+        If (LT = '') Or (RT = '') Then Exit('');
+        If (LT = 'UInt64') Or (RT = 'UInt64') Then Exit('UInt64');
+        If (LT = 'Int64') Or (RT = 'Int64') Then Exit('Int64');
+        If (LT = 'USize') Or (RT = 'USize') Then Exit('USize');
+        If (LT = 'ISize') Or (RT = 'ISize') Then Exit('ISize');
+        If (LT = 'UInt32') Or (RT = 'UInt32') Then Exit('UInt32');
+        If (LT = 'Int32') Or (RT = 'Int32') Then Exit('Int32');
+        Result := LT;
+      End;
+
+      Procedure TDelSafeEmitterPascal.EmitOverflowAndWrappingHelpers(Const RefText: String);
+      Const
+        Tags: array[0..9] of string = ('Int8', 'Int16', 'Int32', 'Int64', 'UInt8', 'UInt16', 'UInt32', 'UInt64', 'ISize', 'USize');
+        PasTypes: array[0..9] of string = ('Int8', 'Int16', 'Int32', 'Int64', 'UInt8', 'UInt16', 'UInt32', 'UInt64', 'PtrInt', 'PtrUInt');
+        WrapCasts: array[0..9] of string = ('UInt8', 'UInt16', 'UInt32', 'UInt64', 'UInt8', 'UInt16', 'UInt32', 'UInt64', 'PtrUInt', 'PtrUInt');
+      Var
+        I: Integer;
+        Tag, PasT, WrapU, PanicCall: string;
+        NeedAny: Boolean;
+      Begin
+        If FFreestanding Then
+          PanicCall := '  begin DelSafePanic(PChar(''Integer overflow''#0), PChar(''arithmetic''#0), 0); Exit(0); end;'
+        Else
+          PanicCall := '  begin {$IFDEF PAS2JS}WriteLn(''DelSafe Panic: integer overflow''); Halt(1);{$ELSE}WriteLn(ErrOutput, ''DelSafe Panic: integer overflow''); Halt(1);{$ENDIF} end;';
+
+        NeedAny := False;
+        For I := 0 To High(Tags) Do
+        Begin
+          Tag := Tags[I];
+          PasT := PasTypes[I];
+          WrapU := WrapCasts[I];
+
+          If Pos('DelSafeWrapAdd_' + Tag + '(', RefText) > 0 Then
+          Begin
+            NeedAny := True;
+            Emit(Format('function DelSafeWrapAdd_%s(const A, B: %s): %s;', [Tag, PasT, PasT]));
+            Emit(Format('begin {$PUSH}{$Q-}{$R-} Result := %s(%s(A) + %s(B)); {$POP} end;', [PasT, WrapU, WrapU]));
+          End;
+          If Pos('DelSafeWrapSub_' + Tag + '(', RefText) > 0 Then
+          Begin
+            NeedAny := True;
+            Emit(Format('function DelSafeWrapSub_%s(const A, B: %s): %s;', [Tag, PasT, PasT]));
+            Emit(Format('begin {$PUSH}{$Q-}{$R-} Result := %s(%s(A) - %s(B)); {$POP} end;', [PasT, WrapU, WrapU]));
+          End;
+          If Pos('DelSafeWrapMul_' + Tag + '(', RefText) > 0 Then
+          Begin
+            NeedAny := True;
+            Emit(Format('function DelSafeWrapMul_%s(const A, B: %s): %s;', [Tag, PasT, PasT]));
+            Emit(Format('begin {$PUSH}{$Q-}{$R-} Result := %s(%s(A) * %s(B)); {$POP} end;', [PasT, WrapU, WrapU]));
+          End;
+
+          If (Pos('DelSafeChkAdd_' + Tag + '(', RefText) > 0) Or
+             (Pos('DelSafeChkSub_' + Tag + '(', RefText) > 0) Or
+             (Pos('DelSafeChkMul_' + Tag + '(', RefText) > 0) Then
+          Begin
+            NeedAny := True;
+            If (Tag = 'Int8') Or (Tag = 'Int16') Or (Tag = 'Int32') Then
+            Begin
+              If Pos('DelSafeChkAdd_' + Tag + '(', RefText) > 0 Then
+              Begin
+                Emit(Format('function DelSafeChkAdd_%s(const A, B: %s): %s; var R: Int64;', [Tag, PasT, PasT]));
+                Emit('begin');
+                Emit('  R := Int64(A) + Int64(B);');
+                Emit(Format('  if (R < Low(%s)) or (R > High(%s)) then', [PasT, PasT]));
+                Emit(PanicCall);
+                Emit(Format('  Result := %s(R);', [PasT]));
+                Emit('end;');
+              End;
+              If Pos('DelSafeChkSub_' + Tag + '(', RefText) > 0 Then
+              Begin
+                Emit(Format('function DelSafeChkSub_%s(const A, B: %s): %s; var R: Int64;', [Tag, PasT, PasT]));
+                Emit('begin');
+                Emit('  R := Int64(A) - Int64(B);');
+                Emit(Format('  if (R < Low(%s)) or (R > High(%s)) then', [PasT, PasT]));
+                Emit(PanicCall);
+                Emit(Format('  Result := %s(R);', [PasT]));
+                Emit('end;');
+              End;
+              If Pos('DelSafeChkMul_' + Tag + '(', RefText) > 0 Then
+              Begin
+                Emit(Format('function DelSafeChkMul_%s(const A, B: %s): %s; var R: Int64;', [Tag, PasT, PasT]));
+                Emit('begin');
+                Emit('  R := Int64(A) * Int64(B);');
+                Emit(Format('  if (R < Low(%s)) or (R > High(%s)) then', [PasT, PasT]));
+                Emit(PanicCall);
+                Emit(Format('  Result := %s(R);', [PasT]));
+                Emit('end;');
+              End;
+            End
+            Else If (Tag = 'Int64') Or (Tag = 'ISize') Then
+            Begin
+              If Pos('DelSafeChkAdd_' + Tag + '(', RefText) > 0 Then
+              Begin
+                Emit(Format('function DelSafeChkAdd_%s(const A, B: %s): %s;', [Tag, PasT, PasT]));
+                Emit('begin');
+                Emit(Format('  if ((B > 0) and (A > High(%s) - B)) or ((B < 0) and (A < Low(%s) - B)) then', [PasT, PasT]));
+                Emit(PanicCall);
+                Emit('  {$PUSH}{$Q-}{$R-} Result := A + B; {$POP}');
+                Emit('end;');
+              End;
+              If Pos('DelSafeChkSub_' + Tag + '(', RefText) > 0 Then
+              Begin
+                Emit(Format('function DelSafeChkSub_%s(const A, B: %s): %s;', [Tag, PasT, PasT]));
+                Emit('begin');
+                Emit(Format('  if ((B < 0) and (A > High(%s) + B)) or ((B > 0) and (A < Low(%s) + B)) then', [PasT, PasT]));
+                Emit(PanicCall);
+                Emit('  {$PUSH}{$Q-}{$R-} Result := A - B; {$POP}');
+                Emit('end;');
+              End;
+              If Pos('DelSafeChkMul_' + Tag + '(', RefText) > 0 Then
+              Begin
+                Emit(Format('function DelSafeChkMul_%s(const A, B: %s): %s;', [Tag, PasT, PasT]));
+                Emit('begin');
+                Emit('  if (A = 0) or (B = 0) then Exit(0);');
+                Emit(Format('  if ((A = Low(%s)) and (B <> 1)) or ((B = Low(%s)) and (A <> 1)) then', [PasT, PasT]));
+                Emit(PanicCall);
+                Emit(Format('  if ((A > 0) and (B > 0) and (A > High(%s) div B)) or ((A > 0) and (B < 0) and (B < Low(%s) div A)) or ((A < 0) and (B > 0) and (A < Low(%s) div B)) or ((A < 0) and (B < 0) and (A < High(%s) div B)) then', [PasT, PasT, PasT, PasT]));
+                Emit(PanicCall);
+                Emit('  {$PUSH}{$Q-}{$R-} Result := A * B; {$POP}');
+                Emit('end;');
+              End;
+            End
+            Else
+            Begin
+              If Pos('DelSafeChkAdd_' + Tag + '(', RefText) > 0 Then
+              Begin
+                Emit(Format('function DelSafeChkAdd_%s(const A, B: %s): %s;', [Tag, PasT, PasT]));
+                Emit('begin');
+                Emit(Format('  if A > High(%s) - B then', [PasT]));
+                Emit(PanicCall);
+                Emit('  {$PUSH}{$Q-}{$R-} Result := A + B; {$POP}');
+                Emit('end;');
+              End;
+              If Pos('DelSafeChkSub_' + Tag + '(', RefText) > 0 Then
+              Begin
+                Emit(Format('function DelSafeChkSub_%s(const A, B: %s): %s;', [Tag, PasT, PasT]));
+                Emit('begin');
+                Emit('  if A < B then');
+                Emit(PanicCall);
+                Emit('  {$PUSH}{$Q-}{$R-} Result := A - B; {$POP}');
+                Emit('end;');
+              End;
+              If Pos('DelSafeChkMul_' + Tag + '(', RefText) > 0 Then
+              Begin
+                Emit(Format('function DelSafeChkMul_%s(const A, B: %s): %s;', [Tag, PasT, PasT]));
+                Emit('begin');
+                Emit(Format('  if (B <> 0) and (A > High(%s) div B) then', [PasT]));
+                Emit(PanicCall);
+                Emit('  {$PUSH}{$Q-}{$R-} Result := A * B; {$POP}');
+                Emit('end;');
+              End;
+            End;
+          End;
+        End;
+        If NeedAny Then Emit('');
       End;
 
       Function TDelSafeEmitterPascal.AtomicTypeTag(Const AType: String): string;
@@ -4109,7 +4315,8 @@ Begin
       Exit(TargetType);
     End;
   If (SameText(Call.Callee, 'Min') Or SameText(Call.Callee, 'Max') Or SameText(
-     Call.Callee, 'Clamp')) And (Call.Args.Count >= 2) Then
+     Call.Callee, 'Clamp') Or SameText(Call.Callee, 'WrappingAdd') Or
+     SameText(Call.Callee, 'WrappingSub') Or SameText(Call.Callee, 'WrappingMul')) And (Call.Args.Count >= 2) Then
     Begin
       LeftType := ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[0]).
                   Expr));
@@ -4646,6 +4853,16 @@ Begin
                        (TASTLiteralExpr(Bin.Left).Value[1] <> '-')) Then
                  LeftStr := 'UInt64(' + LeftStr + ')';
                Result := Format('(%s %s %s)', [LeftStr, Bin.Op, RightStr]);
+             End
+      Else If FOverflowChecks And (Not FInConstExpr) And
+              ((Bin.Op = '+') Or (Bin.Op = '-') Or (Bin.Op = '*')) And
+              (ResolveIntArithTag(GetExprTypeName(Bin.Left), GetExprTypeName(Bin.Right)) <> '') Then
+             Begin
+               TgtT := ResolveIntArithTag(GetExprTypeName(Bin.Left), GetExprTypeName(Bin.Right));
+               If Bin.Op = '+' Then SrcT := 'Add'
+               Else If Bin.Op = '-' Then SrcT := 'Sub'
+               Else SrcT := 'Mul';
+               Result := Format('DelSafeChk%s_%s(%s, %s)', [SrcT, TgtT, EmitExpr(Bin.Left), EmitExpr(Bin.Right)]);
              End
       Else
         Result := Format('(%s %s %s)', [EmitExpr(Bin.Left), Bin.Op, EmitExpr(Bin
@@ -5393,6 +5610,19 @@ Begin
                     EmitTypeRef(TargetT), EmitExpr(TASTCallArg(Call.Args[0]).
                     Expr), EmitExpr(TASTCallArg(Call.Args[1]).Expr), EmitExpr(
                     TASTCallArg(Call.Args[2]).Expr)]);
+          Exit;
+        End;
+
+      If (SameText(Call.Callee, 'WrappingAdd') Or SameText(Call.Callee, 'WrappingSub') Or SameText(Call.Callee, 'WrappingMul')) And (Call.Args.Count = 2) Then
+        Begin
+          TargetT := ResolveIntArithTag(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr),
+                                        GetExprTypeName(TASTCallArg(Call.Args[1]).Expr));
+          If TargetT = '' Then TargetT := 'Int32';
+          If SameText(Call.Callee, 'WrappingAdd') Then SrcT := 'Add'
+          Else If SameText(Call.Callee, 'WrappingSub') Then SrcT := 'Sub'
+          Else SrcT := 'Mul';
+          Result := Format('DelSafeWrap%s_%s(%s, %s)', [SrcT, TargetT,
+            EmitExpr(TASTCallArg(Call.Args[0]).Expr), EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
           Exit;
         End;
 
@@ -12133,13 +12363,21 @@ Begin
               ConstBodies[I] := Format('%s: PChar = %s;', [ConstDecl.Name,
                 EscapePascalString(TASTLiteralExpr(ConstDecl.ValueExpr).Value)]);
           End
-        Else If ConstDecl.DeclaredType <> '' Then
-          ConstBodies[I] := Format('%s: %s = %s;', [ConstDecl.Name, EmitTypeRef(
-                            ConstDecl.DeclaredType), EmitExpr(ConstDecl.
-                            ValueExpr)])
         Else
-          ConstBodies[I] := Format('%s = %s;', [ConstDecl.Name, EmitExpr(
-                            ConstDecl.ValueExpr)]);
+          Begin
+            FInConstExpr := True;
+            Try
+              If ConstDecl.DeclaredType <> '' Then
+                ConstBodies[I] := Format('%s: %s = %s;', [ConstDecl.Name, EmitTypeRef(
+                                  ConstDecl.DeclaredType), EmitExpr(ConstDecl.
+                                  ValueExpr)])
+              Else
+                ConstBodies[I] := Format('%s = %s;', [ConstDecl.Name, EmitExpr(
+                                  ConstDecl.ValueExpr)]);
+            Finally
+              FInConstExpr := False;
+            End;
+          End;
         ConstUsed[I] := KeepAll Or (ConstDecl.SourceModule = '');
       End;
 
@@ -12698,7 +12936,7 @@ Begin
             If (Not Func.IsExtern) And SameText(Func.Name, 'DelSafePanic') Then
               Begin HasLocalPanic := True; Break; End;
           End;
-        NeedPanicExtern := (Not HasLocalPanic) And ((Pos('DelSafePanic(', ReachText) > 0) Or (FSpanTags.Count > 0));
+        NeedPanicExtern := (Not HasLocalPanic) And ((Pos('DelSafePanic(', ReachText) > 0) Or (FSpanTags.Count > 0) Or (Pos('DelSafeChk', ReachText) > 0));
         If NeedPanicExtern Then
           Begin
             Emit('procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name ''DelSafePanic'';');
@@ -12737,6 +12975,7 @@ Begin
         EmitSpanRuntimeHelpers(False);
         If Pos('DelSafeBit', ReachText) > 0 Then
           EmitBitHelpers(False);
+        EmitOverflowAndWrappingHelpers(ReachText);
         EmitAtomicHelpers(ReachText);
 
         For I := 0 To AModule.Functions.Count - 1 Do
@@ -13170,6 +13409,7 @@ Begin
         EmitSpanRuntimeHelpers(False);
         If Pos('DelSafeBit', ReachText) > 0 Then
           EmitBitHelpers(False);
+        EmitOverflowAndWrappingHelpers(ReachText);
         EmitAtomicHelpers(ReachText);
 
         For I := 0 To AModule.Functions.Count - 1 Do
@@ -13478,6 +13718,7 @@ Begin
         EmitSpanRuntimeHelpers(False);
         If Pos('DelSafeBit', ReachText) > 0 Then
           EmitBitHelpers(False);
+        EmitOverflowAndWrappingHelpers(ReachText);
         EmitAtomicHelpers(ReachText);
 
         For I := 0 To AModule.Functions.Count - 1 Do

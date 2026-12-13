@@ -47,6 +47,8 @@ type
     FSpawns: TFPList;
     FFreestanding: Boolean;
     FAsUnit: Boolean;
+    FOverflowChecks: Boolean;
+    FInConstExpr: Boolean;
     FEmitLineDirectives: Boolean;
     FSuppressLineDirectives: Boolean;
     FLastLineDirNum: Integer;
@@ -97,6 +99,8 @@ type
     function IsUnionType(const AType: string): Boolean;
     procedure EmitSpanRuntimeHelpers;
     procedure EmitBitHelpers;
+    function ResolveIntArithTag(const LType, RType: string): string;
+    procedure EmitOverflowAndWrappingHelpers(const RefText: string);
     function AtomicTypeTag(const AType: string): string;
     procedure EmitAtomicHelpers(const RefText: string);
     procedure RegisterLambda(L: TASTLambdaExpr);
@@ -177,6 +181,7 @@ type
     destructor Destroy; override;
     function GenerateHeader(AModule: TASTModule; Freestanding: Boolean = False): string;
     function Generate(AModule: TASTModule; Freestanding: Boolean = False; AsUnit: Boolean = False; EmitLineDirectives: Boolean = False): string;
+    property OverflowChecks: Boolean read FOverflowChecks write FOverflowChecks;
   end;
 
 implementation
@@ -214,6 +219,8 @@ begin
   FChanTags := TStringList.Create;
   FChanElems := TStringList.Create;
   FSpawns := TFPList.Create;
+  FOverflowChecks := False;
+  FInConstExpr := False;
   FEmitLineDirectives := False;
   FSuppressLineDirectives := False;
   FLastLineDirNum := -1;
@@ -934,6 +941,115 @@ begin
   Emit('    if (width >= 64U) return (lsb == 0U) ? fieldVal : ((val & ~((~0ULL) << lsb)) | (fieldVal << lsb));');
   Emit('    return (val & ~(m << lsb)) | ((fieldVal & m) << lsb);');
   Emit('}');
+end;
+
+function TDelSafeEmitterC.ResolveIntArithTag(const LType, RType: string): string;
+var
+  LT, RT: string;
+
+  function MapIntTag(const T: string): string;
+  var
+    K: Integer;
+  begin
+    if (T = 'Int8') or (T = 'ShortInt') or (T = 'CChar') then Exit('Int8');
+    if (T = 'Int16') or (T = 'SmallInt') or (T = 'CShort') then Exit('Int16');
+    if (T = 'Int32') or (T = 'LongInt') or (T = 'Integer') or (T = 'CInt') then Exit('Int32');
+    if (T = 'Int64') or (T = 'CLong') then Exit('Int64');
+    if (T = 'UInt8') or (T = 'Byte') then Exit('UInt8');
+    if (T = 'UInt16') or (T = 'Word') then Exit('UInt16');
+    if (T = 'UInt32') or (T = 'LongWord') or (T = 'Cardinal') or (T = 'CUInt') then Exit('UInt32');
+    if (T = 'UInt64') or (T = 'CULong') or (T = 'QWord') then Exit('UInt64');
+    if (T = 'ISize') or (T = 'PtrInt') or (T = 'SizeInt') then Exit('ISize');
+    if (T = 'USize') or (T = 'PtrUInt') or (T = 'SizeUInt') then Exit('USize');
+    if Assigned(FModule) then
+      for K := 0 to FModule.Types.Count - 1 do
+        if (FModule.Types[K] is TASTSubrangeDecl) and
+           SameText(TASTSubrangeDecl(FModule.Types[K]).Name, T) and
+           (TASTSubrangeDecl(FModule.Types[K]).BaseType <> 'Char') then
+          Exit('Int32');
+    Result := '';
+  end;
+begin
+  Result := '';
+  LT := ResolveAliasType(Trim(LType));
+  RT := ResolveAliasType(Trim(RType));
+  if (LT = '') or (RT = '') then Exit('');
+  if (LT = 'String') or (RT = 'String') or (LT = 'Char') or (RT = 'Char') or
+     (LT = 'Float32') or (RT = 'Float32') or (LT = 'Float64') or (RT = 'Float64') or
+     (LT = 'FloatLiteral') or (RT = 'FloatLiteral') or
+     (LT = 'Pointer') or (RT = 'Pointer') or (LT = 'CStr') or (RT = 'CStr') or
+     (Pos('^', LT) = 1) or (Pos('^', RT) = 1) or
+     IsSetType(LT) or IsSetType(RT) then Exit('');
+  if (LT = 'IntLiteral') and (RT = 'IntLiteral') then Exit('');
+  if LT = 'IntLiteral' then Exit(MapIntTag(RT));
+  if RT = 'IntLiteral' then Exit(MapIntTag(LT));
+  LT := MapIntTag(LT);
+  RT := MapIntTag(RT);
+  if (LT = '') or (RT = '') then Exit('');
+  if (LT = 'UInt64') or (RT = 'UInt64') then Exit('UInt64');
+  if (LT = 'Int64') or (RT = 'Int64') then Exit('Int64');
+  if (LT = 'USize') or (RT = 'USize') then Exit('USize');
+  if (LT = 'ISize') or (RT = 'ISize') then Exit('ISize');
+  if (LT = 'UInt32') or (RT = 'UInt32') then Exit('UInt32');
+  if (LT = 'Int32') or (RT = 'Int32') then Exit('Int32');
+  Result := LT;
+end;
+
+procedure TDelSafeEmitterC.EmitOverflowAndWrappingHelpers(const RefText: string);
+const
+  Tags: array[0..9] of string = ('Int8', 'Int16', 'Int32', 'Int64', 'UInt8', 'UInt16', 'UInt32', 'UInt64', 'ISize', 'USize');
+  CTypes: array[0..9] of string = ('int8_t', 'int16_t', 'int32_t', 'int64_t', 'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t', 'intptr_t', 'uintptr_t');
+  UTypes: array[0..9] of string = ('uint8_t', 'uint16_t', 'uint32_t', 'uint64_t', 'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t', 'uintptr_t', 'uintptr_t');
+var
+  I: Integer;
+  Tag, CT, UT, PanicStmt: string;
+  NeedAny: Boolean;
+begin
+  if FFreestanding then
+    PanicStmt := 'DelSafePanic("Integer overflow", "arithmetic", 0); return 0;'
+  else
+    PanicStmt := 'fprintf(stderr, "DelSafe Panic: integer overflow\n"); exit(1);';
+
+  NeedAny := False;
+  for I := 0 to High(Tags) do
+  begin
+    Tag := Tags[I];
+    CT := CTypes[I];
+    UT := UTypes[I];
+
+    if Pos('DelSafeWrapAdd_' + Tag + '(', RefText) > 0 then
+    begin
+      NeedAny := True;
+      Emit(Format('static inline %s DelSafeWrapAdd_%s(%s a, %s b) { return (%s)((%s)a + (%s)b); }', [CT, Tag, CT, CT, CT, UT, UT]));
+    end;
+    if Pos('DelSafeWrapSub_' + Tag + '(', RefText) > 0 then
+    begin
+      NeedAny := True;
+      Emit(Format('static inline %s DelSafeWrapSub_%s(%s a, %s b) { return (%s)((%s)a - (%s)b); }', [CT, Tag, CT, CT, CT, UT, UT]));
+    end;
+    if Pos('DelSafeWrapMul_' + Tag + '(', RefText) > 0 then
+    begin
+      NeedAny := True;
+      Emit(Format('static inline %s DelSafeWrapMul_%s(%s a, %s b) { return (%s)((%s)a * (%s)b); }', [CT, Tag, CT, CT, CT, UT, UT]));
+    end;
+
+    if Pos('DelSafeChkAdd_' + Tag + '(', RefText) > 0 then
+    begin
+      NeedAny := True;
+      Emit(Format('static inline %s DelSafeChkAdd_%s(%s a, %s b) { %s r = 0; if (__builtin_add_overflow(a, b, &r)) { %s } return r; }', [CT, Tag, CT, CT, CT, PanicStmt]));
+    end;
+    if Pos('DelSafeChkSub_' + Tag + '(', RefText) > 0 then
+    begin
+      NeedAny := True;
+      Emit(Format('static inline %s DelSafeChkSub_%s(%s a, %s b) { %s r = 0; if (__builtin_sub_overflow(a, b, &r)) { %s } return r; }', [CT, Tag, CT, CT, CT, PanicStmt]));
+    end;
+    if Pos('DelSafeChkMul_' + Tag + '(', RefText) > 0 then
+    begin
+      NeedAny := True;
+      Emit(Format('static inline %s DelSafeChkMul_%s(%s a, %s b) { %s r = 0; if (__builtin_mul_overflow(a, b, &r)) { %s } return r; }', [CT, Tag, CT, CT, CT, PanicStmt]));
+    end;
+  end;
+  if NeedAny then Emit('');
 end;
 
 function TDelSafeEmitterC.AtomicTypeTag(const AType: string): string;
@@ -3922,7 +4038,8 @@ begin
       if TargetType = '' then Exit('Int32');
       Exit(TargetType);
     end;
-    if (SameText(Call.Callee, 'Min') or SameText(Call.Callee, 'Max') or SameText(Call.Callee, 'Clamp')) and (Call.Args.Count >= 2) then
+    if (SameText(Call.Callee, 'Min') or SameText(Call.Callee, 'Max') or SameText(Call.Callee, 'Clamp') or
+        SameText(Call.Callee, 'WrappingAdd') or SameText(Call.Callee, 'WrappingSub') or SameText(Call.Callee, 'WrappingMul')) and (Call.Args.Count >= 2) then
     begin
       LeftType := ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr));
       CleanTarget := ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[1]).Expr));
@@ -4429,6 +4546,18 @@ begin
       if OpStr = '+' then Exit(Format('((%s) | (%s))', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]))
       else if OpStr = '*' then Exit(Format('((%s) & (%s))', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]))
       else if OpStr = '-' then Exit(Format('((%s) & ~(%s))', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]));
+    end;
+
+    if FOverflowChecks and (not FInConstExpr) and ((OpStr = '+') or (OpStr = '-') or (OpStr = '*')) then
+    begin
+      TargetT := ResolveIntArithTag(GetExprTypeName(Bin.Left), GetExprTypeName(Bin.Right));
+      if TargetT <> '' then
+      begin
+        if OpStr = '+' then ValF := 'Add'
+        else if OpStr = '-' then ValF := 'Sub'
+        else ValF := 'Mul';
+        Exit(Format('DelSafeChk%s_%s(%s, %s)', [ValF, TargetT, EmitExpr(Bin.Left), EmitExpr(Bin.Right)]));
+      end;
     end;
 
     Result := Format('(%s %s %s)', [EmitExpr(Bin.Left), OpStr, EmitExpr(Bin.Right)]);
@@ -5458,6 +5587,19 @@ begin
       ValF := EmitTypeRef(TargetT);
       Result := Format('({ %s _cx = (%s); %s _clo = (%s); %s _chi = (%s); _cx < _clo ? _clo : (_cx > _chi ? _chi : _cx); })',
         [ValF, EmitExpr(TASTCallArg(Call.Args[0]).Expr), ValF, EmitExpr(TASTCallArg(Call.Args[1]).Expr), ValF, EmitExpr(TASTCallArg(Call.Args[2]).Expr)]);
+      Exit;
+    end;
+
+    if (SameText(Call.Callee, 'WrappingAdd') or SameText(Call.Callee, 'WrappingSub') or SameText(Call.Callee, 'WrappingMul')) and (Call.Args.Count = 2) then
+    begin
+      TargetT := ResolveIntArithTag(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr),
+                                    GetExprTypeName(TASTCallArg(Call.Args[1]).Expr));
+      if TargetT = '' then TargetT := 'Int32';
+      if SameText(Call.Callee, 'WrappingAdd') then ValF := 'Add'
+      else if SameText(Call.Callee, 'WrappingSub') then ValF := 'Sub'
+      else ValF := 'Mul';
+      Result := Format('DelSafeWrap%s_%s(%s, %s)', [ValF, TargetT,
+        EmitExpr(TASTCallArg(Call.Args[0]).Expr), EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
       Exit;
     end;
 
@@ -8090,10 +8232,15 @@ begin
       ConstDecl := TASTConstDecl(AModule.Constants[I]);
       if (ConstDecl.SourceModule = '') and ConstDecl.IsPublic and (not ExprUsesTypeLayout(ConstDecl.ValueExpr)) then
       begin
-        if (ConstDecl.TypeName = 'String') or (ConstDecl.TypeName = 'CStr') or (GetExprTypeName(ConstDecl.ValueExpr) = 'String') then
-          Emit(Format('static const char* const %s = %s;', [ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)]))
-        else
-          Emit(Format('static const %s %s = %s;', [EmitTypeRef(ConstDecl.TypeName), ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)]));
+        FInConstExpr := True;
+        try
+          if (ConstDecl.TypeName = 'String') or (ConstDecl.TypeName = 'CStr') or (GetExprTypeName(ConstDecl.ValueExpr) = 'String') then
+            Emit(Format('static const char* const %s = %s;', [ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)]))
+          else
+            Emit(Format('static const %s %s = %s;', [EmitTypeRef(ConstDecl.TypeName), ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)]));
+        finally
+          FInConstExpr := False;
+        end;
         HasPubConst := True;
       end;
     end;
@@ -8137,10 +8284,15 @@ begin
       ConstDecl := TASTConstDecl(AModule.Constants[I]);
       if (ConstDecl.SourceModule = '') and ConstDecl.IsPublic and ExprUsesTypeLayout(ConstDecl.ValueExpr) then
       begin
-        if (ConstDecl.TypeName = 'String') or (ConstDecl.TypeName = 'CStr') or (GetExprTypeName(ConstDecl.ValueExpr) = 'String') then
-          Emit(Format('static const char* const %s = %s;', [ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)]))
-        else
-          Emit(Format('static const %s %s = %s;', [EmitTypeRef(ConstDecl.TypeName), ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)]));
+        FInConstExpr := True;
+        try
+          if (ConstDecl.TypeName = 'String') or (ConstDecl.TypeName = 'CStr') or (GetExprTypeName(ConstDecl.ValueExpr) = 'String') then
+            Emit(Format('static const char* const %s = %s;', [ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)]))
+          else
+            Emit(Format('static const %s %s = %s;', [EmitTypeRef(ConstDecl.TypeName), ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)]));
+        finally
+          FInConstExpr := False;
+        end;
         HasPubConst := True;
       end;
     end;
@@ -8331,10 +8483,15 @@ begin
   for I := 0 to AModule.Constants.Count - 1 do
   begin
     ConstDecl := TASTConstDecl(AModule.Constants[I]);
-    if (ConstDecl.TypeName = 'String') or (ConstDecl.TypeName = 'CStr') or (GetExprTypeName(ConstDecl.ValueExpr) = 'String') then
-      ConstBodies[I] := Format('static const char* const %s = %s;', [ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)])
-    else
-      ConstBodies[I] := Format('static const %s %s = %s;', [EmitTypeRef(ConstDecl.TypeName), ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)]);
+    FInConstExpr := True;
+    try
+      if (ConstDecl.TypeName = 'String') or (ConstDecl.TypeName = 'CStr') or (GetExprTypeName(ConstDecl.ValueExpr) = 'String') then
+        ConstBodies[I] := Format('static const char* const %s = %s;', [ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)])
+      else
+        ConstBodies[I] := Format('static const %s %s = %s;', [EmitTypeRef(ConstDecl.TypeName), ConstDecl.Name, EmitExpr(ConstDecl.ValueExpr)]);
+    finally
+      FInConstExpr := False;
+    end;
     if FFreestanding and FAsUnit then
       ConstUsed[I] := (ConstDecl.SourceModule = '') and (not ConstDecl.IsPublic)
     else
@@ -8944,7 +9101,7 @@ begin
         Break;
       end;
     end;
-    NeedPanicExtern := (not HasLocalPanic) and ((Pos('DelSafePanic(', ReachText) > 0) or (FSpanTags.Count > 0));
+    NeedPanicExtern := (not HasLocalPanic) and ((Pos('DelSafePanic(', ReachText) > 0) or (FSpanTags.Count > 0) or (Pos('DelSafeChk', ReachText) > 0));
     if NeedPanicExtern then
     begin
       Emit('extern void DelSafePanic(const char* msg, const char* fileName, int32_t line);');
@@ -10567,6 +10724,7 @@ begin
   EmitSpanRuntimeHelpers;
   if Pos('DelSafeBit', ReachText) > 0 then
     EmitBitHelpers;
+  EmitOverflowAndWrappingHelpers(ReachText);
   EmitAtomicHelpers(ReachText);
   if (UsedTypeCount > 0) or (UsedOptCount > 0) or (UsedResCount > 0) or (MapTags.Count > 0) or (FFnTags.Count > 0) or
      (FCFnTags.Count > 0) or (FSpanTags.Count > 0) or (Pos('DelSafeBit', ReachText) > 0) or (Pos('DelSafeAtomic', ReachText) > 0) or

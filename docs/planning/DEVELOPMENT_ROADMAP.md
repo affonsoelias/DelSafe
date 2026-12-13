@@ -691,17 +691,17 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 83: High-Assurance Safety & Static Verification (`v0.6.0` Target) (Planned)
+### 📋 Phase 83: High-Assurance Safety & Static Verification (`v0.6.0` Target) (In Progress — Block A Done)
 
 > **Goal**: Close the remaining safety gap toward Rust and Ada/SPARK through purely compile-time and codegen-level hardening — **with zero ABI changes** to Tier 1/2/3 boundaries.
 
-- [ ] **83.1 Static Thread-Isolation Checking (`Send`/`Sync` for `spawn`)**:
+- [x] **83.1 Static Thread-Isolation Checking (`Send`/`Sync` for `spawn`)**:
   - Enforce compile-time thread-safety rules in `uDelSafeTypeChecker.pas` / `uDelSafeBorrowChecker.pas` so non-thread-safe types (raw pointers `^T`, unsynchronized mutable borrows, or non-isolated handles) cannot cross `spawn` boundaries without `Mutex<T>`, `Channel<T>`, or atomics.
-- [ ] **83.2 Configurable / Safe-Mode Integer Overflow Checking (FPC & C99)**:
+- [x] **83.2 Configurable / Safe-Mode Integer Overflow Checking (FPC & C99)**:
   - Add checked signed/unsigned arithmetic (`+`, `-`, `*`) in safe/debug builds across both Free Pascal (`{$Q+}` / checked helpers) and C99 (`__builtin_*_overflow` / portable overflow guards calling `DelSafePanic`), paired with explicit wrapping intrinsics (`WrappingAdd`/`WrappingSub`/`WrappingMul`) and opt-out CLI flags (`--overflow-checks=on|off`).
-- [ ] **83.3 Borrow Provenance & Lifetimes for `Span<T>` and Record-Stored References**:
+- [x] **83.3 Borrow Provenance & Lifetimes for `Span<T>` and Record-Stored References**:
   - Extend `uDelSafeBorrowChecker.pas` to track storage provenance across `Span<T>` and borrowed references stored inside `record` fields, preventing escaped dangling views without introducing Rust-style `'a` lifetime annotations or altering `Span<T>`/`record` layouts.
-- [ ] **83.4 Stronger Interval Analysis & Static Contract Verification (`require`/`ensure`)**:
+- [x] **83.4 Stronger Interval Analysis & Static Contract Verification (`require`/`ensure`)**:
   - Strengthen compile-time integer-interval propagation across branches/loops in `uDelSafeTypeChecker.pas` and explore optional static verification export of `contract require` / `contract ensure` clauses (inspired by Ada/SPARK) to prove bounds/contracts statically and elide redundant runtime checks.
 - [ ] **83.5 Automatic `@must_use` Enforcement for `Result<T, E>` & `Task<T>`**:
   - Warn or error at compile time whenever a `Result<T, E>` or `Task<T>` return value (or custom `@must_use` function/type) is silently discarded without explicit consumption (`?`, `match`, assignment, or intentional `_ := ...`), with zero syntax overhead and zero ABI impact.
@@ -767,7 +767,7 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
 | **Community Ecosystem** | Phase 78 *(Planned)* | Official `delsafe-ecosystem` reference packages (`delsafe-sqlite`, `delsafe-jwt`, `delsafe-raylib`) |
 | **ABI Stability & Real-World Stress** | Phase 81 *(Done)* | Unified typed monads, `E0960` FFI boundary guards, ABI golden tests, compiler edge-case polish & **Kernel Safira** dual-backend validation |
 | **Distribution & Release Readiness** | Phase 82 *(Planned)* | Installers (`winget`/PowerShell, `curl | sh`), VS Code Marketplace, multi-OS CI & `v0.6.0` readiness review |
-| **High-Assurance Safety & Verification** | Phase 83 *(Planned)* | `Send`/`Sync` thread isolation for `spawn`, configurable overflow checks, `Span<T>`/record provenance, intervals & static contracts, `@must_use` for `Result`/`Task`, `distinct type`, definite initialization & soundness/TSan hardening (ABI-neutral) |
+| **High-Assurance Safety & Verification** | Phase 83 *(In Progress — 83.1–83.4 Done)* | `Send`/`Sync` thread isolation for `spawn`, configurable overflow checks, `Span<T>`/record provenance, intervals & static contracts, `@must_use` for `Result`/`Task`, `distinct type`, definite initialization & soundness/TSan hardening (ABI-neutral) |
 | **Ergonomics, Views & Systems Polish** | Phase 84 *(Planned)* | `ReadOnlySpan<T>`, `record with (...)` copy-update, UFCS collection helpers (`Filter`/`Map`/`Find`/`Any`/`All`/`Fold`), `errdefer`, and declarative `packed` bitfields (ABI-neutral) |
 | **Learning Manual & Compiler Guide** | Phase 85 *(Planned)* | Plain-English `GLOSSARY.md`, `00_FUNDAMENTALS.md`, `14_SYSTEMS_BAREMETAL.md`, refreshed `docs/course/`, 7-chapter `docs/compiler-guide/`, and in-code headers/section maps across `compiler/src/*.pas` |
 

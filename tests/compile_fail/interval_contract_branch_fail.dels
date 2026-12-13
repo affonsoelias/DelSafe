@@ -1,0 +1,18 @@
+// expect-error: E0133
+module interval_contract_branch_fail;
+
+function NarrowCheck(x: Int32) return Int32 is
+contract
+    require x >= 5;
+    ensure result >= 10;
+begin
+    if x < 8 then
+        return x;
+    end if;
+    return x + 10;
+end NarrowCheck;
+
+program Main;
+begin
+    PrintLn("%d", NarrowCheck(6));
+end interval_contract_branch_fail.

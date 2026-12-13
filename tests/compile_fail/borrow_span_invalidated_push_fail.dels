@@ -1,0 +1,14 @@
+// expect-error: E0310
+module borrow_span_invalidated_push_fail;
+
+program Main;
+var
+    nums: array of Int32;
+    view: Span<Int32>;
+begin
+    nums.Push(10);
+    nums.Push(20);
+    view := nums.AsSpan();
+    nums.Push(30);
+    PrintLn("%d", view.len);
+end borrow_span_invalidated_push_fail.

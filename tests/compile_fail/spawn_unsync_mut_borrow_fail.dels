@@ -1,0 +1,18 @@
+// expect-error: E0965
+module spawn_unsync_mut_borrow_fail;
+
+function BumpCounter(mut borrow c: Int32) return Int32 is
+begin
+    c := c + 1;
+    return c;
+end BumpCounter;
+
+program Main;
+var
+    counter: Int32;
+    t: Task<Int32>;
+begin
+    counter := 0;
+    t := spawn BumpCounter(mut borrow counter);
+    PrintLn("%d", await t);
+end spawn_unsync_mut_borrow_fail.

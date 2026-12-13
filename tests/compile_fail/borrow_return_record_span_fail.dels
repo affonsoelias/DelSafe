@@ -1,0 +1,24 @@
+// expect-error: E0310
+module borrow_return_record_span_fail;
+
+type
+    SpanBox = record
+        id: Int32;
+        view: Span<Int32>;
+    end record;
+
+function BadRecordSpan() return SpanBox is
+var
+    localBuf: array[4] of Int32;
+begin
+    localBuf[0] := 7;
+    return SpanBox(id: 1, view: SpanFromArray(localBuf));
+end BadRecordSpan;
+
+program Main;
+var
+    box: SpanBox;
+begin
+    box := BadRecordSpan();
+    PrintLn("%d", box.id);
+end borrow_return_record_span_fail.

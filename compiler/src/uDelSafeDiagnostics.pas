@@ -1004,6 +1004,11 @@ begin
     begin
       Result.AddHelp('Guard Pascal-only declarations with "@cfg(target = "pascal")" or compile with "--target=pascal".');
     end
+    // 6c. Thread-isolation violation across spawn (`E0965`)
+    else if ACode = 'E0965' then
+    begin
+      Result.AddHelp('Pass Send-safe owned values, wrap shared state in Mutex / Atomic / Channel, or use an explicit "unsafe ... end unsafe;" block after auditing thread safety.');
+    end
     // 7. Syntax Errors (`E0001`)
     else if ACode = 'E0001' then
     begin
@@ -1482,11 +1487,11 @@ begin
   else if C = 'E0133' then
     Result :=
       'E0133: Compile-Time Contract or Subrange Invariant Violation' + LineEnding + LineEnding +
-      'Preconditions/postconditions (`require`/`ensure`) must evaluate to Bool, and statically provable constant/subrange violations fail at compile time.' + LineEnding + LineEnding +
+      'Preconditions/postconditions (`require`/`ensure`) must evaluate to Bool, and statically provable constant/interval/subrange or division-by-zero violations fail at compile time.' + LineEnding + LineEnding +
       'Common causes:' + LineEnding +
-      '  - Calling a function with constant arguments that violate its `contract require` clause' + LineEnding +
-      '  - Returning a constant expression that violates the function''s `contract ensure` postcondition' + LineEnding +
-      '  - Assigning or passing a constant/interval outside a declared subrange type (`0..100`)' + LineEnding + LineEnding +
+      '  - Calling a function with values or narrowed intervals that violate its `contract require` clause' + LineEnding +
+      '  - Returning a constant or narrowed interval expression that violates `contract ensure`' + LineEnding +
+      '  - Assigning or passing a value/interval outside a declared subrange type (`0..100`), or dividing/modding by zero' + LineEnding + LineEnding +
       'Fixed example:' + LineEnding +
       '  function ClampPercent(v: Int32) return Int32 is' + LineEnding +
       '  contract require (v >= 0) and (v <= 100); ensure result >= 0;' + LineEnding +
@@ -1510,7 +1515,7 @@ begin
   else if (C = 'E0309') or (C = 'E0310') then
     Result :=
       C + ': Lifetime or Returned Borrow Violation' + LineEnding + LineEnding +
-      'A borrowed reference, pointer (`@localVar`), `Span<T>`, or `CStr` derived from a local stack variable cannot be returned from a function or assigned to a module global / `mut borrow` out-parameter because it would dangle after the local scope ends.' + LineEnding + LineEnding +
+      'A borrowed reference, pointer (`@localVar`), `Span<T>` (including one stored inside a record/tuple), or `CStr` derived from a local stack variable cannot escape its scope or be read after its backing container is mutated/reallocated (`Push`/`Pop`/`SetLength`/`Clear`).' + LineEnding + LineEnding +
       'Failing example:' + LineEnding +
       '  function BadSpan() return Span<Int32> is' + LineEnding +
       '  var buf: array[4] of Int32;' + LineEnding +
@@ -1587,6 +1592,15 @@ begin
       'Compiler-internal managed/runtime types (`map[...]`, capturing closures `fn(...)`, `Task<T>`, `Channel<T>`, `Box<T>`, and dynamic `array of T`) do not have a stable C ABI layout and cannot appear in `export cdecl`, `export stdcall`, `cdecl`, `stdcall`, or `extern c` signatures.' + LineEnding +
       LineEnding +
       'Fix: Pass C-ABI primitives, `@repr(C)`/`packed` records, `union`, `CStr`, pointers `^T`, `Span<T>`, or `cdecl`/`extern c` function pointers (`cfn`).'
+  else if C = 'E0965' then
+    Result :=
+      'E0965: Non-Send / Unsynchronized Type Crossing spawn Thread Boundary' + LineEnding + LineEnding +
+      'Values sent into `spawn ...` run concurrently on another OS thread. Raw pointers (`^T`, `Pointer`, `CStr`), non-owning `Span<T>` views, capturing closures, and unsynchronized `mut borrow`/`out` references can cause data races or dangling memory.' + LineEnding + LineEnding +
+      'Failing example:' + LineEnding +
+      '  t := spawn WorkerMut(mut borrow counter); // unsynchronized E0965!' + LineEnding + LineEnding +
+      'Fixed examples:' + LineEnding +
+      '  t := spawn WorkerMut(mtx, mut borrow counter); // protected by Mutex' + LineEnding +
+      '  t := spawn WorkerVal(counter);                 // pass by value'
   else
     Result := '';
 end;
@@ -1632,7 +1646,8 @@ begin
     '  E0701  Pascal-only FFI unavailable on C/WASM targets' + LineEnding +
     '  E0950  Managed heap/OS feature forbidden in --freestanding' + LineEnding +
     '  E0951  Unsupported inline assembly in --freestanding' + LineEnding +
-    '  E0960  Non-C-ABI type crossing export cdecl / extern c boundary';
+    '  E0960  Non-C-ABI type crossing export cdecl / extern c boundary' + LineEnding +
+    '  E0965  Non-Send or unsynchronized capture crossing spawn thread boundary';
 end;
 
 end.

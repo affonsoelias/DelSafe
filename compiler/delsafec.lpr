@@ -134,6 +134,7 @@ Begin
   WriteLn('  --incremental     Enable incremental compilation based on SHA-256 hashes');
   WriteLn('  --force           Force full recompilation ignoring the object cache');
   WriteLn('  --release         Release mode: optimize AST and enable -O3, DCE, and symbol stripping');
+  WriteLn('  --overflow-checks=<on|off> Configure integer overflow checks (default: on in safe/debug builds, off in --release / --freestanding)');
   WriteLn('  --debug, -g       Debug mode: emit DWARF symbols (-g / -gw -gl) and C99 #line .dels source maps');
   WriteLn('  --no-line-directives  Disable C99 #line directives when compiling with --debug / -g');
   WriteLn('  --opt, -O         Enable AST optimizer (Constant Folding and Dead Code Elimination)');
@@ -287,6 +288,7 @@ Var
   GlobalEmitWasmManifest: Boolean = False;
   GlobalFreestanding: Boolean = False;
   GlobalFreestandingExplicit: Boolean = False;
+  GlobalOverflowChecksMode: Integer = 0;
   GlobalSanitizeMode: string = '';
   GlobalSanitizeNotePrinted: Boolean = False;
   GlobalDebugMode: Boolean = False;
@@ -428,6 +430,16 @@ Begin
   GlobalEmitHeader := False;
   GlobalFreestanding := False;
   GlobalFreestandingExplicit := False;
+  GlobalOverflowChecksMode := 0;
+End;
+
+Function EffectiveOverflowChecks(IsRelease, IsFreestanding: Boolean): Boolean;
+Begin
+  If GlobalOverflowChecksMode > 0 Then
+    Exit(True);
+  If GlobalOverflowChecksMode < 0 Then
+    Exit(False);
+  Result := (Not IsRelease) And (Not IsFreestanding);
 End;
 
 Procedure FreeGlobalPaths;
@@ -565,6 +577,14 @@ Begin
   Begin
     GlobalFreestanding := False;
     GlobalFreestandingExplicit := True;
+  End
+  Else If (Arg = '--overflow-checks') Or (Arg = '--overflow-checks=on') Then
+  Begin
+    GlobalOverflowChecksMode := 1;
+  End
+  Else If Arg = '--overflow-checks=off' Then
+  Begin
+    GlobalOverflowChecksMode := -1;
   End
   Else If (Arg = '--html') Then
   Begin
@@ -1909,6 +1929,7 @@ Begin
   IntermediateFile := GenDir + PathDelim + ChangeFileExt(ExtractFileName(SourceFile), '.c');
   EmitterC := TDelSafeEmitterC.Create;
   Try
+    EmitterC.OverflowChecks := EffectiveOverflowChecks(ReleaseMode, GlobalFreestanding);
     GeneratedCode := EmitterC.Generate(ModuleNode, GlobalFreestanding);
   Finally
     EmitterC.Free;
@@ -1966,6 +1987,7 @@ Begin
   IntermediateFile := GenDir + PathDelim + ChangeFileExt(ExtractFileName(SourceFile), '.pas');
   EmitterPas := TDelSafeEmitterPascal.Create;
   Try
+    EmitterPas.OverflowChecks := EffectiveOverflowChecks(ReleaseMode, GlobalFreestanding);
     GeneratedCode := EmitterPas.Generate(ModuleNode, not Assigned(ModuleNode.ProgramBlock));
   Finally
     EmitterPas.Free;
@@ -2019,6 +2041,7 @@ Begin
   IntermediateFile := GenDir + PathDelim + ChangeFileExt(ExtractFileName(SourceFile), '.c');
   EmitterC := TDelSafeEmitterC.Create;
   Try
+    EmitterC.OverflowChecks := EffectiveOverflowChecks(ReleaseMode, GlobalFreestanding);
     GeneratedCode := EmitterC.Generate(ModuleNode, GlobalFreestanding, False, GlobalDebugMode And (Not GlobalNoLineDirectives));
   Finally
     EmitterC.Free;
@@ -2115,6 +2138,7 @@ Begin
   IntermediateFile := GenDir + PathDelim + ChangeFileExt(ExtractFileName(SourceFile), '.pas');
   EmitterPas := TDelSafeEmitterPascal.Create;
   Try
+    EmitterPas.OverflowChecks := EffectiveOverflowChecks(ReleaseMode, GlobalFreestanding);
     GeneratedCode := EmitterPas.Generate(ModuleNode, GlobalAsUnit, AsLibrary Or GlobalOptionSharedLib, GlobalSharedRuntime, GlobalFreestanding);
   Finally
     EmitterPas.Free;
@@ -2348,6 +2372,7 @@ Begin
     Begin
       EmitterPas := TDelSafeEmitterPascal.Create;
       Try
+        EmitterPas.OverflowChecks := EffectiveOverflowChecks(False, Freestanding);
         GeneratedCode := EmitterPas.Generate(ModuleNode, AsUnit, False, SharedRuntime, Freestanding, PascalHelpers);
       Finally
         EmitterPas.Free;
@@ -2357,6 +2382,7 @@ Begin
     Begin
       EmitterC := TDelSafeEmitterC.Create;
       Try
+        EmitterC.OverflowChecks := EffectiveOverflowChecks(False, Freestanding);
         GeneratedCode := EmitterC.Generate(ModuleNode, Freestanding, AsUnit, GlobalDebugMode And (Not GlobalNoLineDirectives));
         If AsUnit And Freestanding And (Not ToStdout) Then
           HeaderCode := EmitterC.GenerateHeader(ModuleNode, Freestanding);
@@ -2777,6 +2803,7 @@ Begin
     Begin
       EmitterPas := TDelSafeEmitterPascal.Create;
       Try
+        EmitterPas.OverflowChecks := EffectiveOverflowChecks(False, True);
         OutBody := EmitterPas.Generate(ModuleNode, True, False, False, True);
       Finally
         EmitterPas.Free;
@@ -2786,6 +2813,7 @@ Begin
     Begin
       EmitterC := TDelSafeEmitterC.Create;
       Try
+        EmitterC.OverflowChecks := EffectiveOverflowChecks(False, True);
         OutBody := EmitterC.Generate(ModuleNode, True, True);
         OutHeader := EmitterC.GenerateHeader(ModuleNode, True);
       Finally
@@ -3695,6 +3723,7 @@ Begin
 
     EmitterC := TDelSafeEmitterC.Create;
     Try
+      EmitterC.OverflowChecks := EffectiveOverflowChecks(False, GlobalFreestanding);
       GeneratedC := EmitterC.Generate(ModuleNode, GlobalFreestanding);
     Finally
       EmitterC.Free;

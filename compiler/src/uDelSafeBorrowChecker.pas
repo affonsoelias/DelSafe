@@ -33,6 +33,7 @@ type
     IsLocalStorage: Boolean;
     IsMutOutParam: Boolean;
     BorrowedFromLocal: string;
+    InvalidatedBy: string;
     SharedBorrowCount: Integer;
     SharedBorrowFields: TStringList;
     MutBorrowFields: TStringList;
@@ -53,6 +54,7 @@ type
     MovedCol: Integer;
     MovedFields: TStringList;
     BorrowedFromLocal: string;
+    InvalidatedBy: string;
   end;
   TBorrowSnapshot = array of TBorrowVarEntrySnap;
   TBorrowSnapList = array of TBorrowSnapshot;
@@ -109,6 +111,9 @@ type
     function GetRootVarName(Expr: TASTExpr): string;
     function GetStorageLocalOrigin(Expr: TASTExpr): string;
     function GetExprLocalBorrowOrigin(Expr: TASTExpr): string;
+    function IsRecordType(const AType: string): Boolean;
+    function TypeContainsViewOrPtr(const AType: string; Depth: Integer = 0): Boolean;
+    procedure MarkViewsInvalidatedBy(const LocalOriginName: string);
     function ResolveAliasType(const AType: string): string;
     function IsPrimitiveType(const AType: string): Boolean;
     function ExtractFieldRoot(Expr: TASTExpr; out RootId: TASTIdentifierExpr; out FieldPath: string): Boolean;
@@ -170,6 +175,7 @@ begin
   IsLocalStorage := AIsLocalStorage;
   IsMutOutParam := AIsMutOutParam;
   BorrowedFromLocal := '';
+  InvalidatedBy := '';
   SharedBorrowCount := 0;
   SharedBorrowFields := TStringList.Create;
   MutBorrowFields := TStringList.Create;
@@ -319,6 +325,7 @@ begin
       Result[N].MovedFields := TStringList.Create;
       Result[N].MovedFields.Assign(V.MovedFields);
       Result[N].BorrowedFromLocal := V.BorrowedFromLocal;
+      Result[N].InvalidatedBy := V.InvalidatedBy;
     end;
     Scope := Scope.Parent;
   end;
@@ -339,6 +346,7 @@ begin
     if Assigned(Snap[I].MovedFields) then
       Result[I].MovedFields.Assign(Snap[I].MovedFields);
     Result[I].BorrowedFromLocal := Snap[I].BorrowedFromLocal;
+    Result[I].InvalidatedBy := Snap[I].InvalidatedBy;
   end;
 end;
 
@@ -371,6 +379,7 @@ begin
       if Assigned(Snap[I].MovedFields) then
         V.MovedFields.Assign(Snap[I].MovedFields);
       V.BorrowedFromLocal := Snap[I].BorrowedFromLocal;
+      V.InvalidatedBy := Snap[I].InvalidatedBy;
     end;
   end;
 end;
@@ -403,6 +412,8 @@ begin
     end;
     if (Snap[I].BorrowedFromLocal <> '') and (V.BorrowedFromLocal = '') then
       V.BorrowedFromLocal := Snap[I].BorrowedFromLocal;
+    if (Snap[I].InvalidatedBy <> '') and (V.InvalidatedBy = '') then
+      V.InvalidatedBy := Snap[I].InvalidatedBy;
   end;
 end;
 
@@ -511,11 +522,118 @@ begin
     Exit(V.BorrowedFromLocal);
 end;
 
+function TDelSafeBorrowChecker.IsRecordType(const AType: string): Boolean;
+var
+  T: string;
+  Sym: TSymbol;
+  I: Integer;
+begin
+  Result := False;
+  T := ResolveAliasType(Trim(AType));
+  if T = '' then Exit;
+  if Assigned(FSymbols) then
+  begin
+    Sym := FSymbols.ResolveTypeSymbol(T);
+    if Assigned(Sym) and (Sym.Node is TASTRecordDecl) then
+      Exit(True);
+  end;
+  if Assigned(FModule) then
+    for I := 0 to FModule.Types.Count - 1 do
+      if (TASTNode(FModule.Types[I]) is TASTRecordDecl) and
+         SameText(TASTRecordDecl(FModule.Types[I]).Name, T) then
+        Exit(True);
+end;
+
+function TDelSafeBorrowChecker.TypeContainsViewOrPtr(const AType: string; Depth: Integer): Boolean;
+var
+  T, Inner, Elem: string;
+  Sym: TSymbol;
+  Rec: TASTRecordDecl;
+  I, PStart: Integer;
+begin
+  Result := False;
+  if Depth > 12 then Exit(False);
+  T := ResolveAliasType(Trim(AType));
+  if T = '' then Exit(False);
+  if (Pos('Span<', T) = 1) or (T = 'Pointer') or (T = 'CStr') or (Pos('^', T) = 1) then
+    Exit(True);
+  if (Pos('Option<', T) = 1) and (T[Length(T)] = '>') then
+    Exit(TypeContainsViewOrPtr(Copy(T, 8, Length(T) - 8), Depth + 1));
+  if (Pos('Result<', T) = 1) and (T[Length(T)] = '>') then
+  begin
+    Inner := Copy(T, 8, Length(T) - 8);
+    PStart := Pos(',', Inner);
+    if PStart > 0 then
+    begin
+      if TypeContainsViewOrPtr(Copy(Inner, 1, PStart - 1), Depth + 1) then Exit(True);
+      Exit(TypeContainsViewOrPtr(Copy(Inner, PStart + 1, Length(Inner)), Depth + 1));
+    end;
+  end;
+  if (Pos('Tuple', T) = 1) or IsRecordType(T) then
+  begin
+    Rec := nil;
+    if Assigned(FSymbols) then
+    begin
+      Sym := FSymbols.ResolveTypeSymbol(T);
+      if Assigned(Sym) and (Sym.Node is TASTRecordDecl) then
+        Rec := TASTRecordDecl(Sym.Node);
+    end;
+    if (not Assigned(Rec)) and Assigned(FModule) then
+      for I := 0 to FModule.Types.Count - 1 do
+        if (TASTNode(FModule.Types[I]) is TASTRecordDecl) and
+           SameText(TASTRecordDecl(FModule.Types[I]).Name, T) then
+        begin
+          Rec := TASTRecordDecl(FModule.Types[I]);
+          Break;
+        end;
+    if Assigned(Rec) then
+      for I := 0 to Rec.Fields.Count - 1 do
+        if TypeContainsViewOrPtr(TASTRecordField(Rec.Fields[I]).TypeName, Depth + 1) then
+          Exit(True);
+  end;
+  if (Length(T) >= 2) and (T[1] = '(') and (T[Length(T)] = ')') then
+  begin
+    Inner := Copy(T, 2, Length(T) - 2);
+    PStart := 1;
+    for I := 1 to Length(Inner) do
+      if Inner[I] = ',' then
+      begin
+        Elem := Trim(Copy(Inner, PStart, I - PStart));
+        if TypeContainsViewOrPtr(Elem, Depth + 1) then Exit(True);
+        PStart := I + 1;
+      end;
+    Elem := Trim(Copy(Inner, PStart, Length(Inner)));
+    Exit(TypeContainsViewOrPtr(Elem, Depth + 1));
+  end;
+end;
+
+procedure TDelSafeBorrowChecker.MarkViewsInvalidatedBy(const LocalOriginName: string);
+var
+  Scope: TBorrowScope;
+  I: Integer;
+  V: TBorrowVarInfo;
+begin
+  if LocalOriginName = '' then Exit;
+  Scope := FCurrentScope;
+  while Assigned(Scope) do
+  begin
+    for I := 0 to Scope.Vars.Count - 1 do
+    begin
+      V := TBorrowVarInfo(Scope.Vars[I]);
+      if SameText(V.BorrowedFromLocal, LocalOriginName) then
+        V.InvalidatedBy := LocalOriginName;
+    end;
+    Scope := Scope.Parent;
+  end;
+end;
+
 function TDelSafeBorrowChecker.GetExprLocalBorrowOrigin(Expr: TASTExpr): string;
 var
   V: TBorrowVarInfo;
   Call: TASTCallExpr;
   I: Integer;
+  FuncSym: TSymbol;
+  RetT: string;
 begin
   Result := '';
   if not Assigned(Expr) then Exit;
@@ -541,6 +659,24 @@ begin
     Exit(GetExprLocalBorrowOrigin(TASTMemberAccessExpr(Expr).Target));
   if Expr is TASTIndexExpr then
     Exit(GetExprLocalBorrowOrigin(TASTIndexExpr(Expr).Target));
+  if Expr is TASTTupleLiteralExpr then
+  begin
+    for I := 0 to TASTTupleLiteralExpr(Expr).Elements.Count - 1 do
+    begin
+      Result := GetExprLocalBorrowOrigin(TASTExpr(TASTTupleLiteralExpr(Expr).Elements[I]));
+      if Result <> '' then Exit;
+    end;
+    Exit('');
+  end;
+  if Expr is TASTSetLiteralExpr then
+  begin
+    for I := 0 to TASTSetLiteralExpr(Expr).Elements.Count - 1 do
+    begin
+      Result := GetExprLocalBorrowOrigin(TASTExpr(TASTSetLiteralExpr(Expr).Elements[I]));
+      if Result <> '' then Exit;
+    end;
+    Exit('');
+  end;
   if Expr is TASTCallExpr then
   begin
     Call := TASTCallExpr(Expr);
@@ -550,9 +686,36 @@ begin
     if (SameText(Call.Callee, 'SubSpan') or SameText(Call.Callee, 'SpanFromPtr')) and
        (Call.Args.Count >= 1) then
       Exit(GetExprLocalBorrowOrigin(TASTCallArg(Call.Args[0]).Expr));
-    if (SameText(Call.Callee, 'Ok') or SameText(Call.Callee, 'Some')) and
+    if (SameText(Call.Callee, 'Ok') or SameText(Call.Callee, 'Some') or
+        SameText(Call.Callee, 'Err') or SameText(Call.Callee, 'Box')) and
        (Call.Args.Count >= 1) then
       Exit(GetExprLocalBorrowOrigin(TASTCallArg(Call.Args[0]).Expr));
+    if IsRecordType(Call.Callee) then
+    begin
+      for I := 0 to Call.Args.Count - 1 do
+      begin
+        Result := GetExprLocalBorrowOrigin(TASTCallArg(Call.Args[I]).Expr);
+        if Result <> '' then Exit;
+      end;
+      Exit('');
+    end;
+    if (Call.Callee <> '') and Assigned(FSymbols) then
+    begin
+      FuncSym := FSymbols.Resolve(Call.Callee);
+      if Assigned(FuncSym) and (FuncSym.Kind = skFunction) and
+         Assigned(FuncSym.Node) and (FuncSym.Node is TASTFunction) then
+      begin
+        RetT := TASTFunction(FuncSym.Node).ReturnType;
+        if TypeContainsViewOrPtr(RetT) then
+        begin
+          for I := 0 to Call.Args.Count - 1 do
+          begin
+            Result := GetExprLocalBorrowOrigin(TASTCallArg(Call.Args[I]).Expr);
+            if Result <> '' then Exit;
+          end;
+        end;
+      end;
+    end;
     Exit('');
   end;
   if Expr is TASTIfExpr then
@@ -899,8 +1062,9 @@ var
   Call: TASTCallExpr;
   MExpr: TASTMatchExpr;
   CaseNode: TASTMatchCase;
-  FieldPath, FieldType: string;
-  I, SavedBorrowTop: Integer;
+  FieldPath, FieldType, MutRoot, BorrowOrigin: string;
+  I, J, K, SavedBorrowTop: Integer;
+  TgtInfo: TBorrowVarInfo;
   PreSnap, ArmSnap, MergedSnap: TBorrowSnapshot;
   HasMergedSnap: Boolean;
 begin
@@ -914,6 +1078,9 @@ begin
 
     if Assigned(VarInfo) then
     begin
+      if VarInfo.InvalidatedBy <> '' then
+        Error('E0310', Format('Borrowed view/Span derived from "%s" was invalidated when "%s" was mutated or reallocated',
+          [VarInfo.BorrowedFromLocal, VarInfo.InvalidatedBy]), Id.Line, Id.Col);
       // Primitives (Copy trait) are never moved, but mut/shared borrow still checks aliasing
       if VarInfo.IsPrimitive then
       begin
@@ -988,6 +1155,9 @@ begin
       VarInfo := FCurrentScope.Resolve(RootId.Name);
       if Assigned(VarInfo) then
       begin
+        if VarInfo.InvalidatedBy <> '' then
+          Error('E0310', Format('Borrowed view/Span derived from "%s" was invalidated when "%s" was mutated or reallocated',
+            [VarInfo.BorrowedFromLocal, VarInfo.InvalidatedBy]), MemAcc.Line, MemAcc.Col);
         if VarInfo.State = vsMoved then
           Error('E0382', Format('Use of field "%s.%s" after move of variable "%s"', [VarInfo.Name, FieldPath, VarInfo.Name]),
             MemAcc.Line, MemAcc.Col, VarInfo.MovedLine, VarInfo.MovedCol);
@@ -1051,10 +1221,42 @@ begin
       if Assigned(Call.CalleeExpr) then
         CheckExpr(Call.CalleeExpr, accRead);
       if (SameText(Call.Callee, 'Free') or SameText(Call.Callee, 'Dispose')) and (Call.Args.Count = 1) then
-        CheckExpr(TASTCallArg(Call.Args[0]).Expr, accMove)
+      begin
+        CheckExpr(TASTCallArg(Call.Args[0]).Expr, accMove);
+        MarkViewsInvalidatedBy(GetRootVarName(TASTCallArg(Call.Args[0]).Expr));
+      end
       else
+      begin
         for I := 0 to Call.Args.Count - 1 do
           CheckCallArg(TASTCallArg(Call.Args[I]));
+        if (SameText(Call.Callee, 'Push') or SameText(Call.Callee, 'Pop') or
+            SameText(Call.Callee, 'Clear') or SameText(Call.Callee, 'Insert') or
+            SameText(Call.Callee, 'Delete') or SameText(Call.Callee, 'SetLength')) and
+           (Call.Args.Count >= 1) then
+          MarkViewsInvalidatedBy(GetRootVarName(TASTCallArg(Call.Args[0]).Expr));
+        for J := 0 to Call.Args.Count - 1 do
+        begin
+          if TASTCallArg(Call.Args[J]).Ownership in [owMutBorrow, owOut] then
+          begin
+            MutRoot := GetRootVarName(TASTCallArg(Call.Args[J]).Expr);
+            if MutRoot <> '' then
+            begin
+              TgtInfo := FCurrentScope.Resolve(MutRoot);
+              if Assigned(TgtInfo) and (not TgtInfo.IsLocalStorage) and TypeContainsViewOrPtr(TgtInfo.TypeName) then
+              begin
+                for K := 0 to Call.Args.Count - 1 do
+                begin
+                  if K = J then Continue;
+                  BorrowOrigin := GetExprLocalBorrowOrigin(TASTCallArg(Call.Args[K]).Expr);
+                  if BorrowOrigin <> '' then
+                    Error('E0310', Format('Borrowed view derived from local variable "%s" cannot escape through non-local parameter "%s"',
+                      [BorrowOrigin, TgtInfo.Name]), Call.Line, Call.Col);
+                end;
+              end;
+            end;
+          end;
+        end;
+      end;
     finally
       ReleaseBorrowsTo(SavedBorrowTop);
     end;
@@ -1389,9 +1591,12 @@ begin
       VarInfo := FCurrentScope.Resolve(TASTIdentifierExpr(Assign.Target).Name);
       if Assigned(VarInfo) then
       begin
+        if (Pos('array of ', VarInfo.TypeName) = 1) or (VarInfo.TypeName = 'String') then
+          MarkViewsInvalidatedBy(VarInfo.Name);
         VarInfo.State := vsOwned;
         VarInfo.MovedFields.Clear;
         VarInfo.BorrowedFromLocal := BorrowOrigin;
+        VarInfo.InvalidatedBy := '';
       end;
     end
     else if ExtractFieldRoot(Assign.Target, RootId, FieldPath) then

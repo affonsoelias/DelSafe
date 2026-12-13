@@ -17,6 +17,12 @@ type
     MaxVal: Int64;
   end;
 
+  TVarIntervalEntry = record
+    Name: string;
+    Iv: TIntInterval;
+  end;
+  TVarIntervalArray = array of TVarIntervalEntry;
+
   TConstBinding = record
     Name: string;
     IsKnown: Boolean;
@@ -62,11 +68,22 @@ type
     FDiagnostics: TDiagnosticsBag;
     FSourceFile: string;
     FSourceText: string;
+    FVarIntervals: TVarIntervalArray;
 
     procedure Error(const ACode, AMsg: string; ALine, ACol: Integer);
     procedure RecordTypeError(E: EDelSafeTypeError);
     procedure CheckFreestandingType(const AType: string; ALine, ACol: Integer);
     procedure CheckCAbiBoundaryType(const AType, RoutineName: string; ALine, ACol: Integer);
+    function IsSendSafeType(const AType: string; out Reason: string; Depth: Integer = 0): Boolean;
+    function ContainsSyncPrimitiveType(const AType: string; Depth: Integer = 0): Boolean;
+    procedure IntersectVarInterval(const AName: string; const Iv: TIntInterval);
+    procedure SetVarInterval(const AName: string; const Iv: TIntInterval);
+    procedure InvalidateVarInterval(const AName: string);
+    procedure ClearMutatedIntervalsInStmts(Stmts: TASTNodeList);
+    function TryGetVarInterval(const AName: string; out Iv: TIntInterval): Boolean;
+    function CaptureVarIntervals: TVarIntervalArray;
+    procedure RestoreVarIntervals(const Snap: TVarIntervalArray);
+    procedure ApplyConditionNarrowing(Cond: TASTExpr; Negate: Boolean);
     function IsSpanType(const AType: string; out ElemType: string): Boolean;
     function ExprUsesTypeLayout(Expr: TASTExpr): Boolean;
     function IsUnionPodType(const AType: string; Depth: Integer = 0): Boolean;
@@ -198,6 +215,7 @@ begin
   FDiagnostics := nil;
   FSourceFile := '';
   FSourceText := '';
+  SetLength(FVarIntervals, 0);
 end;
 
 destructor TDelSafeTypeChecker.Destroy;
@@ -463,14 +481,370 @@ begin
   Result := False;
 end;
 
+function TDelSafeTypeChecker.TryGetVarInterval(const AName: string; out Iv: TIntInterval): Boolean;
+var
+  I: Integer;
+begin
+  Iv.HasBounds := False;
+  Iv.MinVal := 0;
+  Iv.MaxVal := 0;
+  for I := 0 to High(FVarIntervals) do
+  begin
+    if SameText(FVarIntervals[I].Name, AName) and FVarIntervals[I].Iv.HasBounds then
+    begin
+      Iv := FVarIntervals[I].Iv;
+      Exit(True);
+    end;
+  end;
+  Result := False;
+end;
+
+procedure TDelSafeTypeChecker.SetVarInterval(const AName: string; const Iv: TIntInterval);
+var
+  I, N: Integer;
+begin
+  if not Iv.HasBounds then
+  begin
+    InvalidateVarInterval(AName);
+    Exit;
+  end;
+  for I := 0 to High(FVarIntervals) do
+  begin
+    if SameText(FVarIntervals[I].Name, AName) then
+    begin
+      FVarIntervals[I].Iv := Iv;
+      Exit;
+    end;
+  end;
+  N := Length(FVarIntervals);
+  SetLength(FVarIntervals, N + 1);
+  FVarIntervals[N].Name := AName;
+  FVarIntervals[N].Iv := Iv;
+end;
+
+procedure TDelSafeTypeChecker.IntersectVarInterval(const AName: string; const Iv: TIntInterval);
+var
+  Cur: TIntInterval;
+begin
+  if not Iv.HasBounds then Exit;
+  if TryGetVarInterval(AName, Cur) then
+  begin
+    if Iv.MinVal > Cur.MinVal then Cur.MinVal := Iv.MinVal;
+    if Iv.MaxVal < Cur.MaxVal then Cur.MaxVal := Iv.MaxVal;
+    if Cur.MinVal <= Cur.MaxVal then
+      SetVarInterval(AName, Cur)
+    else
+      SetVarInterval(AName, Iv);
+  end
+  else
+    SetVarInterval(AName, Iv);
+end;
+
+procedure TDelSafeTypeChecker.InvalidateVarInterval(const AName: string);
+var
+  I, LastIdx: Integer;
+begin
+  for I := High(FVarIntervals) downto 0 do
+  begin
+    if SameText(FVarIntervals[I].Name, AName) then
+    begin
+      LastIdx := High(FVarIntervals);
+      if I <> LastIdx then
+        FVarIntervals[I] := FVarIntervals[LastIdx];
+      SetLength(FVarIntervals, LastIdx);
+    end;
+  end;
+end;
+
+procedure TDelSafeTypeChecker.ClearMutatedIntervalsInStmts(Stmts: TASTNodeList);
+
+  procedure ScanExpr(E: TASTExpr);
+  var
+    K: Integer;
+    C: TASTCallExpr;
+    Arg: TASTCallArg;
+    Tgt: TASTExpr;
+  begin
+    if not Assigned(E) then Exit;
+    if E is TASTCallExpr then
+    begin
+      C := TASTCallExpr(E);
+      if Assigned(C.CalleeExpr) then ScanExpr(C.CalleeExpr);
+      for K := 0 to C.Args.Count - 1 do
+      begin
+        Arg := TASTCallArg(C.Args[K]);
+        if (Arg.Ownership in [owMutBorrow, owOut]) or SameText(C.Callee, 'Inc') or SameText(C.Callee, 'Dec') then
+        begin
+          Tgt := Arg.Expr;
+          while (Tgt is TASTMemberAccessExpr) or (Tgt is TASTIndexExpr) do
+          begin
+            if Tgt is TASTMemberAccessExpr then Tgt := TASTMemberAccessExpr(Tgt).Target
+            else Tgt := TASTIndexExpr(Tgt).Target;
+          end;
+          if Tgt is TASTIdentifierExpr then
+            InvalidateVarInterval(TASTIdentifierExpr(Tgt).Name);
+        end;
+        ScanExpr(Arg.Expr);
+      end;
+    end
+    else if E is TASTBinaryExpr then
+    begin
+      ScanExpr(TASTBinaryExpr(E).Left);
+      ScanExpr(TASTBinaryExpr(E).Right);
+    end
+    else if E is TASTUnaryExpr then
+      ScanExpr(TASTUnaryExpr(E).Expr)
+    else if E is TASTIfExpr then
+    begin
+      ScanExpr(TASTIfExpr(E).Condition);
+      ScanExpr(TASTIfExpr(E).ThenExpr);
+      ScanExpr(TASTIfExpr(E).ElseExpr);
+    end;
+  end;
+
+  procedure ScanList(List: TASTNodeList);
+  var
+    J, K: Integer;
+    S: TASTStmt;
+    Tgt: TASTExpr;
+  begin
+    if not Assigned(List) then Exit;
+    for J := 0 to List.Count - 1 do
+    begin
+      S := TASTStmt(List[J]);
+      if S is TASTAssignStmt then
+      begin
+        Tgt := TASTAssignStmt(S).Target;
+        while (Tgt is TASTMemberAccessExpr) or (Tgt is TASTIndexExpr) do
+        begin
+          if Tgt is TASTMemberAccessExpr then Tgt := TASTMemberAccessExpr(Tgt).Target
+          else Tgt := TASTIndexExpr(Tgt).Target;
+        end;
+        if Tgt is TASTIdentifierExpr then
+          InvalidateVarInterval(TASTIdentifierExpr(Tgt).Name);
+        ScanExpr(TASTAssignStmt(S).Expr);
+      end
+      else if S is TASTCallStmt then
+        ScanExpr(TASTCallStmt(S).CallExpr)
+      else if S is TASTExprStmt then
+        ScanExpr(TASTExprStmt(S).Expr)
+      else if S is TASTIfStmt then
+      begin
+        ScanExpr(TASTIfStmt(S).Condition);
+        ScanList(TASTIfStmt(S).ThenBranch);
+        ScanList(TASTIfStmt(S).ElseBranch);
+      end
+      else if S is TASTWhileStmt then
+      begin
+        ScanExpr(TASTWhileStmt(S).Condition);
+        ScanList(TASTWhileStmt(S).Body);
+      end
+      else if S is TASTForStmt then
+      begin
+        InvalidateVarInterval(TASTForStmt(S).VarName);
+        ScanList(TASTForStmt(S).Body);
+      end
+      else if S is TASTRepeatStmt then
+      begin
+        ScanList(TASTRepeatStmt(S).Body);
+        ScanExpr(TASTRepeatStmt(S).Condition);
+      end
+      else if S is TASTMatchStmt then
+      begin
+        for K := 0 to TASTMatchStmt(S).Cases.Count - 1 do
+          ScanList(TASTMatchCase(TASTMatchStmt(S).Cases[K]).Body);
+      end
+      else if S is TASTUnsafeStmt then
+        ScanList(TASTUnsafeStmt(S).Body)
+      else if S is TASTTryStmt then
+      begin
+        ScanList(TASTTryStmt(S).TryBody);
+        ScanList(TASTTryStmt(S).ExceptBody);
+      end;
+    end;
+  end;
+begin
+  ScanList(Stmts);
+end;
+
+function TDelSafeTypeChecker.CaptureVarIntervals: TVarIntervalArray;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(FVarIntervals));
+  for I := 0 to High(FVarIntervals) do
+    Result[I] := FVarIntervals[I];
+end;
+
+procedure TDelSafeTypeChecker.RestoreVarIntervals(const Snap: TVarIntervalArray);
+var
+  I: Integer;
+begin
+  SetLength(FVarIntervals, Length(Snap));
+  for I := 0 to High(Snap) do
+    FVarIntervals[I] := Snap[I];
+end;
+
+procedure TDelSafeTypeChecker.ApplyConditionNarrowing(Cond: TASTExpr; Negate: Boolean);
+var
+  Bin: TASTBinaryExpr;
+  Un: TASTUnaryExpr;
+  Op: string;
+  EmptyB: TConstBindingArray;
+  CIv, NewIv, CurIv: TIntInterval;
+  VarName: string;
+  ConstVal: Int64;
+
+  function FlipOp(const AOp: string): string;
+  begin
+    if AOp = '<' then Exit('>');
+    if AOp = '<=' then Exit('>=');
+    if AOp = '>' then Exit('<');
+    if AOp = '>=' then Exit('<=');
+    Result := AOp;
+  end;
+
+  function NegateRelOp(const AOp: string): string;
+  begin
+    if AOp = '<' then Exit('>=');
+    if AOp = '<=' then Exit('>');
+    if AOp = '>' then Exit('<=');
+    if AOp = '>=' then Exit('<');
+    if AOp = '=' then Exit('<>');
+    if AOp = '<>' then Exit('=');
+    Result := AOp;
+  end;
+begin
+  if not Assigned(Cond) then Exit;
+  if Cond is TASTUnaryExpr then
+  begin
+    Un := TASTUnaryExpr(Cond);
+    if SameText(Un.Op, 'not') then
+      ApplyConditionNarrowing(Un.Expr, not Negate);
+    Exit;
+  end;
+  if not (Cond is TASTBinaryExpr) then Exit;
+  Bin := TASTBinaryExpr(Cond);
+
+  if (not Negate) and SameText(Bin.Op, 'and') then
+  begin
+    ApplyConditionNarrowing(Bin.Left, False);
+    ApplyConditionNarrowing(Bin.Right, False);
+    Exit;
+  end;
+  if Negate and SameText(Bin.Op, 'or') then
+  begin
+    ApplyConditionNarrowing(Bin.Left, True);
+    ApplyConditionNarrowing(Bin.Right, True);
+    Exit;
+  end;
+
+  Op := Bin.Op;
+  if (Op <> '<') and (Op <> '<=') and (Op <> '>') and (Op <> '>=') and (Op <> '=') and (Op <> '<>') then
+    Exit;
+  if Negate then
+    Op := NegateRelOp(Op);
+
+  SetLength(EmptyB, 0);
+  VarName := '';
+  CIv.HasBounds := False;
+  if (Bin.Left is TASTIdentifierExpr) and TryEvalIntInterval(Bin.Right, CIv, EmptyB) and CIv.HasBounds then
+    VarName := TASTIdentifierExpr(Bin.Left).Name
+  else if (Bin.Right is TASTIdentifierExpr) and TryEvalIntInterval(Bin.Left, CIv, EmptyB) and CIv.HasBounds then
+  begin
+    VarName := TASTIdentifierExpr(Bin.Right).Name;
+    Op := FlipOp(Op);
+  end
+  else
+    Exit;
+
+  NewIv.HasBounds := False;
+  NewIv.MinVal := Low(Int64) + 1;
+  NewIv.MaxVal := High(Int64);
+  if Op = '<' then
+  begin
+    if CIv.MaxVal > Low(Int64) + 1 then
+    begin
+      NewIv.HasBounds := True;
+      NewIv.MaxVal := CIv.MaxVal - 1;
+    end;
+  end
+  else if Op = '<=' then
+  begin
+    NewIv.HasBounds := True;
+    NewIv.MaxVal := CIv.MaxVal;
+  end
+  else if Op = '>' then
+  begin
+    if CIv.MinVal < High(Int64) then
+    begin
+      NewIv.HasBounds := True;
+      NewIv.MinVal := CIv.MinVal + 1;
+    end;
+  end
+  else if Op = '>=' then
+  begin
+    NewIv.HasBounds := True;
+    NewIv.MinVal := CIv.MinVal;
+  end
+  else if Op = '=' then
+  begin
+    NewIv.HasBounds := True;
+    NewIv.MinVal := CIv.MinVal;
+    NewIv.MaxVal := CIv.MaxVal;
+  end
+  else if (Op = '<>') and (CIv.MinVal = CIv.MaxVal) then
+  begin
+    ConstVal := CIv.MinVal;
+    if TryGetVarInterval(VarName, CurIv) and CurIv.HasBounds then
+    begin
+      if (ConstVal = CurIv.MinVal) and (CurIv.MinVal < High(Int64)) then
+      begin
+        NewIv := CurIv;
+        NewIv.MinVal := CurIv.MinVal + 1;
+      end
+      else if (ConstVal = CurIv.MaxVal) and (CurIv.MaxVal > Low(Int64) + 1) then
+      begin
+        NewIv := CurIv;
+        NewIv.MaxVal := CurIv.MaxVal - 1;
+      end;
+    end;
+  end;
+
+  if NewIv.HasBounds then
+    IntersectVarInterval(VarName, NewIv);
+end;
+
 function TDelSafeTypeChecker.TryEvalIntInterval(Expr: TASTExpr; out Iv: TIntInterval; const Bindings: TConstBindingArray; Depth: Integer): Boolean;
 var
   ExactVal: Int64;
   Id: TASTIdentifierExpr;
   Sym: TSymbol;
   Bin: TASTBinaryExpr;
-  IvL, IvR: TIntInterval;
+  Un: TASTUnaryExpr;
+  Cast: TASTCastExpr;
+  Call: TASTCallExpr;
+  IvL, IvR, NarrowIv: TIntInterval;
   I: Integer;
+  Tgt: string;
+  P1, P2, P3, P4, MinP, MaxP: Int64;
+
+  function SatAdd(A, B: Int64): Int64;
+  begin
+    if (B > 0) and (A > High(Int64) - B) then Exit(High(Int64));
+    if (B < 0) and (A < (Low(Int64) + 1) - B) then Exit(Low(Int64) + 1);
+    Result := A + B;
+  end;
+
+  function SatSub(A, B: Int64): Int64;
+  begin
+    if B = Low(Int64) then Exit(High(Int64));
+    Result := SatAdd(A, -B);
+  end;
+
+  function Min2(A, B: Int64): Int64; begin if A < B then Result := A else Result := B; end;
+  function Max2(A, B: Int64): Int64; begin if A > B then Result := A else Result := B; end;
 begin
   Iv.HasBounds := False;
   Iv.MinVal := 0;
@@ -504,14 +878,129 @@ begin
     end;
     Sym := FSymbols.Resolve(Id.Name);
     if Assigned(Sym) and ((Sym.Kind = skVariable) or (Sym.Kind = skConstant)) then
-      Exit(TryGetTypeInterval(Sym.TypeName, Iv));
+    begin
+      Result := TryGetTypeInterval(Sym.TypeName, Iv);
+      if (Sym.Kind = skVariable) and TryGetVarInterval(Sym.Name, NarrowIv) and NarrowIv.HasBounds then
+      begin
+        if Result then
+        begin
+          Iv.MinVal := Max2(Iv.MinVal, NarrowIv.MinVal);
+          Iv.MaxVal := Min2(Iv.MaxVal, NarrowIv.MaxVal);
+        end
+        else
+        begin
+          Iv := NarrowIv;
+          Result := True;
+        end;
+      end;
+      Exit(Result);
+    end;
+    Exit(False);
+  end;
+
+  if Expr is TASTUnaryExpr then
+  begin
+    Un := TASTUnaryExpr(Expr);
+    if (Un.Op = '-') and TryEvalIntInterval(Un.Expr, IvL, Bindings, Depth + 1) and IvL.HasBounds then
+    begin
+      Iv.HasBounds := True;
+      if IvL.MaxVal = Low(Int64) then Iv.MinVal := High(Int64) else Iv.MinVal := -IvL.MaxVal;
+      if IvL.MinVal = Low(Int64) then Iv.MaxVal := High(Int64) else Iv.MaxVal := -IvL.MinVal;
+      Exit(True);
+    end;
+    Exit(False);
+  end;
+
+  if Expr is TASTCastExpr then
+  begin
+    Cast := TASTCastExpr(Expr);
+    Tgt := NormalizeTypeName(ResolveAliasType(Cast.TargetType));
+    if IsIntegerType(Tgt) then
+    begin
+      Result := TryGetTypeInterval(Tgt, NarrowIv);
+      if not Result and (Tgt = 'Int32') then
+      begin
+        NarrowIv.HasBounds := True;
+        NarrowIv.MinVal := -2147483648;
+        NarrowIv.MaxVal := 2147483647;
+        Result := True;
+      end;
+      if TryEvalIntInterval(Cast.Expr, IvL, Bindings, Depth + 1) and IvL.HasBounds then
+      begin
+        Iv := IvL;
+        if Result then
+        begin
+          Iv.MinVal := Max2(Iv.MinVal, NarrowIv.MinVal);
+          Iv.MaxVal := Min2(Iv.MaxVal, NarrowIv.MaxVal);
+          if Iv.MinVal > Iv.MaxVal then Iv := NarrowIv;
+        end;
+        Exit(True);
+      end
+      else if Result then
+      begin
+        Iv := NarrowIv;
+        Exit(True);
+      end;
+    end;
+    Exit(False);
+  end;
+
+  if Expr is TASTCallExpr then
+  begin
+    Call := TASTCallExpr(Expr);
+    if (SameText(Call.Callee, 'Length') or SameText(Call.Callee, 'Count')) and (Call.Args.Count = 1) then
+    begin
+      Iv.HasBounds := True;
+      Iv.MinVal := 0;
+      Iv.MaxVal := 2147483647;
+      Exit(True);
+    end;
+    if SameText(Call.Callee, 'Abs') and (Call.Args.Count = 1) and
+       TryEvalIntInterval(TASTCallArg(Call.Args[0]).Expr, IvL, Bindings, Depth + 1) and IvL.HasBounds then
+    begin
+      Iv.HasBounds := True;
+      if IvL.MinVal >= 0 then
+      begin
+        Iv.MinVal := IvL.MinVal;
+        Iv.MaxVal := IvL.MaxVal;
+      end
+      else if IvL.MaxVal <= 0 then
+      begin
+        Iv.MinVal := -IvL.MaxVal;
+        if IvL.MinVal <= Low(Int64) + 1 then Iv.MaxVal := High(Int64) else Iv.MaxVal := -IvL.MinVal;
+      end
+      else
+      begin
+        Iv.MinVal := 0;
+        if IvL.MinVal <= Low(Int64) + 1 then P1 := High(Int64) else P1 := -IvL.MinVal;
+        Iv.MaxVal := Max2(P1, IvL.MaxVal);
+      end;
+      Exit(True);
+    end;
+    if (SameText(Call.Callee, 'Min') or SameText(Call.Callee, 'Max')) and (Call.Args.Count = 2) and
+       TryEvalIntInterval(TASTCallArg(Call.Args[0]).Expr, IvL, Bindings, Depth + 1) and IvL.HasBounds and
+       TryEvalIntInterval(TASTCallArg(Call.Args[1]).Expr, IvR, Bindings, Depth + 1) and IvR.HasBounds then
+    begin
+      Iv.HasBounds := True;
+      if SameText(Call.Callee, 'Min') then
+      begin
+        Iv.MinVal := Min2(IvL.MinVal, IvR.MinVal);
+        Iv.MaxVal := Min2(IvL.MaxVal, IvR.MaxVal);
+      end
+      else
+      begin
+        Iv.MinVal := Max2(IvL.MinVal, IvR.MinVal);
+        Iv.MaxVal := Max2(IvL.MaxVal, IvR.MaxVal);
+      end;
+      Exit(True);
+    end;
     Exit(False);
   end;
 
   if Expr is TASTBinaryExpr then
   begin
     Bin := TASTBinaryExpr(Expr);
-    if (Bin.Op = '+') or (Bin.Op = '-') then
+    if (Bin.Op = '+') or (Bin.Op = '-') or (Bin.Op = '*') or SameText(Bin.Op, 'div') or SameText(Bin.Op, 'mod') then
     begin
       if TryEvalIntInterval(Bin.Left, IvL, Bindings, Depth + 1) and
          TryEvalIntInterval(Bin.Right, IvR, Bindings, Depth + 1) and
@@ -519,23 +1008,61 @@ begin
       begin
         if Bin.Op = '+' then
         begin
-          if (Abs(IvL.MinVal) > 1000000000000000) or (Abs(IvR.MinVal) > 1000000000000000) or
-             (Abs(IvL.MaxVal) > 1000000000000000) or (Abs(IvR.MaxVal) > 1000000000000000) then
-            Exit(False);
           Iv.HasBounds := True;
-          Iv.MinVal := IvL.MinVal + IvR.MinVal;
-          Iv.MaxVal := IvL.MaxVal + IvR.MaxVal;
+          Iv.MinVal := SatAdd(IvL.MinVal, IvR.MinVal);
+          Iv.MaxVal := SatAdd(IvL.MaxVal, IvR.MaxVal);
           Exit(True);
         end
-        else
+        else if Bin.Op = '-' then
         begin
-          if (Abs(IvL.MinVal) > 1000000000000000) or (Abs(IvR.MinVal) > 1000000000000000) or
-             (Abs(IvL.MaxVal) > 1000000000000000) or (Abs(IvR.MaxVal) > 1000000000000000) then
-            Exit(False);
           Iv.HasBounds := True;
-          Iv.MinVal := IvL.MinVal - IvR.MaxVal;
-          Iv.MaxVal := IvL.MaxVal - IvR.MinVal;
+          Iv.MinVal := SatSub(IvL.MinVal, IvR.MaxVal);
+          Iv.MaxVal := SatSub(IvL.MaxVal, IvR.MinVal);
           Exit(True);
+        end
+        else if Bin.Op = '*' then
+        begin
+          if (Abs(IvL.MinVal) <= 1000000000) and (Abs(IvL.MaxVal) <= 1000000000) and
+             (Abs(IvR.MinVal) <= 1000000000) and (Abs(IvR.MaxVal) <= 1000000000) then
+          begin
+            P1 := IvL.MinVal * IvR.MinVal;
+            P2 := IvL.MinVal * IvR.MaxVal;
+            P3 := IvL.MaxVal * IvR.MinVal;
+            P4 := IvL.MaxVal * IvR.MaxVal;
+            MinP := Min2(Min2(P1, P2), Min2(P3, P4));
+            MaxP := Max2(Max2(P1, P2), Max2(P3, P4));
+            Iv.HasBounds := True;
+            Iv.MinVal := MinP;
+            Iv.MaxVal := MaxP;
+            Exit(True);
+          end;
+        end
+        else if SameText(Bin.Op, 'div') then
+        begin
+          if (IvR.MinVal > 0) or (IvR.MaxVal < 0) then
+          begin
+            P1 := IvL.MinVal div IvR.MinVal;
+            P2 := IvL.MinVal div IvR.MaxVal;
+            P3 := IvL.MaxVal div IvR.MinVal;
+            P4 := IvL.MaxVal div IvR.MaxVal;
+            Iv.HasBounds := True;
+            Iv.MinVal := Min2(Min2(P1, P2), Min2(P3, P4));
+            Iv.MaxVal := Max2(Max2(P1, P2), Max2(P3, P4));
+            Exit(True);
+          end;
+        end
+        else if SameText(Bin.Op, 'mod') then
+        begin
+          if (IvR.MinVal = IvR.MaxVal) and (IvR.MinVal > 0) then
+          begin
+            Iv.HasBounds := True;
+            if IvL.MinVal >= 0 then
+              Iv.MinVal := 0
+            else
+              Iv.MinVal := -(IvR.MinVal - 1);
+            Iv.MaxVal := IvR.MinVal - 1;
+            Exit(True);
+          end;
         end;
       end;
     end;
@@ -786,11 +1313,158 @@ begin
     Error('E0960', Format('Dynamic array "%s" cannot cross C-ABI boundary in "%s" (use Span<T> or ^T + length instead)', [T, RoutineName]), ALine, ACol);
 end;
 
+function TDelSafeTypeChecker.ContainsSyncPrimitiveType(const AType: string; Depth: Integer): Boolean;
+var
+  T, Inner, BaseName: string;
+  Args: TStringList;
+  Sym: TSymbol;
+  Rec: TASTRecordDecl;
+  I: Integer;
+begin
+  Result := False;
+  if Depth > 12 then Exit(False);
+  T := NormalizeTypeName(ResolveAliasType(Trim(AType)));
+  if T = '' then Exit(False);
+  if SameText(T, 'Mutex') or SameText(T, 'AtomicInt32') or SameText(T, 'AtomicInt64') or
+     SameText(T, 'AtomicBool') or (Pos('Channel<', T) = 1) then
+    Exit(True);
+  Args := TStringList.Create;
+  try
+    if SplitGenericType(T, BaseName, Args) and (Args.Count = 1) then
+    begin
+      if SameText(BaseName, 'Box') or SameText(BaseName, 'Option') or SameText(BaseName, 'Task') then
+        Exit(ContainsSyncPrimitiveType(Args[0], Depth + 1));
+    end;
+    Args.Clear;
+    if SplitTupleTypes(T, Args) then
+    begin
+      for I := 0 to Args.Count - 1 do
+        if ContainsSyncPrimitiveType(Args[I], Depth + 1) then
+          Exit(True);
+    end;
+  finally
+    Args.Free;
+  end;
+  if Assigned(FSymbols) then
+  begin
+    Sym := FSymbols.ResolveTypeSymbol(T);
+    if Assigned(Sym) and (Sym.Node is TASTRecordDecl) then
+    begin
+      Rec := TASTRecordDecl(Sym.Node);
+      for I := 0 to Rec.Fields.Count - 1 do
+        if ContainsSyncPrimitiveType(TASTRecordField(Rec.Fields[I]).TypeName, Depth + 1) then
+          Exit(True);
+    end;
+  end;
+end;
+
+function TDelSafeTypeChecker.IsSendSafeType(const AType: string; out Reason: string; Depth: Integer): Boolean;
+var
+  T, Inner, BaseName, KType, VType, RetT: string;
+  Args: TStringList;
+  Sym: TSymbol;
+  Rec: TASTRecordDecl;
+  POf, I: Integer;
+begin
+  Reason := '';
+  if Depth > 12 then Exit(True);
+  T := NormalizeTypeName(ResolveAliasType(Trim(AType)));
+  if (T = '') or SameText(T, 'Void') then Exit(True);
+
+  if (T = 'Pointer') or (Pos('^', T) = 1) then
+  begin
+    Reason := 'raw pointers (`' + T + '`) are not thread-safe (Send)';
+    Exit(False);
+  end;
+  if T = 'CStr' then
+  begin
+    Reason := '`CStr` is an unmanaged raw pointer and cannot cross thread boundaries';
+    Exit(False);
+  end;
+  if IsSpanType(T, Inner) then
+  begin
+    Reason := 'non-owning `Span<T>` views cannot outlive their caller stack frame across threads';
+    Exit(False);
+  end;
+  if (Pos('fn(', T) = 1) or (Pos('function(', T) = 1) or (Pos('procedure(', T) = 1) then
+  begin
+    Reason := 'closures may capture non-thread-safe state (use `cdecl` function pointers or pass values)';
+    Exit(False);
+  end;
+
+  if IsNumericType(T) or (T = 'Bool') or (T = 'Char') or (T = 'String') or
+     SameText(T, 'Mutex') or SameText(T, 'AtomicInt32') or
+     SameText(T, 'AtomicInt64') or SameText(T, 'AtomicBool') or (T = 'IOError') or
+     (T = 'IntLiteral') or (T = 'FloatLiteral') or (T = 'NilLiteral') then
+    Exit(True);
+
+  Args := TStringList.Create;
+  try
+    if SplitCFnType(T, Args, RetT) then
+      Exit(True);
+    Args.Clear;
+    if IsMapType(T, KType, VType) then
+    begin
+      if not IsSendSafeType(KType, Reason, Depth + 1) then Exit(False);
+      Exit(IsSendSafeType(VType, Reason, Depth + 1));
+    end;
+    if IsDynamicArrayType(T, Inner) then
+      Exit(IsSendSafeType(Inner, Reason, Depth + 1));
+    if (Pos('array[', T) = 1) and (Pos('] of ', T) > 0) then
+    begin
+      POf := Pos('] of ', T);
+      Exit(IsSendSafeType(Copy(T, POf + 5, Length(T)), Reason, Depth + 1));
+    end;
+    if SplitResultTypes(T, KType, VType) then
+    begin
+      if not IsSendSafeType(KType, Reason, Depth + 1) then Exit(False);
+      Exit(IsSendSafeType(VType, Reason, Depth + 1));
+    end;
+    if SplitGenericType(T, BaseName, Args) and (Args.Count = 1) then
+    begin
+      if SameText(BaseName, 'Option') or SameText(BaseName, 'Box') or
+         SameText(BaseName, 'Channel') or SameText(BaseName, 'Task') then
+        Exit(IsSendSafeType(Args[0], Reason, Depth + 1));
+    end;
+    Args.Clear;
+    if SplitTupleTypes(T, Args) then
+    begin
+      for I := 0 to Args.Count - 1 do
+        if not IsSendSafeType(Args[I], Reason, Depth + 1) then Exit(False);
+      Exit(True);
+    end;
+  finally
+    Args.Free;
+  end;
+
+  if Assigned(FSymbols) then
+  begin
+    Sym := FSymbols.ResolveTypeSymbol(T);
+    if Assigned(Sym) and Assigned(Sym.Node) then
+    begin
+      if (Sym.Node is TASTEnumDecl) or (Sym.Node is TASTSubrangeDecl) or (Sym.Node is TASTSetDecl) then
+        Exit(True);
+      if Sym.Node is TASTArrayDecl then
+        Exit(IsSendSafeType(TASTArrayDecl(Sym.Node).ElemType, Reason, Depth + 1));
+      if Sym.Node is TASTRecordDecl then
+      begin
+        Rec := TASTRecordDecl(Sym.Node);
+        for I := 0 to Rec.Fields.Count - 1 do
+          if not IsSendSafeType(TASTRecordField(Rec.Fields[I]).TypeName, Reason, Depth + 1) then
+            Exit(False);
+        Exit(True);
+      end;
+    end;
+  end;
+  Result := True;
+end;
+
 function TDelSafeTypeChecker.IsFreestandingAllowedBuiltin(const AName: string): Boolean;
 begin
   Result := SameText(AName, 'Ord') or SameText(AName, 'Chr') or SameText(AName, 'SizeOf') or
             SameText(AName, 'Inc') or SameText(AName, 'Dec') or SameText(AName, 'Abs') or
             SameText(AName, 'Min') or SameText(AName, 'Max') or SameText(AName, 'Clamp') or
+            SameText(AName, 'WrappingAdd') or SameText(AName, 'WrappingSub') or SameText(AName, 'WrappingMul') or
             SameText(AName, 'Assert') or SameText(AName, 'PtrFromAddr') or SameText(AName, 'AddrOf') or
             SameText(AName, 'VolatileRead') or SameText(AName, 'VolatileWrite') or
             SameText(AName, 'AlignOf') or SameText(AName, 'OffsetOf') or
@@ -2596,6 +3270,8 @@ end;
 function TDelSafeTypeChecker.CheckBinary(Bin: TASTBinaryExpr): string;
 var
   LeftType, RightType: string;
+  EmptyB: TConstBindingArray;
+  DivIv: TIntInterval;
 begin
   LeftType := CheckExpr(Bin.Left);
   RightType := CheckExpr(Bin.Right);
@@ -2631,6 +3307,13 @@ begin
           ((TASTLiteralExpr(Bin.Right).Kind = lkFloat) and (StrToFloatDef(TASTLiteralExpr(Bin.Right).Value, 1.0) = 0.0))) then
       begin
         Error('E0301', 'Division by zero detected at compile time (comptime)', Bin.Line, Bin.Col);
+      end
+      else if SameText(Bin.Op, 'div') or SameText(Bin.Op, 'mod') then
+      begin
+        SetLength(EmptyB, 0);
+        if TryEvalIntInterval(Bin.Right, DivIv, EmptyB) and DivIv.HasBounds and
+           (DivIv.MinVal = 0) and (DivIv.MaxVal = 0) then
+          Error('E0133', 'Compile-time division/modulo by zero proved via interval analysis', Bin.Line, Bin.Col);
       end;
     end;
 
@@ -2988,7 +3671,13 @@ end;
 
 function TDelSafeTypeChecker.CheckSpawn(SpawnExpr: TASTSpawnExpr): string;
 var
-  CallType, InnerT: string;
+  CallType, InnerT, SendReason, ArgT: string;
+  HasSyncPrimitive: Boolean;
+  I: Integer;
+  Call: TASTCallExpr;
+  Arg: TASTCallArg;
+  FuncSym: TSymbol;
+  ArgIsMut: Boolean;
 begin
   if FFreestanding then
     Error('E0950', '"spawn" requires OS threading/runtime and is forbidden in --freestanding mode', SpawnExpr.Line, SpawnExpr.Col);
@@ -3009,6 +3698,90 @@ begin
   SpawnExpr.InnerReturnType := InnerT;
   SpawnExpr.ResolvedTaskType := 'Task<' + InnerT + '>';
   CollectSpawnCaptures(SpawnExpr);
+
+  if FUnsafeDepth = 0 then
+  begin
+    HasSyncPrimitive := False;
+    for I := 0 to SpawnExpr.CaptureTypes.Count - 1 do
+    begin
+      if ContainsSyncPrimitiveType(SpawnExpr.CaptureTypes[I]) then
+      begin
+        HasSyncPrimitive := True;
+        Break;
+      end;
+    end;
+
+    if (not HasSyncPrimitive) and (SpawnExpr.CallExpr is TASTCallExpr) then
+    begin
+      Call := TASTCallExpr(SpawnExpr.CallExpr);
+      for I := 0 to Call.Args.Count - 1 do
+      begin
+        Arg := TASTCallArg(Call.Args[I]);
+        if (not (Arg.Expr is TASTLambdaExpr)) and (not (Arg.Expr is TASTSpawnExpr)) and
+           ContainsSyncPrimitiveType(NormalizeTypeName(CheckExpr(Arg.Expr))) then
+        begin
+          HasSyncPrimitive := True;
+          Break;
+        end;
+      end;
+    end;
+
+    for I := 0 to SpawnExpr.CaptureNames.Count - 1 do
+    begin
+      if (SpawnExpr.CaptureByRef[I] = '1') and (not HasSyncPrimitive) and
+         (not ContainsSyncPrimitiveType(SpawnExpr.CaptureTypes[I])) then
+        Error('E0965', Format('Unsynchronized mutable borrow of "%s" (%s) cannot cross "spawn" thread boundary without a Mutex, Channel, or Atomic',
+          [SpawnExpr.CaptureNames[I], SpawnExpr.CaptureTypes[I]]), SpawnExpr.Line, SpawnExpr.Col);
+
+      if not IsSendSafeType(SpawnExpr.CaptureTypes[I], SendReason) then
+        Error('E0965', Format('Non-Send variable "%s" (%s) cannot cross "spawn" thread boundary: %s',
+          [SpawnExpr.CaptureNames[I], SpawnExpr.CaptureTypes[I], SendReason]), SpawnExpr.Line, SpawnExpr.Col);
+    end;
+
+    if SpawnExpr.CallExpr is TASTCallExpr then
+    begin
+      Call := TASTCallExpr(SpawnExpr.CallExpr);
+      FuncSym := nil;
+      if (Call.Callee <> '') and Assigned(FSymbols) then
+        FuncSym := FSymbols.Resolve(Call.Callee);
+      for I := 0 to Call.Args.Count - 1 do
+      begin
+        Arg := TASTCallArg(Call.Args[I]);
+        if (Arg.Expr is TASTUnaryExpr) and (TASTUnaryExpr(Arg.Expr).Op = '@') then
+          Error('E0965', 'Address-of raw pointer (`@var`) cannot cross "spawn" thread boundary outside `unsafe`',
+            Arg.Expr.Line, Arg.Expr.Col);
+        if (Arg.Expr is TASTCallExpr) and
+           (SameText(TASTCallExpr(Arg.Expr).Callee, 'SpanFromArray') or
+            SameText(TASTCallExpr(Arg.Expr).Callee, 'AsSpan') or
+            SameText(TASTCallExpr(Arg.Expr).Callee, 'SubSpan') or
+            SameText(TASTCallExpr(Arg.Expr).Callee, 'SpanFromPtr') or
+            SameText(TASTCallExpr(Arg.Expr).Callee, 'StringAsCStr')) then
+          Error('E0965', Format('Non-owning view from "%s(...)" cannot cross "spawn" thread boundary outside `unsafe`',
+            [TASTCallExpr(Arg.Expr).Callee]), Arg.Expr.Line, Arg.Expr.Col);
+        if (Arg.Expr is TASTLambdaExpr) and (TASTLambdaExpr(Arg.Expr).CaptureNames.Count > 0) then
+          Error('E0965', 'Capturing closure cannot cross "spawn" thread boundary (pass values directly or wrap in `unsafe`)',
+            Arg.Expr.Line, Arg.Expr.Col);
+        if (not (Arg.Expr is TASTLambdaExpr)) and (not (Arg.Expr is TASTSpawnExpr)) then
+        begin
+          ArgT := NormalizeTypeName(CheckExpr(Arg.Expr));
+          ArgIsMut := (Arg.Ownership in [owMutBorrow, owOut]);
+          if (not ArgIsMut) and Assigned(FuncSym) and (FuncSym.Kind = skFunction) and
+             Assigned(FuncSym.Node) and (FuncSym.Node is TASTFunction) and
+             (I < TASTFunction(FuncSym.Node).Params.Count) and
+             (TASTParam(TASTFunction(FuncSym.Node).Params[I]).Ownership in [owMutBorrow, owOut]) then
+            ArgIsMut := True;
+          if ArgIsMut and (not HasSyncPrimitive) and (not ContainsSyncPrimitiveType(ArgT)) and
+             not ((Arg.Expr is TASTIdentifierExpr) and (SpawnExpr.CaptureNames.IndexOf(TASTIdentifierExpr(Arg.Expr).Name) >= 0)) then
+            Error('E0965', Format('Unsynchronized mutable borrow argument of type "%s" cannot cross "spawn" thread boundary without a Mutex, Channel, or Atomic',
+              [ArgT]), Arg.Expr.Line, Arg.Expr.Col);
+          if not IsSendSafeType(ArgT, SendReason) then
+            Error('E0965', Format('Non-Send argument of type "%s" cannot cross "spawn" thread boundary: %s',
+              [ArgT, SendReason]), Arg.Expr.Line, Arg.Expr.Col);
+        end;
+      end;
+    end;
+  end;
+
   Result := SpawnExpr.ResolvedTaskType;
 end;
 
@@ -4044,6 +4817,27 @@ begin
       else Exit(T1);
     end;
 
+    if SameText(Call.Callee, 'WrappingAdd') or SameText(Call.Callee, 'WrappingSub') or SameText(Call.Callee, 'WrappingMul') then
+    begin
+      if Call.Args.Count <> 2 then
+        Error('E0061', Format('Function "%s" expects 2 integer arguments', [Call.Callee]), Call.Line, Call.Col);
+      T1 := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
+      T2 := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr)));
+      if (not IsIntegerType(T1)) and (T1 <> 'IntLiteral') then
+        Error('E0308', Format('First argument to "%s" must be integer, got: "%s"', [Call.Callee, T1]), Call.Line, Call.Col);
+      if (not IsIntegerType(T2)) and (T2 <> 'IntLiteral') then
+        Error('E0308', Format('Second argument to "%s" must be integer, got: "%s"', [Call.Callee, T2]), Call.Line, Call.Col);
+      if (T1 <> 'IntLiteral') and (T2 <> 'IntLiteral') and
+         (not TypesAreCompatible(T1, T2)) and (not TypesAreCompatible(T2, T1)) then
+        Error('E0308', Format('Incompatible integer types in "%s": "%s" and "%s"', [Call.Callee, T1, T2]), Call.Line, Call.Col);
+      if (T1 = 'IntLiteral') and (T2 = 'IntLiteral') then Exit('Int32')
+      else if T1 = 'IntLiteral' then Exit(T2)
+      else if T2 = 'IntLiteral' then Exit(T1)
+      else if (T1 = 'UInt64') or (T2 = 'UInt64') then Exit('UInt64')
+      else if (T1 = 'Int64') or (T2 = 'Int64') then Exit('Int64')
+      else Exit(T1);
+    end;
+
     if SameText(Call.Callee, 'Clamp') then
     begin
       if Call.Args.Count <> 3 then
@@ -4286,6 +5080,7 @@ begin
         SubSym := FSymbols.Resolve(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name);
         if Assigned(SubSym) and (not SubSym.IsMutable) then
           Error('E0384', Format('Cannot modify immutable variable with "%s": "%s"', [Call.Callee, SubSym.Name]), Call.Line, Call.Col);
+        InvalidateVarInterval(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name);
       end;
       ArgType := CheckExpr(TASTCallArg(Call.Args[0]).Expr);
       if not IsIntegerType(ArgType) then
@@ -5286,6 +6081,7 @@ begin
             if Assigned(MutSym) and (MutSym.Kind = skVariable) and (not MutSym.IsMutable) then
               Error('E0384', Format('Cannot pass immutable variable "%s" to "mut borrow"/"out" parameter %d of "%s"',
                 [MutSym.Name, I + 1, FuncNode.Name]), Arg.Line, Arg.Col);
+            InvalidateVarInterval(TASTIdentifierExpr(Arg.Expr).Name);
           end;
           if not TypesAreCompatible(ExpectedType, ArgType) then
             Error('E0308', Format('Argument %d of function "%s" expects "%s", but got "%s"',
@@ -5944,6 +6740,8 @@ var
   Sym: TSymbol;
   IsFixed: Boolean;
   DimN, I: Integer;
+  EmptyB: TConstBindingArray;
+  RhsIv: TIntInterval;
 begin
   if Assign.Target is TASTMemberAccessExpr then
     FInDirectUnionAssignTarget := True;
@@ -5979,6 +6777,11 @@ begin
         Error('E0384', Format('Cannot assign a value to constant: "%s"', [Sym.Name]), Assign.Line, Assign.Col)
       else if not Sym.IsMutable then
         Error('E0384', Format('Cannot mutate immutable variable (declared with "let"): "%s"', [Sym.Name]), Assign.Line, Assign.Col);
+      SetLength(EmptyB, 0);
+      if IsIntegerType(TargetType) and TryEvalIntInterval(Assign.Expr, RhsIv, EmptyB) and RhsIv.HasBounds then
+        SetVarInterval(Sym.Name, RhsIv)
+      else
+        InvalidateVarInterval(Sym.Name);
     end;
   end
   else if Assign.Target is TASTIndexExpr then
@@ -5997,25 +6800,33 @@ procedure TDelSafeTypeChecker.CheckIf(IfStmt: TASTIfStmt);
 var
   CondType: string;
   I: Integer;
+  SavedIv: TVarIntervalArray;
 begin
   CondType := CheckExpr(IfStmt.Condition);
   if CondType <> 'Bool' then
     Error('E0308', Format('Condition of "if" statement must be Bool, found: "%s"', [CondType]), IfStmt.Line, IfStmt.Col);
 
+  SavedIv := CaptureVarIntervals;
   FSymbols.EnterScope;
   try
+    ApplyConditionNarrowing(IfStmt.Condition, False);
     for I := 0 to IfStmt.ThenBranch.Count - 1 do
       CheckStmt(TASTStmt(IfStmt.ThenBranch[I]));
   finally
     FSymbols.LeaveScope;
   end;
 
+  RestoreVarIntervals(SavedIv);
   FSymbols.EnterScope;
   try
+    ApplyConditionNarrowing(IfStmt.Condition, True);
     for I := 0 to IfStmt.ElseBranch.Count - 1 do
       CheckStmt(TASTStmt(IfStmt.ElseBranch[I]));
   finally
     FSymbols.LeaveScope;
+    RestoreVarIntervals(SavedIv);
+    ClearMutatedIntervalsInStmts(IfStmt.ThenBranch);
+    ClearMutatedIntervalsInStmts(IfStmt.ElseBranch);
   end;
 end;
 
@@ -6023,19 +6834,24 @@ procedure TDelSafeTypeChecker.CheckWhile(WhileStmt: TASTWhileStmt);
 var
   CondType: string;
   I: Integer;
+  SavedIv: TVarIntervalArray;
 begin
   CondType := CheckExpr(WhileStmt.Condition);
   if CondType <> 'Bool' then
     Error('E0308', Format('Condition of "while" loop must be Bool, found: "%s"', [CondType]), WhileStmt.Line, WhileStmt.Col);
 
+  SavedIv := CaptureVarIntervals;
   Inc(FLoopDepth);
   FSymbols.EnterScope;
   try
+    ClearMutatedIntervalsInStmts(WhileStmt.Body);
     for I := 0 to WhileStmt.Body.Count - 1 do
       CheckStmt(TASTStmt(WhileStmt.Body[I]));
   finally
     FSymbols.LeaveScope;
     Dec(FLoopDepth);
+    RestoreVarIntervals(SavedIv);
+    ClearMutatedIntervalsInStmts(WhileStmt.Body);
   end;
 end;
 
@@ -6045,7 +6861,12 @@ var
   StartType, EndType, ColType, ElemType, KeyType, ValType: string;
   ArrDecl: TASTArrayDecl;
   P1, I: Integer;
+  SavedIv: TVarIntervalArray;
+  EmptyB: TConstBindingArray;
+  LowIv, HighIv, LoopIv: TIntInterval;
 begin
+  SavedIv := CaptureVarIntervals;
+  try
   if Assigned(ForStmt.CollectionExpr) then
   begin
     ColType := ResolveAliasType(CheckExpr(ForStmt.CollectionExpr));
@@ -6130,14 +6951,31 @@ begin
 
     if not IsIntegerType(EndType) and (EndType <> 'IntLiteral') then
       Error('E0308', Format('End bound of "for" loop must be integer, found: "%s"', [EndType]), ForStmt.Line, ForStmt.Col);
+
+    SetLength(EmptyB, 0);
+    if TryEvalIntInterval(ForStmt.StartExpr, LowIv, EmptyB) and LowIv.HasBounds and
+       TryEvalIntInterval(ForStmt.EndExpr, HighIv, EmptyB) and HighIv.HasBounds and
+       (LowIv.MinVal <= HighIv.MaxVal) then
+    begin
+      LoopIv.HasBounds := True;
+      LoopIv.MinVal := LowIv.MinVal;
+      LoopIv.MaxVal := HighIv.MaxVal;
+      SetVarInterval(ForStmt.VarName, LoopIv);
+    end;
   end;
 
+  ClearMutatedIntervalsInStmts(ForStmt.Body);
   Inc(FLoopDepth);
   try
     for I := 0 to ForStmt.Body.Count - 1 do
       CheckStmt(TASTStmt(ForStmt.Body[I]));
   finally
     Dec(FLoopDepth);
+    RestoreVarIntervals(SavedIv);
+    ClearMutatedIntervalsInStmts(ForStmt.Body);
+  end;
+  finally
+    RestoreVarIntervals(SavedIv);
   end;
 end;
 
@@ -6656,13 +7494,18 @@ procedure TDelSafeTypeChecker.CheckRepeat(RepeatStmt: TASTRepeatStmt);
 var
   I: Integer;
   CondType: string;
+  SavedIv: TVarIntervalArray;
 begin
+  SavedIv := CaptureVarIntervals;
+  ClearMutatedIntervalsInStmts(RepeatStmt.Body);
   Inc(FLoopDepth);
   try
     for I := 0 to RepeatStmt.Body.Count - 1 do
       CheckStmt(TASTStmt(RepeatStmt.Body[I]));
   finally
     Dec(FLoopDepth);
+    RestoreVarIntervals(SavedIv);
+    ClearMutatedIntervalsInStmts(RepeatStmt.Body);
   end;
   if Assigned(RepeatStmt.Condition) then
   begin
@@ -6864,6 +7707,8 @@ var
   DimN, I: Integer;
   Sym: TSymbol;
   RecDecl: TASTRecordDecl;
+  EmptyB: TConstBindingArray;
+  InitIv: TIntInterval;
 begin
   if VarDecl.TypeName = '' then
   begin
@@ -6932,6 +7777,12 @@ begin
         [VarDecl.Name, VarDecl.TypeName, VarInitType]), VarDecl.Line, VarDecl.Col);
     if (not Assigned(FCurrentFunction)) or ((FCurrentFunction.GenericParams.Count = 0) and (FCurrentFunction.GenericParam = '')) then
       CheckSubrangeBounds(VarDecl.TypeName, VarDecl.InitialExpr, VarDecl.Line, VarDecl.Col);
+    if IsIntegerType(VarDecl.TypeName) then
+    begin
+      SetLength(EmptyB, 0);
+      if TryEvalIntInterval(VarDecl.InitialExpr, InitIv, EmptyB) and InitIv.HasBounds then
+        SetVarInterval(VarDecl.Name, InitIv);
+    end;
   end;
 
   Sym := TSymbol.Create(VarDecl.Name, skVariable, VarDecl.TypeName, VarDecl.Line, VarDecl.Col, VarDecl.IsMutable);
@@ -7034,6 +7885,7 @@ begin
     end;
   end;
   FSymbols.EnterScope;
+  SetLength(FVarIntervals, 0);
   try
     if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') then
       Func.ReturnType := NormalizeTypeName(Func.ReturnType);
@@ -7096,6 +7948,7 @@ begin
           if TryEvalConstBool(TASTExpr(Func.Requires[I]), ReqConstBool, EmptyReqBindings) and (not ReqConstBool) then
             Error('E0133', Format('Unsatisfiable contract "require" on "%s": condition is statically always false',
               [Func.Name]), TASTExpr(Func.Requires[I]).Line, TASTExpr(Func.Requires[I]).Col);
+          ApplyConditionNarrowing(TASTExpr(Func.Requires[I]), False);
         end;
       except
         on E: EDelSafeTypeError do
@@ -7182,6 +8035,7 @@ begin
       end;
     end;
   finally
+    SetLength(FVarIntervals, 0);
     FSymbols.LeaveScope;
     FCurrentFunction := nil;
   end;
@@ -7192,6 +8046,7 @@ var
   I: Integer;
 begin
   FSymbols.EnterScope;
+  SetLength(FVarIntervals, 0);
   try
     for I := 0 to Prog.LocalVars.Count - 1 do
     begin
@@ -7221,6 +8076,7 @@ begin
       end;
     end;
   finally
+    SetLength(FVarIntervals, 0);
     FSymbols.LeaveScope;
   end;
 end;

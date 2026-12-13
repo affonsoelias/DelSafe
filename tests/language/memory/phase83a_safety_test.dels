@@ -1,0 +1,154 @@
+module phase83a_safety_test;
+
+import Sync;
+
+type
+    SendData = record
+        id: Int32;
+        factor: Int32;
+    end record;
+
+    SpanHolder = record
+        tag: Int32;
+        view: Span<Int32>;
+    end record;
+
+    Int3Arr = array[3] of Int32;
+
+function MultiplyWork(d: SendData) return Int32 is
+begin
+    return d.id * d.factor;
+end MultiplyWork;
+
+function AddShared(mtx: Mutex; mut borrow total: Int32; delta: Int32) return Int32 is
+begin
+    MutexLock(borrow mtx);
+    total := total + delta;
+    MutexUnlock(borrow mtx);
+    return total;
+end AddShared;
+
+function AtomicInc(atom: AtomicInt32; step: Int32) return Int32 is
+begin
+    return AtomicFetchAdd(borrow atom, step);
+end AtomicInc;
+
+function ReadPtrTask(p: Pointer) return Int32 is
+begin
+    if p = nil then
+        return 0;
+    end if;
+    return 1;
+end ReadPtrTask;
+
+function MakeHolderFromParam(borrow arr: Int3Arr) return SpanHolder is
+begin
+    return SpanHolder(tag: 99, view: SpanFromArray(arr));
+end MakeHolderFromParam;
+
+function PositiveSumWithEnsure(a, b: Int32) return Int32 is
+contract
+    require (a > 0) and (b > 0);
+    ensure result >= 2;
+var
+    k, acc: Int32;
+begin
+    acc := 0;
+    if a > 10 then
+        acc := a + b;
+    else
+        acc := a + b;
+    end if;
+    for k := 1 to 3 do
+        acc := acc + k;
+    end for;
+    return acc;
+end PositiveSumWithEnsure;
+
+function SafeDivMod(n, d: Int32) return Int32 is
+begin
+    if d = 0 then
+        return 0;
+    else
+        return n div d;
+    end if;
+end SafeDivMod;
+
+program Main;
+var
+    mtx: Mutex;
+    atom: AtomicInt32;
+    shared_val: Int32;
+    t1, t2, t3, t_unsafe: Task<Int32>;
+    w32, r32: Int32;
+    u32: UInt32;
+    w64: Int64;
+    u64: UInt64;
+    fixed_arr: Int3Arr;
+    holder: SpanHolder;
+    dyn: array of Int32;
+    sp: Span<Int32>;
+    raw_ptr: Pointer;
+    sum_res: Int32;
+begin
+    // 1. Send-safe spawn & Mutex-protected mut borrow + explicit unsafe pointer escape hatch
+    t1 := spawn MultiplyWork(SendData(id: 6, factor: 7));
+    Assert((await t1) = 42);
+
+    mtx := NewMutex();
+    shared_val := 10;
+    t2 := spawn AddShared(mtx, mut borrow shared_val, 32);
+    Assert((await t2) = 42);
+    MutexDestroy(mut borrow mtx);
+
+    atom := NewAtomic(5);
+    t3 := spawn AtomicInc(atom, 7);
+    Assert((await t3) = 12);
+    Assert(AtomicLoad(borrow atom) = 12);
+    AtomicDestroy(mut borrow atom);
+
+    raw_ptr := nil;
+    unsafe
+        t_unsafe := spawn ReadPtrTask(raw_ptr);
+    end unsafe;
+    Assert((await t_unsafe) = 0);
+
+    // 2. Explicit modular WrappingAdd / WrappingSub / WrappingMul (never panic under default overflow checks)
+    w32 := WrappingAdd(Int32(2147483647), Int32(1));
+    Assert(w32 = Int32(-2147483648));
+    r32 := WrappingSub(Int32(-2147483648), Int32(1));
+    Assert(r32 = Int32(2147483647));
+    u32 := WrappingAdd(UInt32($FFFFFFFF), UInt32(5));
+    Assert(u32 = UInt32(4));
+    u64 := WrappingMul(UInt64(1) shl 63, UInt64(2));
+    Assert(u64 = UInt64(0));
+    w64 := WrappingAdd(Int64(9223372036854775807), Int64(1));
+    Assert(w64 < Int64(0));
+
+    // 3. Record-stored Span<T> from param & NLL-valid Push after last Span read + rebind
+    fixed_arr[0] := 11;
+    fixed_arr[1] := 22;
+    fixed_arr[2] := 33;
+    holder := MakeHolderFromParam(borrow fixed_arr);
+    Assert((holder.tag = 99) and (holder.view.len = 3));
+    unsafe
+        Assert(holder.view[1] = 22);
+    end unsafe;
+
+    dyn.Push(100);
+    dyn.Push(200);
+    sp := dyn.AsSpan();
+    Assert(sp.len = 2);
+    // sp is never read again before rebinding, so mutating dyn is sound:
+    dyn.Push(300);
+    sp := dyn.AsSpan();
+    Assert(sp.len = 3);
+
+    // 4. Interval narrowing across require / if / for / ensure
+    sum_res := PositiveSumWithEnsure(3, 4);
+    Assert(sum_res = 13);
+    Assert(SafeDivMod(20, 0) = 0);
+    Assert(SafeDivMod(20, 4) = 5);
+
+    PrintLn("=== PHASE 83A SAFETY TEST PASSED ===");
+end phase83a_safety_test.

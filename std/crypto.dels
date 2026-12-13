@@ -41,8 +41,13 @@ end U64;
 
 function Add32(a, b: UInt32) return UInt32 is
 begin
-    return UInt32((UInt64(a) + UInt64(b)) and UInt64($FFFFFFFF));
+    return WrappingAdd(a, b);
 end Add32;
+
+function Add64(a, b: UInt64) return UInt64 is
+begin
+    return WrappingAdd(a, b);
+end Add64;
 
 function RoR32(x: UInt32; n: Int32) return UInt32 is
 begin
@@ -291,7 +296,7 @@ begin
         while i < 80 do
             s0 := RoR64(w[i - 15], 1) xor RoR64(w[i - 15], 8) xor (w[i - 15] shr 7);
             s1 := RoR64(w[i - 2], 19) xor RoR64(w[i - 2], 61) xor (w[i - 2] shr 6);
-            w[i] := w[i - 16] + s0 + w[i - 7] + s1;
+            w[i] := Add64(Add64(w[i - 16], s0), Add64(w[i - 7], s1));
             i := i + 1;
         end while;
 
@@ -303,18 +308,18 @@ begin
             s1 := RoR64(e, 14) xor RoR64(e, 18) xor RoR64(e, 41);
             ch := (e and f) xor ((e xor all_ones) and g);
             kval := K512At(i);
-            temp1 := hh + s1 + ch + kval + w[i];
+            temp1 := Add64(Add64(Add64(hh, s1), Add64(ch, kval)), w[i]);
             s0 := RoR64(a, 28) xor RoR64(a, 34) xor RoR64(a, 39);
             maj := (a and b) xor (a and c) xor (b and c);
-            temp2 := s0 + maj;
+            temp2 := Add64(s0, maj);
 
-            hh := g; g := f; f := e; e := d + temp1;
-            d := c; c := b; b := a; a := temp1 + temp2;
+            hh := g; g := f; f := e; e := Add64(d, temp1);
+            d := c; c := b; b := a; a := Add64(temp1, temp2);
             i := i + 1;
         end while;
 
-        h[0] := h[0] + a; h[1] := h[1] + b; h[2] := h[2] + c; h[3] := h[3] + d;
-        h[4] := h[4] + e; h[5] := h[5] + f; h[6] := h[6] + g; h[7] := h[7] + hh;
+        h[0] := Add64(h[0], a); h[1] := Add64(h[1], b); h[2] := Add64(h[2], c); h[3] := Add64(h[3], d);
+        h[4] := Add64(h[4], e); h[5] := Add64(h[5], f); h[6] := Add64(h[6], g); h[7] := Add64(h[7], hh);
         blk := blk + 128;
     end while;
 

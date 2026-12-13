@@ -1,0 +1,17 @@
+// expect-error: E0965
+module spawn_span_fail;
+
+function SumSpan(s: Span<Int32>) return Int32 is
+begin
+    return Int32(s.len);
+end SumSpan;
+
+program Main;
+var
+    arr: array[4] of Int32;
+    t: Task<Int32>;
+begin
+    arr[0] := 1;
+    t := spawn SumSpan(SpanFromArray(arr));
+    PrintLn("%d", await t);
+end spawn_span_fail.

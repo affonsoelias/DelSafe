@@ -293,6 +293,9 @@ begin
   FGlobalScope.Define(TSymbol.Create('Min', skFunction, 'Any', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Max', skFunction, 'Any', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Clamp', skFunction, 'Any', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('WrappingAdd', skFunction, 'Any', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('WrappingSub', skFunction, 'Any', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('WrappingMul', skFunction, 'Any', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Sqrt', skFunction, 'Float64', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Floor', skFunction, 'Float64', 0, 0));
   FGlobalScope.Define(TSymbol.Create('Ceil', skFunction, 'Float64', 0, 0));
