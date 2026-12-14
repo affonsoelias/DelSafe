@@ -1,0 +1,67 @@
+module verify_ok_sample;
+
+type
+    Percent = 0..100;
+
+function SafeDivide(a, b: Int32) return Int32 is
+contract
+    require
+        a >= 0;
+        b > 0;
+    ensure
+        result >= 0;
+begin
+    return a div b;
+end SafeDivide;
+
+function ClampPercent(x: Int32) return Percent is
+contract
+    ensure
+        (result >= 0) and (result <= 100);
+begin
+    if x < 0 then
+        return 0;
+    else if x > 100 then
+        return 100;
+    end if;
+    return x;
+end ClampPercent;
+
+function SafeAbs(x: Int32) return Int32 is
+contract
+    require
+        (x > -1000) and (x < 1000);
+    ensure
+        result >= 0;
+begin
+    if x < 0 then
+        return -x;
+    end if;
+    return x;
+end SafeAbs;
+
+function ComputeShare(total, parts: Int32) return Int32 is
+contract
+    require
+        total >= 0;
+        parts > 0;
+    ensure
+        result >= 0;
+var
+    q: Int32;
+begin
+    q := SafeDivide(total, parts);
+    return q;
+end ComputeShare;
+
+procedure PrintHelper(v: Int32) is
+begin
+    PrintLn($"Verified value: {v}");
+end PrintHelper;
+
+program Main;
+begin
+    PrintHelper(ComputeShare(100, 4));
+    PrintHelper(ClampPercent(120));
+    PrintHelper(SafeAbs(-42));
+end verify_ok_sample.

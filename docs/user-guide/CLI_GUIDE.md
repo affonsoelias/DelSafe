@@ -170,6 +170,16 @@ delsafec profile src/main.dels --runs=10 --target=c
 delsafec profile src/main.dels --json
 ```
 
+### `delsafec verify <file.dels> [options]` (and `--verify`)
+Opt-in mathematical contract verification powered by an external SMT solver (**Z3** or **cvc5**). Translates pure/bounded integer and boolean routines, `contract require` / `contract ensure` clauses, subranges, division-by-zero checks, and overflow obligations into SMT-LIB 2 (`QF_NIA`) and reports concrete counterexamples if any obligation fails:
+```bash
+delsafec verify src/math_safe.dels                   # auto-detects z3 or cvc5
+delsafec verify src/math_safe.dels --solver=cvc5     # select solver explicitly
+delsafec verify src/math_safe.dels --emit-smt        # print generated SMT-LIB 2 queries
+delsafec verify src/math_safe.dels --json            # structured JSON summary
+delsafec src/main.dels --verify                      # verify before backend codegen
+```
+
 ### `delsafec lint [path] [options]`
 Runs DelSafe's static code quality analyzer recursively across a file or directory (skipping build/generated/VCS folders):
 ```bash

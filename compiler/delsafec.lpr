@@ -50,7 +50,8 @@ uDelSafeCfg,
 uDelSafeUpgrade,
 uDelSafeFuzzer,
 uDelSafeBindgen,
-uDelSafeDiagnostics;
+uDelSafeDiagnostics,
+uDelSafeVerify;
 
 Procedure PrintBanner;
 Begin
@@ -79,6 +80,7 @@ Begin
   WriteLn('  test [filter]     Run unit tests (--target=pascal|c|all, --both, -p <member>, --workspace)');
   WriteLn('  bench [filter]    Run benchmark suite (--compare to compare backends)');
   WriteLn('  profile <file>    Run profiling and memory audit (--runs=N, --json)');
+  WriteLn('  verify <file>     Formally verify contracts & subranges via SMT solver (Z3 / cvc5)');
   WriteLn('  fuzz <file.dels>  Build and run C99 fuzz harness (--replay, --corpus=<dir>, --time=N)');
   WriteLn('  lint [path]       Run static code quality analysis (--fix, --json, --ptr-style=both|intrinsic|cast)');
   WriteLn('  fix <file|dir>    Automatically apply machine-applicable compiler fixes (--dry-run)');
@@ -146,6 +148,10 @@ Begin
   WriteLn('  --backend=<name>  Override the target toolchain (e.g., clang, pas2js)');
   WriteLn('  --html            Generate minimal HTML wrapper to test .wasm or .js in the browser');
   WriteLn('  --check-only      Run syntax, type, and borrow checker analysis only');
+  WriteLn('  --verify          Run formal SMT contract verification (Z3/cvc5) before codegen');
+  WriteLn('  --solver=<name>   Select SMT solver for verify/--verify (auto, z3, cvc5)');
+  WriteLn('  --emit-smt        Print generated SMT-LIB 2 queries during verification');
+  WriteLn('  --timeout=<ms>    Per-obligation SMT solver timeout in milliseconds (default: 5000)');
   WriteLn('  --incremental     Enable incremental compilation based on SHA-256 hashes');
   WriteLn('  --force           Force full recompilation ignoring the object cache');
   WriteLn('  --release         Release mode: optimize AST and enable -O3, DCE, and symbol stripping');
@@ -304,6 +310,11 @@ Var
   GlobalFreestanding: Boolean = False;
   GlobalFreestandingExplicit: Boolean = False;
   GlobalOverflowChecksMode: Integer = 0;
+  GlobalVerifyContracts: Boolean = False;
+  GlobalVerifySolver: string = 'auto';
+  GlobalVerifyEmitSMT: Boolean = False;
+  GlobalVerifyTimeoutMs: Integer = 5000;
+  GlobalVerifyJSON: Boolean = False;
   GlobalSanitizeMode: string = '';
   GlobalSanitizeNotePrinted: Boolean = False;
   GlobalDebugMode: Boolean = False;
@@ -447,6 +458,11 @@ Begin
   GlobalFreestanding := False;
   GlobalFreestandingExplicit := False;
   GlobalOverflowChecksMode := 0;
+  GlobalVerifyContracts := False;
+  GlobalVerifySolver := 'auto';
+  GlobalVerifyEmitSMT := False;
+  GlobalVerifyTimeoutMs := 5000;
+  GlobalVerifyJSON := False;
 End;
 
 Function EffectiveOverflowChecks(IsRelease, IsFreestanding: Boolean): Boolean;
@@ -601,6 +617,22 @@ Begin
   Else If Arg = '--overflow-checks=off' Then
   Begin
     GlobalOverflowChecksMode := -1;
+  End
+  Else If Arg = '--verify' Then
+  Begin
+    GlobalVerifyContracts := True;
+  End
+  Else If Pos('--solver=', Arg) = 1 Then
+  Begin
+    GlobalVerifySolver := Copy(Arg, 10, Length(Arg));
+  End
+  Else If Arg = '--emit-smt' Then
+  Begin
+    GlobalVerifyEmitSMT := True;
+  End
+  Else If Pos('--timeout=', Arg) = 1 Then
+  Begin
+    GlobalVerifyTimeoutMs := StrToIntDef(Copy(Arg, 11, Length(Arg)), 5000);
   End
   Else If (Arg = '--html') Then
   Begin
@@ -1500,6 +1532,8 @@ Var
   SysLibName, NormLib, ResolveErr, ResolveHint, MsysLibDir: string;
   ActiveVcpkgPrefix, ActiveVcpkgTriplet, ActiveVcpkgBinDir, SourceDir: string;
   CrossSpec: TCrossTargetSpec;
+  VerifyOpts: TVerifyOptions;
+  VerifySum: TVerifySummary;
 Begin
   ModuleNode := nil;
   DependencyFiles := nil;
@@ -1738,6 +1772,18 @@ Try
     raise EDelSafeDiagnosticBatch.Create(GlobalLastDiagnostics.CombinedMessage);
 Finally
   TypeChecker.Free;
+End;
+
+If GlobalVerifyContracts Then
+Begin
+  VerifyOpts := DefaultVerifyOptions;
+  VerifyOpts.Solver := GlobalVerifySolver;
+  VerifyOpts.EmitSMT := GlobalVerifyEmitSMT;
+  VerifyOpts.CheckOverflow := EffectiveOverflowChecks(ReleaseMode, GlobalFreestanding);
+  VerifyOpts.TimeoutMs := GlobalVerifyTimeoutMs;
+  VerifyOpts.OutputJSON := GlobalVerifyJSON Or SilentBanner;
+  If Not VerifyModuleWithSMT(ModuleNode, VerifyOpts, VerifySum) Then
+    Halt(1);
 End;
 
 If CheckOnly Then
@@ -2283,6 +2329,8 @@ Var
   FileBase, CleanBase, CleanMod, TargetExt, FinalBaseName, CrossErr: string;
   P, J: Integer;
   CrossSpec: TCrossTargetSpec;
+  VerifyOpts: TVerifyOptions;
+  VerifySum: TVerifySummary;
 Begin
   If EmitLpk And TargetPascal Then
   Begin
@@ -5788,6 +5836,55 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'bench') Then
       on E: Exception Do
         Begin
           WriteLn(ErrOutput, 'Error during benchmark execution: ', E.Message);
+          Halt(1);
+        End;
+    End;
+  End;
+
+// Check formal verification command: verify <file.dels> [--solver=auto|z3|cvc5] [--emit-smt] [--timeout=ms] [--overflow-checks=on|off] [--freestanding] [--json]
+If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'verify') Then
+  Begin
+    FilterName := '';
+    OptionJSON := False;
+    GlobalVerifyContracts := True;
+    I := 2;
+    While I <= ParamCount Do
+      Begin
+        Arg := ParamStr(I);
+        If (Arg = '--format=json') Or (Arg = '--json') Then
+        Begin
+          OptionJSON := True;
+          GlobalVerifyJSON := True;
+        End
+        Else If Arg = '--verify' Then
+          GlobalVerifyContracts := True
+        Else If ParsePathFlag(Arg, I) Then
+        Begin
+          // handled by ParsePathFlag (-I, --solver=, --emit-smt, --timeout=, --overflow-checks=, --freestanding)
+        End
+        Else If (Length(Arg) > 0) And (Arg[1] <> '-') And (FilterName = '') Then
+          FilterName := Arg;
+        Inc(I);
+      End;
+
+    If Not OptionJSON Then
+      PrintBanner;
+
+    If FilterName = '' Then
+      Begin
+        WriteLn(ErrOutput, 'Error: No .dels source file specified for verification.');
+        WriteLn(ErrOutput, 'Usage: delsafec verify <file.dels> [--solver=auto|z3|cvc5] [--emit-smt] [--timeout=5000] [--overflow-checks=on|off] [--json]');
+        Halt(1);
+      End;
+
+    Try
+      CompileFile(FilterName, GlobalTargetKind, True, False, '', OptionJSON,
+                  False, False, False, False, '', '', False, False);
+      Halt(0);
+    Except
+      on E: Exception Do
+        Begin
+          ReportCLIException(E, FilterName, OptionJSON);
           Halt(1);
         End;
     End;

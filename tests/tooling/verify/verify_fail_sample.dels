@@ -1,0 +1,25 @@
+module verify_fail_sample;
+
+function BrokenDiscount(price, discount: Int32) return Int32 is
+contract
+    require
+        (price >= 0) and (discount >= 0);
+    ensure
+        result >= 0;
+begin
+    return price - discount;
+end BrokenDiscount;
+
+function UnsafeDiv(a, b: Int32) return Int32 is
+contract
+    require
+        a >= 0;
+begin
+    return a div b;
+end UnsafeDiv;
+
+program Main;
+begin
+    PrintLn($"Broken: {BrokenDiscount(10, 2)}");
+    PrintLn($"Unsafe: {UnsafeDiv(10, 2)}");
+end verify_fail_sample.

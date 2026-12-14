@@ -20,7 +20,7 @@
 
 ---
 
-## 2. All 31 Compiler Source Files (`compiler/`)
+## 2. All 32 Compiler Source Files (`compiler/`)
 
 The compiler is written in clean Object Pascal (`{$mode objfpc}{$H+}`) with zero external Pascal dependencies beyond the Free Pascal RTL (`SysUtils`, `Classes`, `Process`, etc.).
 
@@ -74,6 +74,7 @@ The compiler is written in clean Object Pascal (`{$mode objfpc}{$H+}`) with zero
 | `uDelSafeBindgen.pas` | Reads C `.h` headers (via Clang AST JSON) or Free Pascal `.pas` units to auto-generate typed `.dels` FFI bindings (`delsafec bindgen`). |
 | `uDelSafeFormatter.pas` | Canonical code formatter (`delsafec fmt`) normalizing indentation, casing, spacing, and typed closers (`end if;`). |
 | `uDelSafeLinter.pas` | Static analyzer (`delsafec lint`, rules `L001`–`L007`, `--fix`) catching style/clarity issues like unused imports or pointer conversion style. |
+| `uDelSafeVerify.pas` | Optional formal SMT contract verifier (`delsafec verify` / `--verify`) exporting pure/bounded contracts & subranges to Z3 / cvc5. |
 | `uDelSafeDoc.pas` | Extracts `///` doc comments and contracts into static HTML + Markdown docs and runs embedded doctests (`delsafec doc --test`). |
 | `uDelSafeFuzzer.pas` | Compiles Clang `libFuzzer` targets or `--replay` harnesses with ASan/UBSan (`delsafec fuzz`). |
 | `uDelSafeBenchmark.pas` | Compiles and times benchmarks comparing Pascal vs. C99 (`delsafec bench`). |
