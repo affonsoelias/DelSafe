@@ -1,5 +1,7 @@
 # Chapter 07: Traits, Generics & Compiler Derivations
 
+> **In Simple Words:** **Traits** let you write a checklist of capabilities (for example, "anything that knows how to `PrintInfo`"), while **Generics** (`Box<T>`, `Sort<T>`) let you write a helper function once and have the compiler automatically generate a fast, specialized copy for each real type (**Monomorphization**) — zero runtime cost!
+
 DelSafe achieves safe code reuse and polymorphism through **Traits** (interfaces without class inheritance) and **Generics with Trait Bounds**.
 
 ---
@@ -182,9 +184,11 @@ end derives_example.
 
 ---
 
-## 5. Summary
+## 5. Summary & Hands-On Exercise
 1. Traits decouple interface definitions from data representations.
 2. Trait bounds `<T: Bound>` enable zero-cost generic dispatch (monomorphization).
 3. The `[derive(...)]` attribute eliminates boilerplate for debugging, JSON serialization, deserialization (`FromJSON`), cloning, and comparisons.
 
-➡️ **Next:** **[Chapter 08: Error Handling (Result & Option)](08_ERROR_HANDLING_RESULT_OPTION.md)**
+**Exercise:** Add `[derive(Debug, JSON, Equals)]` to a `Product` record, serialize it with `.ToJSON()`, parse it back with `Product.FromJSON(...)`, and compare with `.Equals(borrow ...)`.
+
+➡️ **Next:** **[Chapter 08: Error Handling & Cleanup](08_ERROR_HANDLING_RESULT_OPTION.md)**

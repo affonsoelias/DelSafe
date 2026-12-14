@@ -6,12 +6,13 @@
 
 ## Key Highlights
 
-- **Compile-Time Memory Safety & Shared AST Lowering**: Branch-sensitive ownership/borrow flow (`take`, `borrow`, `mut borrow`) with loop soundness (`E0382`), returned/escaping local borrow lifetime checks (`E0310`), compile-time static subrange/contract proofs (`E0133`), and a unified post-borrow-check AST lowering pass (`uDelSafeLowering.pas`) ahead of both native emitters — without a garbage collector or runtime overhead.
-- **Dual Native Toolchain & Cross-Compilation (`Windows -> Linux x86_64 / aarch64`)**: Directly targets Free Pascal (`--target=pascal`) and GCC/Clang C99 (`--target=c`), with WebAssembly (`--target=wasm`), JavaScript (`--target=js`), and first-class cross-compilation (`--os`, `--arch`, `--target-triple`, `--libc=musl|gnu`, `--static`) via `zig cc` (zero-sysroot), LLVM `clang + ld.lld`, or Docker/Podman.
+- **High-Assurance Safety & Shared AST Lowering**: Branch-sensitive ownership/borrow flow (`take`, `borrow`, `mut borrow`) with loop soundness (`E0382`), provenance checks for `Span<T>`/`ReadOnlySpan<T>` and record refs (`E0310`), definite initialization (`E0381`), `Send`/`Sync` thread isolation across `spawn` (`E0965`), configurable overflow checks (`--overflow-checks=on|off`, `Wrapping*`/`Checked*`/`Saturating*`), `@must_use` return enforcement (`E0966`), nominal `distinct type`, `errdefer`, compile-time contract/subrange proofs (`E0133`), and a unified post-borrow-check AST lowering pass (`uDelSafeLowering.pas`) ahead of both native emitters — without a garbage collector.
+- **Zero-Copy Views, Copy-Update & Functional Helpers**: Immutable `ReadOnlySpan<T>` slices (`String.AsBytes()`, `AsReadOnlySpan`), concise `record with (field: value)` copy-updates, and zero-overhead UFCS collection helpers (`Filter`, `Map`, `Find`, `Any`, `All`, `Fold`) in `std/collections.dels`.
+- **Dual Native Toolchain & Cross-Compilation (`Windows -> Linux x86_64 / aarch64`)**: Directly targets Free Pascal (`--target=pascal`) and GCC/Clang C99 (`--target=c`), with WebAssembly (`--target=wasm`), JavaScript (`--target=js`), persistent toolchain overrides via `delsafec config`, and first-class cross-compilation (`--os`, `--arch`, `--target-triple`, `--libc=musl|gnu`, `--static`) via `zig cc` (zero-sysroot), LLVM `clang + ld.lld`, or Docker/Podman.
 - **Production Systems & Web Standard Library (22 Modules)**: Ships portable paths (`std/path.dels`), environment helpers (`std/env.dels`), RFC 3986 URL/query parsing (`std/url.dels`), generic collection algorithms (`std/collections.dels` `Sort<T>`/`BinarySearch<T>`/`Reverse<T>`), deterministic `Xoshiro256**` PRNG (`std/random.dels`), binary buffers (`std/bytes.dels`), cryptography & OS CSPRNG (`std/crypto.dels` SHA-256/512, HMAC, PBKDF2, HS256 JWT), `std/datetime.dels`, strict RFC 3629 `std/utf8.dels`, `std/process.dels`, `std/cli.dels`, `std/log.dels`, `std/testing.dels`, `Result`/`Option`-based `std/fs`/`io`/`net`/`json`/`math`, and an audited `libcurl` HTTPS client in `std/http.dels`.
 - **MSYS2 + `vcpkg` + Free Pascal Interop**: Native `pkg-config` / MSYS2 `pacman` and reproducible `vcpkg` (`--vcpkg`, `--manifest`, `--vcpkg-triplet`) integration with automatic DLL bundling, alongside `.lpk`/Boss package discovery, qualified `import pascal ... as Alias`, typed `extern pascal class`, installable `--lpk` package generation, and `--pascal-helpers` UFCS wrappers.
 - **Rust-Grade Diagnostics & Auto-Fix**: Multi-span snippets, `--explain <E0xxx>`, `delsafec fix [--dry-run]`, JSON diagnostics (`schema_version: "2.0"`), and LSP quick-fixes + Document Outline.
-- **Freestanding / Bare-Metal Ready**: `--freestanding` (or `"profile": "freestanding"` in `delsafe.json`) builds OS kernels and drivers without host libc/RTL to both Free Pascal units (`.pas`) and modular C99 units (`.h`/`.c` with `-masm=intel` inline assembly and `DelSafePanic` contracts), complete with `VolatileRead`/`VolatileWrite`, `@align`/`@section`, `@noreturn`/`@naked`, C-ABI function pointers, `Span<T>`, `AlignOf`/`OffsetOf`, `union`/`packed union`, bit-layout helpers, and freestanding atomics/fences.
+- **Freestanding / Bare-Metal Ready**: `--freestanding` (or `"profile": "freestanding"` in `delsafe.json`) builds OS kernels and drivers without host libc/RTL to both Free Pascal units (`.pas`) and modular C99 units (`.h`/`.c` with `-masm=intel` inline assembly and `DelSafePanic` contracts), complete with declarative typed bitfields in `packed record` (exact FPC `bitpacked` / C99 `DELSAFE_BITPACKED` parity), `VolatileRead`/`VolatileWrite`, `@align`/`@section`, `@noreturn`/`@naked`, C-ABI function pointers (`E0960` guarded), `Span<T>`/`ReadOnlySpan<T>`, `AlignOf`/`OffsetOf`, `union`/`packed union`, bit-layout helpers, `errdefer`, and freestanding atomics/fences.
 - **Modern Metaprogramming**: Automatic code synthesis for `record` and `enum` types via `[derive(Debug, JSON, Clone, Equals)]`.
 - **Structured Concurrency**: Native lightweight coroutines with `async function`, `await`, and `Task<T>`.
 - **Native OS Sockets & HTTP**: Kernel-level socket abstractions with zero-copy request handling (`std/net.dels`).
@@ -171,9 +172,10 @@ DelSafe uses a streamlined single-branch workflow during pre-1.0 development:
 
 ## Documentation
 
+- [Plain-English Glossary](docs/GLOSSARY.md) *(Start here if new to compilers or systems programming)*
 - [Changelog](CHANGELOG.md)
 - [Documentation Index](docs/README.md)
-- [The DelSafe Masterclass Course](docs/course/README.md)
+- [The DelSafe Masterclass Course (`00`–`14`)](docs/course/README.md)
 - [Beginner's Guide](docs/user-guide/BEGINNERS_GUIDE.md)
 - [Syntax Cheatsheet](docs/user-guide/SYNTAX_CHEATSHEET.md)
 - [CLI Reference Manual](docs/user-guide/CLI_GUIDE.md)
@@ -181,6 +183,7 @@ DelSafe uses a streamlined single-branch workflow during pre-1.0 development:
 - [Cross-Compilation Guide (`Windows -> Linux x86_64 / aarch64`)](docs/user-guide/CROSS_COMPILATION.md)
 - [Debugging Guide (DWARF & C99 `#line`)](docs/user-guide/DEBUGGING.md)
 - [Standard Library & Intrinsics](docs/user-guide/STANDARD_LIBRARY.md)
+- [ABI & Stability Policy](docs/technical/ABI_AND_STABILITY.md)
 - [Concurrency, Inline Assembly & Freestanding](docs/technical/CONCURRENCY_AND_LOW_LEVEL.md)
 - [Language Specification](docs/technical/LANGUAGE_SPECIFICATION.md)
 - [Compiler Architecture](docs/technical/COMPILER_ARCHITECTURE.md)

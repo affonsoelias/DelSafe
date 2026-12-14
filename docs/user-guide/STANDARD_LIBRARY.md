@@ -27,12 +27,13 @@ Import any standard library module using `import <Module>;` (for example, `impor
   - `NewStringBuilder() return StringBuilder`
   - `Append(mut borrow sb: StringBuilder; borrow text: String)`
   - `ToString(borrow sb: StringBuilder) return String`
-- **Generic Algorithms:**
+- **Generic Algorithms (`std/collections.dels`):**
   - `Sort<T>(mut borrow items: array of T)`, `SortBy<T>(mut borrow items: array of T; cmp: function(T, T) return Int32)`
   - `SortSpan<T>(s: Span<T>)`, `SortSpanBy<T>(s: Span<T>; cmp: function(T, T) return Int32)`
   - `BinarySearch<T>(borrow items: array of T; target: T) return Option<Int32>`, `BinarySearchSpan<T>(s: Span<T>; target: T) return Option<Int32>`
   - `IsSorted<T>(borrow items: array of T) return Bool`, `IsSortedSpan<T>(s: Span<T>) return Bool`
   - `Reverse<T>(mut borrow items: array of T)`, `ReverseSpan<T>(s: Span<T>)`
+  - **UFCS Functional Helpers (arrays & `ReadOnlySpan<T>`):** `Filter<T>`, `Map<T, U>`, `Find<T>`, `Any<T>`, `All<T>`, `Fold<T, Acc>` and span equivalents `FilterSpan<T>`, `MapSpan<T, U>`, `FindSpan<T>`, `AnySpan<T>`, `AllSpan<T>`, `FoldSpan<T, Acc>` (call naturally via UFCS, e.g. `arr.Filter(IsEven)` or `sp.FoldSpan(0, SumAcc)`).
 
 ### `Crypto` (`std/crypto.dels`)
 - **Hashing & KDF (NIST / RFC 4231 / RFC 6070):** `Sha256`, `Sha256Hex`, `Sha256Str`, `Sha512`, `Sha512Hex`, `Sha512Str`, `HmacSha256`, `HmacSha256Hex`, `HmacSha512`, `HmacSha512Hex`, `Pbkdf2Sha256`
@@ -141,11 +142,11 @@ These intrinsics are available globally without extra imports:
 
 - **Console & Assertions:** `Print(...)`, `PrintLn(...)`, `ReadLn()`, `Assert(cond[, msg])`
 - **Strings & Conversions:** `Length(s)`, `CharAt(s, idx)`, `Substring(s, start, count)`, `Trim`, `UpperCase`, `LowerCase`, `StartsWith`, `EndsWith`, `Contains`, `IndexOf`, `Replace`, `Split`, `Join`, `PadLeft`, `PadRight`, `RepeatStr`, `IntToStr`, `FloatToStr`, `StrToInt`, `StrToFloat`, `TryStrToInt`, `TryStrToFloat`, `Ord(ch)`, `Chr(n)`
-- **Math:** `Abs`, `Min`, `Max`, `Clamp`, `Sqrt`, `Floor`, `Ceil`, `Round`, `Pow`, `Exp`, `Log`, `Sin`, `Cos`, `Tan`, `Atan2`, `RandomInt`, `RandomFloat`
+- **Math & Checked Overflow Intrinsics:** `Abs`, `Min`, `Max`, `Clamp`, `Sqrt`, `Floor`, `Ceil`, `Round`, `Pow`, `Exp`, `Log`, `Sin`, `Cos`, `Tan`, `Atan2`, `RandomInt`, `RandomFloat`; integer overflow helpers `WrappingAdd`/`WrappingSub`/`WrappingMul`, `CheckedAdd`/`CheckedSub`/`CheckedMul` (returning `Option<T>`), `SaturatingAdd`/`SaturatingSub`/`SaturatingMul`
 - **Dynamic Arrays (`array of T`) & Maps (`map[K]V`):** `SetLength`, `Length`, `.Push()`, `.Pop()`, `.Clear()`, `.Insert()`, `.Delete()`, `.Slice()`, `.Contains()`, `.Remove()`, `.Count()`
 - **File System, Binary I/O, Environment, Sockets, Crypto & Process (hosted):** `FileExists`, `ReadFile`, `WriteFile`, `ReadFileBytes`, `WriteFileBytes`, `CreateDir`, `RemoveDir`, `DeleteFile`, `DirExists`, `ListDir`, `CopyFile`, `RenameFile`, `GetEnv`, `SetEnv`, `HasEnv`, `UnsetEnv`, `GetCwd`, `SetCwd`, `GetTempDir`, `SocketSendBytes`, `SocketRecvBytes`, `OsRandomBytes`, `ExecProcess`
 - **Memory & Concurrency:** `Box(val)`, `Free(x)`, `Dispose(x)`, `Default(T)`, `SizeOf(T)`, `Inc(x)`, `Dec(x)`, `NewChannel<T>(cap)`, `Send`, `Recv`, `TrySend`, `TryRecv`, `CloseChannel`, `IsChannelEmpty`, `IsChannelClosed`, `ChannelLen`, `DestroyChannel`
-- **Low-Level Memory, Layout, Views & Bit Intrinsics (`--freestanding` safe):** `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `VolatileRead<T>(ptr)`, `VolatileWrite<T>(ptr, val)`, `AlignOf(T)` / `AlignOf<T>()`, `OffsetOf(Rec, field)`, `SpanFromPtr<T>(ptr, len)`, `SpanFromArray(arr)` / `arr.AsSpan()`, `SubSpan(s, start, len)` / `s.SubSpan(...)`, `BitMask(w)`, `BitTest(v, bit)`, `BitSet(v, bit)`, `BitClear(v, bit)`, `BitExtract(v, lsb, w)`, `BitInsert(v, lsb, w, val)`
+- **Low-Level Memory, Layout, Views & Bit Intrinsics (`--freestanding` safe):** `PtrFromAddr<T>(addr)`, `AddrOf(ptr)`, `VolatileRead<T>(ptr)`, `VolatileWrite<T>(ptr, val)`, `AlignOf(T)` / `AlignOf<T>()`, `OffsetOf(Rec, field)`, `SpanFromPtr<T>(ptr, len)`, `SpanFromArray(arr)` / `arr.AsSpan()`, `AsReadOnlySpan(arr)` / `arr.AsReadOnlySpan()`, `str.AsBytes()` (`ReadOnlySpan<UInt8>`), `SubSpan(s, start, len)` / `s.SubSpan(...)`, `BitMask(w)`, `BitTest(v, bit)`, `BitSet(v, bit)`, `BitClear(v, bit)`, `BitExtract(v, lsb, w)`, `BitInsert(v, lsb, w, val)`
 - **FFI & C-String Boundaries (hosted-only):** `CStrToString(cs)` (fresh owned copy from `CStr`, `nil` -> `""`), `StringAsCStr(borrow s)` (borrowed null-terminated `CStr` view; implicit `CStr -> String` raises `E0308`)
 - **Freestanding Atomics & Memory Barriers (`--freestanding` safe):** `AtomicLoad<T>(ptr)`, `AtomicStore<T>(ptr, val)`, `AtomicExchange<T>(ptr, val)`, `AtomicFetchAdd<T>(ptr, delta)`, `AtomicFetchSub<T>(ptr, delta)`, `AtomicCompareExchange<T>(ptr, expected, desired)` (all inside `unsafe`), plus safe `MemoryFence()`, `ReadFence()`, `WriteFence()`, `CompilerFence()`, `CpuRelax()`
 

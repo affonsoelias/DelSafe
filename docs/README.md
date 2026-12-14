@@ -2,24 +2,32 @@
 
 > **"The structure and discipline of Object Pascal, the uncompromising memory safety of an affine Borrow Checker, and a developer experience designed for both humans and AI agents."**
 
-Welcome to the official documentation for the **DelSafe Programming Language (DelSafe)**. The documentation is organized into dedicated sections for beginners, systems engineers, and toolchain developers.
+Welcome to the official documentation for the **DelSafe Programming Language (DelSafe)**. The documentation is organized into dedicated sections for complete beginners, everyday developers, systems engineers, and compiler contributors.
+
+> **Complete beginner or unfamiliar with systems terms?** Start with the **[Plain-English Glossary](GLOSSARY.md)** and **[Chapter 00: Programming & Memory Fundamentals](course/00_FUNDAMENTALS.md)** before diving into syntax.
 
 ---
 
 ## Documentation Map
 
 ### 1. [The DelSafe Masterclass Course](course/README.md)
-A comprehensive, hands-on 13-chapter curriculum that takes you from complete beginner to master:
-- **[Curriculum Index](course/README.md):** From basic syntax, module anatomy, and algebraic types to compile-time contracts, the Borrow Checker, traits, async/await, and the final capstone service.
+A comprehensive, progressive 15-chapter curriculum (`00`–`14`) written in plain English that takes you from zero prerequisites to application services and bare-metal kernels:
+- **[Curriculum Index](course/README.md):** Starts with no-jargon fundamentals (`00_FUNDAMENTALS.md`), walks step by step through types, contracts, the Borrow Checker, records/UFCS, `errdefer`, concurrency, and FFI, and concludes with capstone projects (`13_CAPSTONE_PROJECT.md` and `14_SYSTEMS_BAREMETAL.md`).
+
+### 2. [Plain-English Glossary](GLOSSARY.md)
+- **[Glossary of Concepts](GLOSSARY.md):** Clear, analogy-driven explanations of every term used across the docs (Compiler, Lexer, Parser, AST, Lowering, Stack vs. Heap, Ownership/Borrow, ABI, `Span<T>`/`ReadOnlySpan<T>`, `errdefer`, Bitfields, Freestanding, UFCS, and Monomorphization).
+
+### 3. Compiler Internals Guide *(Coming in Phase 85.3)*
+- A 7-chapter plain-English walkthrough of how `delsafec` works internally (`docs/compiler-guide/`) and module headers across `compiler/src/*.pas` is scheduled next in Phase 85.3.
 
 ---
 
-### 2. [User Guides](user-guide/)
+### 4. [User Guides](user-guide/)
 Practical manuals for writing, building, and maintaining applications in DelSafe:
-- **[Beginner's Guide](user-guide/BEGINNERS_GUIDE.md):** Environment requirements (Free Pascal, MSYS2/GCC, Clang, `vcpkg`, Zig `zig cc` for cross-compilation, `pkg-config`), quickstart, `delsafec --doctor`, and creating projects with `delsafec new`.
-- **[Syntax Cheatsheet](user-guide/SYNTAX_CHEATSHEET.md):** Concise reference for `program Main;`, `interface`/`implementation` Units, mandatory typed `end` closers, and `asm ... end asm;`.
-- **[Standard Library & Intrinsics](user-guide/STANDARD_LIBRARY.md):** Complete reference of all 18 `std/*.dels` modules (`Bytes`, `Cli`, `Collections`, `Crypto`, `DateTime`, `FS`, `HTTP`, `IO`, `JSON`, `Log`, `Math`, `Net`, `Process`, `Strings`, `Sync`, `Testing`, `Time`, `UTF8`) and built-in intrinsics.
-- **[CLI Reference Manual](user-guide/CLI_GUIDE.md):** Complete reference of all `delsafec` compiler commands (`new`, `build`, `run`, `test`, `fuzz`, `bench`, `profile`, `lint`, `fix`, `fmt`, `doc`, `emit`, `emit-header`, `bindgen`, `upgrade`, `channel`, `--explain`, `--debug`, `--no-line-directives`, `--sanitize`, `--diff`, and cross-compilation flags).
+- **[Beginner's Guide](user-guide/BEGINNERS_GUIDE.md):** Environment requirements (Free Pascal, MSYS2/GCC, Clang, `vcpkg`, Zig `zig cc` for cross-compilation, `pkg-config`), quickstart, `delsafec --doctor`, `delsafec config`, and creating projects with `delsafec new`.
+- **[Syntax Cheatsheet](user-guide/SYNTAX_CHEATSHEET.md):** Concise reference for `program Main;`, `interface`/`implementation` Units, mandatory typed `end` closers, `distinct type`, `ReadOnlySpan<T>`, `record with (...)`, `errdefer`, `packed record` bitfields, and `asm ... end asm;`.
+- **[Standard Library & Intrinsics](user-guide/STANDARD_LIBRARY.md):** Complete reference of all 22 `std/*.dels` modules (`Bytes`, `Cli`, `Collections`, `Crypto`, `DateTime`, `Env`, `FS`, `HTTP`, `IO`, `JSON`, `Log`, `Math`, `Net`, `Path`, `Process`, `Random`, `Strings`, `Sync`, `Testing`, `Time`, `Url`, `UTF8`) and built-in intrinsics (including UFCS helpers `Filter`/`Map`/`Find`/`Any`/`All`/`Fold` and overflow arithmetic).
+- **[CLI Reference Manual](user-guide/CLI_GUIDE.md):** Complete reference of all `delsafec` compiler commands (`new`, `build`, `run`, `test`, `fuzz`, `bench`, `profile`, `lint`, `fix`, `fmt`, `doc`, `emit`, `emit-header`, `bindgen`, `config`, `upgrade`, `channel`, `--explain`, `--overflow-checks`, `--debug`, `--no-line-directives`, `--sanitize`, `--diff`, and cross-compilation flags).
 - **[Cross-Compilation Guide (`Windows -> Linux x86_64 / aarch64`)](user-guide/CROSS_COMPILATION.md):** First-class cross-compilation with `--os`, `--arch`, `--target-triple`, `--libc=musl|gnu`, `--static`, `delsafe.json` `targets[]`, `@cfg(os/arch)`, and `zig cc` / Clang+`ld.lld` / Docker drivers.
 - **[Debugging Guide (DWARF & `#line`)](user-guide/DEBUGGING.md):** Native GDB, LLDB, and VS Code debugging with `--debug`/`-g`, C99 `#line` `.dels` source maps, Free Pascal `-gw -gl`, and ready-to-use `.vscode/launch.json` + `.vscode/tasks.json` recipes.
 - **[Package Manager](user-guide/PACKAGE_MANAGEMENT.md):** Managing Registry (`delsafec new --lib`, `delsafec pkg publish`, `verify-registry-pr.yml`), Git, local, and native (`add-sys` via MSYS2/`vcpkg`, `add-fpc` including `.lpk`/Boss packages) dependencies, `sha256` `delsafe.lock` digests, and security audits.
@@ -27,23 +35,24 @@ Practical manuals for writing, building, and maintaining applications in DelSafe
 
 ---
 
-### 3. [Technical Documentation](technical/)
+### 5. [Technical Documentation](technical/)
 Formal specifications and compiler architecture:
+- **[ABI & Stability Policy](technical/ABI_AND_STABILITY.md):** Three-tier ABI compatibility contract (C-ABI, Freestanding Bare-Metal, Pascal Units), versioning guarantees, and FFI boundary rules (`E0960`).
 - **[Language Specification](technical/LANGUAGE_SPECIFICATION.md):** Formal EBNF grammar, type system, UFCS, traits, tuples/closures, `asm ... end asm;`, and zero-boilerplate FFI (`import c`, `import pascal`).
-- **[Concurrency & Low-Level Architecture](technical/CONCURRENCY_AND_LOW_LEVEL.md):** OS threading (`spawn`/`await`/`Task<T>`), atomics/mutexes/channels, `unsafe` pointers, Intel inline assembly, and `pkg-config`/MSYS2/`vcpkg`/`fppkg`/`.lpk`/Boss linking.
+- **[Concurrency & Low-Level Architecture](technical/CONCURRENCY_AND_LOW_LEVEL.md):** OS threading (`spawn`/`await`/`Task<T>` with `Send`/`Sync` checks `E0965`), atomics/mutexes/channels, `unsafe` pointers, Intel inline assembly, and `pkg-config`/MSYS2/`vcpkg`/`fppkg`/`.lpk`/Boss linking.
 - **[BlaiseVue & Zephyr Integration](technical/BLAISEVUE_AND_PASCAL_INTEGRATION.md):** Zephyr backend architecture (`vendor/zephyr`), `--unit` / `--lpk` / `--pascal-helpers` / `--shared-runtime` emission, qualified `import pascal ... as Alias`, typed `extern pascal class`, and Lazarus `.lpk`/Boss resolution.
-- **[Static Memory Safety](technical/MEMORY_SAFETY.md):** Formal guarantees against Use-After-Free, Double-Free, Data Races, and Null-Pointer exceptions, plus `Drop` and `unsafe` boundaries.
+- **[Static Memory Safety](technical/MEMORY_SAFETY.md):** Formal guarantees against Use-After-Free, Double-Free, Data Races, Uninitialized Reads (`E0381`), and Null-Pointer exceptions, plus `Drop`, `errdefer`, and `unsafe` boundaries.
 - **[Compiler Architecture](technical/COMPILER_ARCHITECTURE.md):** Internal subsystems of `delsafec` (Lexer, Parser, `@cfg`/`[derive]`, Type Checker, Borrow Checker, Rust-grade Diagnostics/Auto-Fix, AST Optimizer, Emitters, Cross-Compilation/`vcpkg` Toolchain Drivers, and Tooling).
 - **[AI Diagnostic Mode (JSON)](technical/AI_DIAGNOSTIC_MODE_JSON.md):** Structured JSON schema (`v2.0`), auto-fix suggestions (`delsafec fix`), `--explain`, LSP code actions/outline, and full error/linter code reference.
 
 ---
 
-### 4. [Roadmap & Planning](planning/)
+### 6. [Roadmap & Planning](planning/)
 Project evolution, milestones, and design records:
 - **[Development Roadmap](planning/DEVELOPMENT_ROADMAP.md):** Complete project phase history and future ecosystem milestones.
 
 ---
 
-### 5. [Testing & Verification](../tests/README.md)
+### 7. [Testing & Verification](../tests/README.md)
 Automated multi-backend test suite guidelines:
-- **[Test Suite Guide](../tests/README.md):** Directory layout (`language/`, `compile_fail/`, `freestanding/`, `fuzz/`, `fixtures/`, `tooling/`), running `delsafec test` (`--target=all`, `--diff`, `--sanitize=...`), `delsafec fuzz --replay`, and supported `//` test directives.
+- **[Test Suite Guide](../tests/README.md):** Directory layout (`abi/`, `language/`, `compile_fail/`, `freestanding/`, `fuzz/`, `fixtures/`, `tooling/`), running `delsafec test` (`--target=all`, `--diff`, `--sanitize=...`), `delsafec fuzz --replay`, and supported `//` test directives.

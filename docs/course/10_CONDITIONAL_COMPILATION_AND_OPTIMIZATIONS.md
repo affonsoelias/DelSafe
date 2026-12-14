@@ -1,5 +1,7 @@
 # Chapter 10: Conditional Compilation & Optimization Directives
 
+> **In Simple Words:** Sometimes one function needs a Windows version and a Linux version (`@cfg`), or you want a tiny hot helper expanded directly at the call site (`@inline`), or you need direct CPU instructions (`asm ... end asm;`). DelSafe gives you clean attributes for all of these without messy C preprocessor macros.
+
 When writing high-performance systems and cross-platform applications, you often need fine-grained control over target platforms, function inlining, and compiler optimization hints.
 
 DelSafe provides this through **`@cfg`**, **`@inline`**, **`@cold`**, and **`comptime`**.
@@ -161,10 +163,12 @@ DelSafe's AST optimizer evaluates constant arithmetic, boolean expressions, and 
 
 ---
 
-## 6. Summary
-1. Use `@cfg` for clean cross-platform code without `#ifdef` spaghetti.
+## 6. Summary & Hands-On Exercise
+1. Use `@cfg` for clean cross-platform code without `#ifdef` spaghetti (and `@cfg(freestanding)` / `@cfg(hosted)` when writing bare-metal units covered in **[Chapter 14](14_SYSTEMS_BAREMETAL.md)**).
 2. Use `@inline(always)` on small, frequently called computational kernels and `@cold` on rare error branches.
 3. Use `asm ... end asm;` when direct Intel-syntax CPU instructions are required across both Pascal and C99 backends.
 4. Build production binaries with `--release` (or `--opt`) to enable AST constant folding and dead-code elimination.
+
+**Exercise:** Write two `@cfg` versions of `PlatformBanner()` — `@cfg(windows)` and `@cfg(not(windows))` — and verify compilation with `delsafec run`.
 
 ➡️ **Next:** **[Chapter 11: FFI & Zero-Boilerplate Interoperability](11_FFI_AND_INTEROPERABILITY.md)**

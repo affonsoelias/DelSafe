@@ -1,5 +1,7 @@
 # Chapter 12: Modules, Multi-File Projects & Package Management
 
+> **In Simple Words:** Once a program grows past one file, you split it into clean **Units**, import built-in tools from the **22 standard library modules** (`std/` — including `Path`, `Env`, `Url`, `Random`, `Collections`, `FS`, `JSON`, `HTTP`), manage multi-package **workspaces**, and configure host compilers once with `delsafec config`.
+
 As applications grow beyond single scripts, organizing code into clean, cohesive modules and managing third-party dependencies becomes critical for maintainability and security.
 
 DelSafe provides **a modern, decentralized, cryptographically verified package manager** built directly into the `delsafec` compiler CLI (`delsafec pkg`).
@@ -306,10 +308,12 @@ Once a package version is cached, DelSafe can compile your projects **100% offli
 
 ---
 
-## 8. Summary
-1. Every file is a module: `module Name;` matches `Name.dels`.
-2. Projects use `delsafe.json` for metadata and dependencies.
+## 8. Summary & Hands-On Exercise
+1. Every file is a module: `module Name;` matches `Name.dels`, and DelSafe ships 22 `std/` modules (`Path`, `Env`, `Url`, `Random`, `Collections`, `Bytes`, `Crypto`, `DateTime`, `FS`, `HTTP`, `IO`, `JSON`, `Log`, `Math`, `Net`, `Process`, `Strings`, `Sync`, `Testing`, `Time`, `UTF8`, `Cli`).
+2. Projects use `delsafe.json` for metadata, workspaces (`"workspace"`), and dependencies (`delsafec config` persists local compiler paths in `~/.delsafe/config.json` or per-project).
 3. Manage packages easily with `delsafec pkg add`, `list`, `update`, and `remove`.
 4. Ensure 100% reproducible builds with `delsafe.lock` and audit security with `delsafec pkg audit`.
+
+**Exercise:** Import `Path` and `Env`, call `CurrentDir()`, normalize `"src/../std/path.dels"` with `Normalize(...)`, and inspect `delsafec config list`.
 
 ➡️ **Next:** **[Chapter 13: Capstone Project (Building a Real-World Service)](13_CAPSTONE_PROJECT.md)**

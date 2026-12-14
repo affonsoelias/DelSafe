@@ -1,6 +1,8 @@
 # Chapter 13: Capstone Project: High-Performance In-Memory Cache
 
-Congratulations on reaching the final chapter of the DelSafe Masterclass! In this hands-on project, you will build an **In-Memory Secure Cache Service** that integrates every pillar of the language:
+> **In Simple Words:** Now it's time to put everything together in one real application — combining records, enums, `match`, contracts, ownership (`borrow`/`mut borrow`), `@cfg`, and `delsafec profile` to prove zero memory leaks!
+
+Congratulations on reaching the hosted-services capstone of the DelSafe Masterclass! In this hands-on project, you will build an **In-Memory Secure Cache Service** that integrates every pillar of the language:
 
 1. **Records with Compiler Derivations** (`[derive(Debug, JSON, Clone, Equals)]`).
 2. **Algebraic Enums with Exhaustive `match`** (`CacheResult`).
@@ -195,12 +197,9 @@ See the [Debugging Guide](../user-guide/DEBUGGING.md) for GDB/LLDB workflows and
 
 ---
 
-## 3. Graduation & Next Steps
+## 3. Suggested Next Challenges & Systems Track
+Now that you have built a hosted application service, try extending it or continuing into bare-metal systems:
+- **Extend the Capstone:** Practice Phase 84 ergonomics by refactoring lookups to return `Option<ReadOnlySpan<...>>` or using `record with (...)` for immutable TTL updates and `errdefer` for rollback cleanup.
+- **Continue to Chapter 14:** Ready to drop the OS runtime altogether and learn how DelSafe writes hardware bitfields, MMIO, and `--freestanding` kernels like **Kernel Safira**?
 
-Congratulations! You now have a comprehensive, production-grade grasp of the DelSafe programming language:
-- You write code that is clean, readable, and structured like modern Pascal.
-- You enjoy the compile-time memory safety of an affine Borrow Checker without a garbage collector.
-- You enforce software reliability through Design-by-Contract.
-- You can target Free Pascal, C99, and WebAssembly with seamless FFI and zero-cost abstractions.
-
-Welcome to the DelSafe ecosystem! 🚀
+➡️ **Next:** **[Chapter 14: Systems Programming & Bare-Metal Kernels (`--freestanding`)](14_SYSTEMS_BAREMETAL.md)** 🚀

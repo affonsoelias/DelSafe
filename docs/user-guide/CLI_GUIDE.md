@@ -40,7 +40,8 @@ delsafec build --target=js --html -o public/module.js
 - `--cc=clang`: Uses Clang / LLVM (native C99 and WebAssembly cross-compilation).
 - `--debug` / `-g`: Emits DWARF debug symbols (`-O0 -g` for GCC/Clang, `-O- -gw -gl` for FPC; keeps optimizations without stripping when paired with `--release`) and C99 `#line <line> "<file.dels>"` source maps so GDB, LLDB, and VS Code break and unwind stack traces directly in `.dels` files. See the [Debugging Guide](DEBUGGING.md).
 - `--no-line-directives`: Suppresses C99 `#line` emission under `--debug` / `-g` when stepping through generated `.c` code instead of `.dels`.
-- `--sanitize=<address|undefined|all>`: Compiles C99 binaries with ASan/UBSan (`-O1 -fno-omit-frame-pointer -g`; automatically uses MinGW trap-mode UBSan on Windows when `libubsan` is unavailable). Supported across `build`, `run`, `test`, `fuzz`, and direct `.dels` compilation.
+- `--overflow-checks=<on|off>`: Controls runtime signed/unsigned integer overflow trapping across both Pascal and C99 backends (`on` is the safe default; use `off` only after profiling tight hot loops, or opt into `WrappingAdd`/`CheckedAdd`/`SaturatingAdd`).
+- `--sanitize=<address|undefined|thread|all>`: Compiles C99 binaries with ASan/UBSan/TSan (`-O1 -fno-omit-frame-pointer -g`; `thread` requires Linux/macOS Clang/GCC; automatically uses MinGW trap-mode UBSan on Windows when `libubsan` is unavailable). Supported across `build`, `run`, `test`, `fuzz`, and direct `.dels` compilation.
 
 ### Cross-Compilation Flags (`--os`, `--arch`, `--target-triple`):
 - `--os=<linux|windows|macos>`: Target operating system (`darwin` accepted as alias for `macos`).
@@ -406,7 +407,7 @@ clang --target=x86_64-none-elf -std=c99 -ffreestanding -masm=intel -mcmodel=smal
 ### `delsafec emit-header <file.dels> [-o <output.h>]`
 Generates an **ANSI C99 / C++ compatible** header (`.h`) with `extern "C"` linkage containing:
 - Include guards (`#ifndef DELSAFE_<MODULE>_H`) and `<stdint.h>`, `<stdbool.h>`, `<stddef.h>`;
-- Portable ABI/visibility macros (`DELSAFE_API` for `dllexport`/`dllimport`/`visibility`, `DELSAFE_STDCALL`, `DELSAFE_PACKED`, `DELSAFE_ALIGNED(n)`, `DELSAFE_NORETURN`);
+- Portable ABI/visibility macros (`DELSAFE_API` for `dllexport`/`dllimport`/`visibility`, `DELSAFE_STDCALL`, `DELSAFE_PACKED`, `DELSAFE_BITPACKED`, `DELSAFE_ALIGNED(n)`, `DELSAFE_NORETURN`);
 - Exported compile-time literal constants as `#define NAME VALUE`;
 - `DelSafeSpan_<T>` struct definitions for `Span<T>` / `Slice<T>` parameters and fields;
 - Exported `struct` and `union` definitions (including `packed` / `@repr(C)` / `@align(N)` and fixed-size array fields such as `uint8_t bytes[4]`), `enum`, and `cfn` callback typedefs/parameters;
@@ -638,7 +639,7 @@ delsafec fix src/main.dels
 ```
 
 ### `delsafec --explain <CODE | list>`, `--max-errors=N`, & `--no-color`
-- `delsafec --explain <E0xxx>`: Displays detailed explanations, minimal broken examples, and recommended fixes (pass `list` to list all documented error codes).
+- `delsafec --explain <E0xxx>`: Displays detailed explanations, minimal broken examples, and recommended fixes — including safety and systems codes such as `E0381` (definite initialization), `E0960` (non-C-ABI type across FFI boundary), `E0965` (`Send`/`Sync` thread isolation), `E0966` (`@must_use`), `E0967` (packed bitfield rules), and `E0968` (`errdefer` rules). Pass `list` to view every supported error code.
 - `--max-errors=N`: Sets the maximum number of diagnostics reported per compilation pass during multi-error recovery (default: `20`).
 - `--no-color`: Disables ANSI terminal colors in diagnostic snippets (also honors `NO_COLOR=1`).
 

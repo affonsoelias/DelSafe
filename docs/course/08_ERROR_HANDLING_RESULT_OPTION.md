@@ -1,5 +1,7 @@
 # Chapter 08: Safe Error Handling with Result & Option
 
+> **In Simple Words:** Instead of letting missing values silently turn into `nil` crashes, DelSafe uses **two explicit boxes**: `Option<T>` ("maybe there is a value inside, maybe `None`") and `Result<T, E>` ("either `Ok(value)` or `Err(reason)`"). Even better: `@must_use` makes sure you don't forget to check a `Result`, and `errdefer` cleans up resources **only** when something fails!
+
 Tony Hoare, the inventor of the null pointer reference in 1965, famously referred to it as his *"billion-dollar mistake"*.
 
 In safe DelSafe code, **regular variables and records cannot be null** (raw pointers `^T` and `nil` are strictly isolated inside `unsafe ... end unsafe;` blocks). Instead, optional values and recoverable errors are modeled explicitly using **`Option<T>`** and **`Result<T, E>`**.
@@ -122,6 +124,28 @@ You can inspect `Option<T>` and `Result<T, E>` either via exhaustive `match` (`c
 
 ---
 
+## 3.5 `@must_use` (`E0966`) and Error-Path Cleanup (`errdefer`, `E0968`)
+
+1. **No Forgotten Errors (`@must_use` / `E0966`):** `Result<T, E>`, `Task<T>`, and any custom routine or record marked `@must_use` cannot be silently discarded as a bare statement. Either store/inspect the result (`let r := TrySave();`), propagate with `?`, or intentionally ignore it with `_ := TrySave();`.
+2. **Error-Only Cleanup (`errdefer <stmt>;`):** While `defer` runs on *every* exit, **`errdefer`** runs in LIFO order **only** if the routine exits through `Err(...)`, `None`, a failed `?` propagation, or `raise` — and is skipped completely when returning `Ok(...)`, `Some(...)`, or reaching the normal end of a function:
+
+```delsafe
+function WriteReport(path: String) return Result<Int32, String> is
+begin
+    // Runs on EVERY exit (success or error)
+    defer PrintLn("Leaving WriteReport");
+    // Runs ONLY if we return Err(...) or fail via `?`
+    errdefer DeleteFile(path);
+
+    let step := ValidateHeader()?; // If this fails, DeleteFile runs, then PrintLn!
+    return Ok(step);               // On Ok, DeleteFile is skipped!
+end WriteReport;
+```
+
+*(Note: Keep `errdefer` statements focused on cleanup — returning or using `?` inside `errdefer` is rejected with `E0968`.)*
+
+---
+
 ## 4. Advantages Over Traditional Exceptions
 
 1. **Zero Hidden Control Flow:** Functions declare their failure possibilities in their return type signatures. Callers can never be surprised by uncaught exceptions crashing the process.
@@ -130,9 +154,12 @@ You can inspect `Option<T>` and `Result<T, E>` either via exhaustive `match` (`c
 
 ---
 
-## 5. Summary
+## 5. Summary & Hands-On Exercise
 1. `Option<T>` eliminates null-pointer crashes in safe code.
-2. `Result<T, E>` makes error states an explicit, verifiable part of function signatures, and `?` / `try` propagate failures ergonomically.
-3. Combine both with `match` for rock-solid fault tolerance.
+2. `Result<T, E>` makes error states an explicit, verifiable part of function signatures, `@must_use` (`E0966`) prevents ignoring them, and `?` / `try` propagate failures cleanly.
+3. Combine `defer` (always runs) with `errdefer` (runs only on error exits) for leak-free cleanup.
+4. Combine both with `match` for rock-solid fault tolerance.
+
+**Exercise:** Write a function `LoadStep(fail_now: Bool) return Result<Int32, String>` containing `defer PrintLn("always");` and `errdefer PrintLn("rollback");`. Call it with `true` and `false` to watch `errdefer` skip on `Ok` and trigger on `Err`.
 
 ➡️ **Next:** **[Chapter 09: Async/Await & Concurrency](09_ASYNC_AWAIT_AND_CONCURRENCY.md)**

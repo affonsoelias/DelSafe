@@ -1,5 +1,7 @@
 # Chapter 11: Foreign Function Interface (FFI) & Zero-Boilerplate Interoperability
 
+> **In Simple Words:** **FFI** lets your DelSafe code call battle-tested C libraries (like SQLite, curl, or SDL) and Object Pascal units directly — and lets C/Pascal programs call your DelSafe libraries back! Notice the ABI guarantee: compiler-managed types (`String`, `map[...]`, closures) stay inside DelSafe (`E0960`), while FFI boundaries speak rock-solid **Tier 1 C-ABI** types (`Int32`, `CStr`, `@repr(C)`/`packed` records, `Span<T>`).
+
 > **"DelSafe is not an isolated island. It is a modern bridge."**
 
 One of the greatest pitfalls of new systems programming languages is the **"Rewrite Trap"** — forcing teams to rewrite millions of lines of proven C libraries, operating system APIs, and Pascal components from scratch.
@@ -474,10 +476,11 @@ When bridging between DelSafe and foreign code, follow these three golden rules:
 - **For native C libraries & static archives:** Use `extern c "<lib>"` (with `@link_name`, `...` variadics, `@repr(C)`, and `import link "libfoo.a"` for `.a`/`.lib` static archives).
 - **For safety:** Protect foreign C routines with DelSafe `contract require` and explicit `CStrToString` / `StringAsCStr` conversions.
 - **For exporting:** Use `export cdecl` / `export stdcall` (`@link_name` optional) and generate complete C99/C++ headers with `delsafec emit-header`.
+- **ABI Tiers & FFI Boundary Guards (`E0960`):** DelSafe refuses compiler-internal managed types (`map[...]`, capturing closures, `Task<T>`, `Channel<T>`, `Box<T>`, dynamic `array of T`) in `export cdecl`/`extern c` signatures (`E0960`) so C callers rely only on stable C-ABI types. See the full [ABI & Stability Policy](../technical/ABI_AND_STABILITY.md).
 
 ---
 
-## ⚙️ Automated Binding Generation (`delsafec bindgen`)
+## ⚙️ Automated Binding Generation (`delsafec bindgen`) & Hands-On Exercise
 
 Instead of transcribing large `.h` headers or `.pas` unit interfaces by hand, use `delsafec bindgen` to generate typed DelSafe modules automatically:
 
@@ -491,5 +494,7 @@ delsafec bindgen --pascal PasDemo.pas --module=pasdemo_bindings -o pasdemo_bindi
 
 - **C Headers:** Emits `#define` literal constants, enums, `@repr(C)` / `@repr(C, packed)` records, fixed-size arrays, unions, opaque handle stubs, `cdecl` function-pointer aliases, variadic `...` declarations, `import link`, and `extern c` prototypes compatible with both `--target=pascal` and `--target=c`.
 - **Pascal Units:** Emits `import pascal <Unit>` and `extern pascal` routines mapping `const`/`var` parameters to `borrow`/`mut borrow` and `PChar` to `CStr`.
+
+**Exercise:** Export a tiny `export cdecl function AddI32(a, b: Int32) return Int32` in a unit, run `delsafec emit-header` on it, and inspect the generated `.h` file!
 
 ➡️ **Next:** **[Chapter 12: Modules, Multi-File Projects & Package Management](12_MODULES_PACKAGES_AND_DEPENDENCIES.md)**

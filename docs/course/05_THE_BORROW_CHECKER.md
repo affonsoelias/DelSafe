@@ -1,5 +1,7 @@
 # Chapter 05: The Borrow Checker & Ownership
 
+> **In Simple Words:** Imagine lending a notebook to friends. Many people can *read* your notes at once (`borrow`), or **one** person can take the red pen to *edit* it (`mut borrow`), or you can *give it away* permanently (`take`). That single everyday rule is how DelSafe prevents memory crashes and data races **at compile time** — without needing `'a` lifetime annotations on functions!
+
 The Borrow Checker is the core engine of DelSafe's memory safety. It guarantees **100% memory safety (no use-after-free, no double-free, no dangling pointers, and no data races)** at compile time without requiring a garbage collector.
 
 ---
@@ -157,12 +159,37 @@ end impl;
 
 ---
 
-## 8. Summary: Ownership Cheat Sheet
+## 8. Zero-Copy Views (`Span<T>`, `ReadOnlySpan<T>`) & Provenance (`E0310`)
+
+Instead of copying an array just to pass part of it to a helper function, use a lightweight **`Span<T>`** (mutable view) or **`ReadOnlySpan<T>`** (immutable view):
+
+```delsafe
+function SumBytes(view: ReadOnlySpan<UInt8>) return Int32 is
+var
+    b: UInt8;
+    acc: Int32 := 0;
+begin
+    for b in view do
+        acc += b as Int32;
+    end for;
+    return acc;
+end SumBytes;
+```
+
+- `arr.AsSpan()` -> mutable `Span<T>`; `arr.AsReadOnlySpan()` or `str.AsBytes()` -> read-only `ReadOnlySpan<T>` (attempting `view[0] := 1;` fails with `E0384`).
+- `Span<T>` converts implicitly to `ReadOnlySpan<T>`, never the reverse (`E0308`).
+- **Provenance Safety (`E0310`):** The Borrow Checker tracks where a `Span<T>`, `ReadOnlySpan<T>`, or pointer originated and refuses to let a view pointing to a local variable escape via `return` or outlive the array (`E0310`).
+
+---
+
+## 9. Summary & Hands-On Exercise
 
 | Parameter Mode | Keyword | Can Read? | Can Write? | Caller Retains Ownership? |
 | :--- | :--- | :--- | :--- | :--- |
 | **Move** | `take` | Yes | Yes (owns it) | No (moved to callee) |
 | **Shared Read** | `borrow` | Yes | No | Yes (borrow returned upon exit) |
 | **Exclusive Write** | `mut borrow` | Yes | Yes | Yes (borrow returned upon exit) |
+
+**Exercise:** Write a function that declares a local fixed array `buf: array[4] of Int32;`, calls `return AsReadOnlySpan(borrow buf);`, and verify that the compiler catches the dangling local view with `E0310`.
 
 ➡️ **Next:** **[Chapter 06: Records & Uniform Function Call Syntax](06_RECORDS_AND_UFCS.md)**

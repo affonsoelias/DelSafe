@@ -1,4 +1,6 @@
-# Chapter 06: Object-Oriented Programming (OOP): Records, UFCS & Composition
+# Chapter 06: Records, Copy-Update & UFCS Pipelines
+
+> **In Simple Words:** Instead of tangled class inheritance trees, DelSafe groups data in clean **Records** (`record`), lets you call helper functions naturally with dot syntax (`user.Area()`, called **UFCS**), updates immutable configs cleanly with `record with (...)`, and filters/maps collections using simple typed helpers.
 
 DelSafe provides a modern, high-performance approach to **Object-Oriented Programming (OOP)**. Instead of relying on heavyweight classes and fragile inheritance trees, DelSafe follows the proven architectural paradigm of modern systems languages (such as Rust, Go, and Ada 2012): **Composition over Inheritance**, **Value-Type Records**, and **Uniform Function Call Syntax (UFCS)**.
 
@@ -203,12 +205,42 @@ The compiler synthesizes:
 
 ---
 
-## 6. Summary
+## 6. Immutable Copy-Update (`record with (...)`) & UFCS Collection Pipelines
 
-1. **DelSafe is fully object-oriented**, but ditches legacy class inheritance in favor of **Composition, Records, and UFCS**.
+### 6.1 Updating Records Without Mutating the Original (`with (...)`)
+When working with immutable `let` bindings or configuration structs, `record with (...)` creates a new record copying every unchanged field and overriding only the ones you name:
+
+```delsafe
+let dev := ServerConfig(host: "127.0.0.1", port: 8080, tls: false);
+let prod := dev with (host: "0.0.0.0", port: 443, tls: true);
+// `dev` still has port 8080; `prod` gets 443!
+```
+
+### 6.2 UFCS Functional Helpers (`std/collections.dels`)
+Import `Collections` to chain clean, zero-macro functional operations over `array of T` or `ReadOnlySpan<T>` (`*Span` variants):
+- `Filter` / `FilterSpan`, `Map` / `MapSpan`, `Find` / `FindSpan`, `Any` / `AnySpan`, `All` / `AllSpan`, `Fold` / `FoldSpan`.
+
+```delsafe
+import Collections;
+
+function IsAdult(age: Int32) return Bool is begin return age >= 18; end IsAdult;
+function SumAge(acc, age: Int32) return Int32 is begin return acc + age; end SumAge;
+
+// Inside Main:
+let ages := [12, 21, 17, 34];
+let adults := ages.Filter(IsAdult);
+let total := adults.Fold(0, SumAge); // 55
+```
+
+---
+
+## 7. Summary & Hands-On Exercise
+
+1. **DelSafe is data-oriented**, favoring **Composition, Stack Records, `record with (...)`, and UFCS** over fragile class inheritance.
 2. **Records** provide contiguous, cache-friendly value semantics with zero garbage collection overhead.
-3. **UFCS** enables clean `instance.Method()` dot-syntax while retaining the simplicity and speed of pure functions.
+3. **UFCS** enables clean `instance.Method()` dot-syntax for both user records and `std/collections` functional helpers (`Filter`, `Map`, `Find`, `Any`, `All`, `Fold`).
 4. **Borrow Checker integration** ensures that methods taking `mut borrow self` can never suffer from data races or concurrent aliasing bugs.
-5. In the next chapter, we will see how **Traits** provide the final pillar of OOP: **Polymorphism and Interface Contracts**.
+
+**Exercise:** Declare a `Config` record with 3 fields, create a `let base := ...;` instance, derive `prod := base with (...)` changing only 1 field, and verify `base` stays unchanged.
 
 ➡️ **Next:** **[Chapter 07: Traits, Generics & Compiler Derivations](07_TRAITS_GENERICS_AND_DERIVES.md)**

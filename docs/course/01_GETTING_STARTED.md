@@ -1,5 +1,9 @@
 # Chapter 01: Getting Started with DelSafe
 
+> **In Simple Words:** This chapter walks you through installing your tools, verifying them with `delsafec --doctor`, creating your first project folder, and understanding the two kinds of DelSafe files: **Programs** (runnable apps) and **Units** (reusable code libraries).
+
+*(New to programming concepts like Stack, Heap, or Compiler? Read [Chapter 00: Fundamentals](00_FUNDAMENTALS.md) first.)*
+
 Welcome to your first step into DelSafe development! In this chapter, you will understand the architecture of a DelSafe source file, how to scaffold structured projects with `delsafec new`, how library Units (`interface` / `implementation`) work, and how to use the compiler CLI for multi-target native builds.
 
 ---
@@ -178,6 +182,18 @@ Output:
 ```text
 Double of 21 is: 42
 ```
+
+---
+
+## Quick Toolchain Tips (`--doctor`, `config`, `--explain`)
+- **Verify your setup anytime:** `delsafec --doctor` checks whether `fpc`, `gcc`, `clang`, `zig`, and `pkg-config` are reachable.
+- **Set custom compiler paths once:** If a tool lives in a non-standard folder, save it with `delsafec config set toolchain.fpc C:\lazarus` (or `--project` inside a repo).
+- **Understand any error message:** Run `delsafec --explain E0381` (or any error code printed by `delsafec`) to see a plain explanation and fixed example, or `delsafec fix file.dels --dry-run` to preview automatic fixes.
+
+## Hands-On Exercise
+1. Create a unit `greeter.dels` with an `interface` function `MakeGreeting(name: String) return String`.
+2. Call it from `main.dels` and run with both `delsafec run main.dels` and `delsafec run main.dels --target=c`.
+3. Change `module main;` intentionally to `module wrong;` and run `delsafec main.dels` to see `E0005` in action, then change it back.
 
 In the next chapter, we dive into DelSafe's strong static type system, immutability, and numerical hierarchies.
 

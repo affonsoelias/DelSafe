@@ -1,5 +1,7 @@
 # Chapter 09: Asynchronous Programming & Concurrency
 
+> **In Simple Words:** **Concurrency** means doing multiple tasks at once — such as downloading files or handling requests on multiple CPU cores. The danger in older languages is **two threads editing the same variable simultaneously** (a data race). DelSafe checks `spawn` boundaries statically (`Send`/`Sync`, `E0965`) so worker threads only share data safely!
+
 Modern network services, HTTP backends, and systems engines cannot afford to block on sequential I/O. DelSafe provides **Structured Concurrency** powered by real OS threads (`spawn` / `await` / `Task<T>`), cooperative `yield;`, hardware atomics and OS mutexes (`import Sync;`), and bounded generic channels (`Channel<T>`).
 
 ---
@@ -111,17 +113,19 @@ For safe message passing between concurrent tasks, DelSafe provides a built-in r
 
 ---
 
-## 6. Concurrency Guarantees with the Borrow Checker
+## 6. Concurrency Guarantees (`Send`/`Sync` Thread Isolation `E0965`)
 
-In DelSafe, **the Borrow Checker applies across task boundaries**:
-- Shared read access uses `borrow`, while mutable access (`mut borrow`) cannot be aliased concurrently.
-- Combined with `AtomicInt32`, `Mutex`, and `Channel<T>`, concurrent programs remain free of data races.
+In DelSafe, **the Borrow Checker and thread-safety analyzer inspect every `spawn` boundary**:
+- Raw unsynchronized pointers (`^T`, `Pointer`, `CStr`), non-owning `Span<T>`/`ReadOnlySpan<T>` views, capturing closures, and unguarded `mut borrow` arguments are rejected at compile time across `spawn` with **`E0965`**.
+- To share state safely across threads, pass owned values by value, coordinate via `Mutex` / `AtomicInt32` / `AtomicInt64` / `AtomicBool` / `Channel<T>`, or audit manual low-level thread handoffs explicitly inside `unsafe`.
 
 ---
 
-## 7. Summary
+## 7. Summary & Hands-On Exercise
 1. Mark concurrent routines with `async` (functions return `Task<T>`, procedures return `Task<Void>`).
 2. Dispatch work with `spawn` and synchronize results with `await` (plus cooperative `yield;`).
-3. Coordinate shared state safely using `Sync` (`AtomicInt32`, `Mutex`) and `Channel<T>`.
+3. Coordinate shared state safely using `Sync` (`AtomicInt32`, `Mutex`) and `Channel<T>`, guarded statically by `E0965`.
+
+**Exercise:** Spawn a worker with `var t: Task<Int32> := spawn ComputeSquare(12);` and inspect the compile-time `E0965` message if you try passing a raw `Pointer` or unsynchronized `mut borrow` into `spawn`.
 
 ➡️ **Next:** **[Chapter 10: Conditional Compilation & Optimizations](10_CONDITIONAL_COMPILATION_AND_OPTIMIZATIONS.md)**

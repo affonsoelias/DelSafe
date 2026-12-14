@@ -1,5 +1,7 @@
 # Chapter 04: Functions & Contracts
 
+> **In Simple Words:** Think of a function as a small machine: you put inputs in and get a result out. DelSafe lets you attach plain rules (**Contracts**) right onto that machine (`require` before starting, `ensure` before returning) — and marks important return values with `@must_use` so callers never drop them silently.
+
 Functions in DelSafe are first-class constructs. Furthermore, DelSafe natively incorporates **Design by Contract (DbC)** — a formal software verification method pioneered by Bertrand Meyer — directly into function syntax.
 
 ---
@@ -116,8 +118,10 @@ end contracts_demo.
 
 ## 3. How Contracts Work in Compilation
 
-1. **Development & Testing:** Both `require` pre-conditions (at function entry) and `ensure` post-conditions (captured before every `return` using the `result` binding or at function exit) are compiled into native runtime assertions (`Assert(...)` in Free Pascal, `assert(...)` in GCC C99) that immediately pinpoint logic or invariant bugs.
-2. **Release Mode (`--release`):** Pre- and post-conditions establish formal invariants around function boundaries and work uniformly across non-generic and monomorphized generic functions.
+1. **Compile-Time Interval Proofs (`E0133`):** When `delsafec` can prove a constant argument or tracked integer range violates `require` or a subrange bound (`0..100`) statically, it rejects the invalid call at compile time (`E0133`) before the program even builds!
+2. **Development & Testing:** Pre-conditions (`require`) and post-conditions (`ensure`, with the `result` binding) also compile into native runtime assertions (`Assert(...)` in Free Pascal, `assert(...)` in GCC C99) across both non-generic and monomorphized generic functions.
+3. **`@must_use` Return Values (`E0966`):** Annotate a function or record type with `@must_use` (also automatic on `Result<T, E>` and `Task<T>`) so ignoring its return value produces `E0966` unless explicitly discarded with `_ := Call();`.
+4. **Release Mode (`--release`):** Pre- and post-conditions establish formal invariants around function boundaries.
 
 ---
 
@@ -161,10 +165,12 @@ At call sites, parameter and return types can also be inferred (`ApplyTransform(
 
 ---
 
-## 6. Summary
+## 6. Summary & Hands-On Exercise
 1. Procedures use `procedure Name[(params)] is ... begin ... end Name;`, and functions use `function Name[(params)] return Type is ... begin ... end Name;`.
-2. Contracts use `contract require <expr>; ensure <expr>;` placed after `is` (or on `interface` / `extern` signatures, without repeating them in `implementation`).
-3. Function types and `fn(...)` lambdas/closures support callbacks, type inference, and outer-scope captures across both backends.
-4. Pre-conditions defend your routines against invalid caller input at zero architectural cost.
+2. Contracts use `contract require <expr>; ensure <expr>;` placed after `is` (or on `interface` / `extern` signatures, without repeating them in `implementation`), with static `E0133` checks when bounds are statically provable.
+3. `@must_use` prevents callers from accidentally throwing away critical return values (`E0966`).
+4. Function types and `fn(...)` lambdas/closures support callbacks, type inference, and outer-scope captures across both backends.
+
+**Exercise:** Write a function `ClampPositive(x: Int32) return Int32` with `require x >= 0;` and call `ClampPositive(-1)` directly to observe the compile-time contract violation (`E0133`).
 
 ➡️ **Next:** **[Chapter 05: The Borrow Checker (Memory Safety)](05_THE_BORROW_CHECKER.md)**

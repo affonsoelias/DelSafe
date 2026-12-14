@@ -1,5 +1,7 @@
 # Chapter 03: Control Flow & Pattern Matching
 
+> **In Simple Words:** Control flow decides *which path* your program walks (`if`, `while`, `for`, `match`) and makes sure you never accidentally skip a case (`E0004`) or leave a block open without its clear closing tag (`end if;`, `end for;`, `end match;`).
+
 Control flow in DelSafe is designed to eliminate the classic "dangling else" ambiguity of C-family languages and avoid verbose `begin...end` boilerplate inside conditional blocks.
 
 ---
@@ -454,5 +456,9 @@ Guarded patterns do not act as unconditional wildcards during exhaustiveness che
 2. Loops use `while <cond> do ... end while;`, `for` (`to` / `downto` / `in` over arrays, `String`, and `map[K]V`) closing with `end for;`, and `repeat ... until` with `break` and `continue`, plus `div`, `+=`/`-=`/`*=`/`/=`/`mod=`/`&=`/`|=`/`^=`/`<<=`/`>>=`, inline `var`/`let` blocks, and `Inc`/`Dec`.
 3. `defer` ensures deterministic LIFO cleanup, `try ... except` and `raise` handle system faults, and `?` / `try` propagates `Result<T, E>` and `Option<T>` errors ergonomically.
 4. Enums are algebraic types, and `match` (statement or expression) handles `Enum`, value `Option<T>`, typed `Result<T, E>`, primitives, multi-value comma lists, inclusive `low..high` ranges, `if`/`when` guards, and `_` wildcards with compile-time exhaustiveness checking.
+
+## 6. Hands-On Exercise
+1. Write a `match` expression mapping HTTP status codes (`200..299` -> `"ok"`, `400..499` -> `"client error"`, `500..599` -> `"server error"`, `_` -> `"other"`).
+2. Remove the `_` arm and watch `delsafec` catch the missing cases at compile time (`E0004`).
 
 ➡️ **Next:** **[Chapter 04: Functions & Contracts](04_FUNCTIONS_AND_CONTRACTS.md)**
