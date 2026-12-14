@@ -162,6 +162,11 @@ begin
     ElemType := Trim(Copy(S, 6, Length(S) - 6));
     Exit(True);
   end;
+  if (Length(S) > 14) and (Copy(S, 1, 13) = 'ReadOnlySpan<') and (S[Length(S)] = '>') then
+  begin
+    ElemType := Trim(Copy(S, 14, Length(S) - 14));
+    Exit(True);
+  end;
   if (Length(S) > 7) and (Copy(S, 1, 6) = 'Slice<') and (S[Length(S)] = '>') then
   begin
     ElemType := Trim(Copy(S, 7, Length(S) - 7));

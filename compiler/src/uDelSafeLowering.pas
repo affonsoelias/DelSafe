@@ -163,6 +163,12 @@ begin
     for I := 0 to TASTTupleLiteralExpr(Expr).Elements.Count - 1 do
       if LowerRaiiExprUsesVar(TASTExpr(TASTTupleLiteralExpr(Expr).Elements[I]), AVarName) then Exit(True);
   end;
+  if Expr is TASTRecordWithExpr then
+  begin
+    if LowerRaiiExprUsesVar(TASTRecordWithExpr(Expr).BaseExpr, AVarName) then Exit(True);
+    for I := 0 to TASTRecordWithExpr(Expr).FieldExprs.Count - 1 do
+      if LowerRaiiExprUsesVar(TASTExpr(TASTRecordWithExpr(Expr).FieldExprs[I]), AVarName) then Exit(True);
+  end;
   if Expr is TASTLambdaExpr then
   begin
     for I := 0 to TASTLambdaExpr(Expr).CaptureNames.Count - 1 do
@@ -510,7 +516,7 @@ var
 begin
   Resolved := LowerResolveAliasType(FModule, CollType);
   if Resolved = '' then Exit(False);
-  if Pos('Span<', Resolved) = 1 then Exit(True);
+  if (Pos('Span<', Resolved) = 1) or (Pos('ReadOnlySpan<', Resolved) = 1) then Exit(True);
   if Pos('array of ', Resolved) = 1 then Exit(True);
   if (Pos('array[', Resolved) = 1) and (Pos(',', Resolved) = 0) then Exit(True);
   if Assigned(FModule) then
@@ -681,6 +687,7 @@ var
   SetLit: TASTSetLiteralExpr;
   MapLit: TASTMapLiteralExpr;
   TupLit: TASTTupleLiteralExpr;
+  RWExpr: TASTRecordWithExpr;
   IfExpr: TASTIfExpr;
   MatchExpr: TASTMatchExpr;
   CaseNode: TASTMatchCase;
@@ -847,6 +854,35 @@ begin
       LowerExprInPlace(SubExpr, PreStmts, InNoHoist);
       TupLit.Elements.Insert(I, SubExpr);
     end;
+    Exit;
+  end;
+
+  if ExprRef is TASTRecordWithExpr then
+  begin
+    RWExpr := TASTRecordWithExpr(ExprRef);
+    LowerExprInPlace(RWExpr.BaseExpr, PreStmts, False);
+    for I := 0 to RWExpr.FieldExprs.Count - 1 do
+    begin
+      SubExpr := TASTExpr(RWExpr.FieldExprs.ExtractIndex(I));
+      LowerExprInPlace(SubExpr, PreStmts, False);
+      RWExpr.FieldExprs.Insert(I, SubExpr);
+    end;
+    L := RWExpr.Line;
+    C := RWExpr.Col;
+    TmpName := '__l_with_' + NextSuffix;
+    DeclareTempVar(PreStmts, TmpName, RWExpr.ResolvedType, L, C, nil);
+    PreStmts.Add(TASTAssignStmt.Create(L, C,
+      TASTIdentifierExpr.Create(L, C, TmpName), RWExpr.BaseExpr));
+    RWExpr.BaseExpr := nil;
+    for I := 0 to RWExpr.FieldNames.Count - 1 do
+    begin
+      SubExpr := TASTExpr(RWExpr.FieldExprs.ExtractIndex(0));
+      PreStmts.Add(TASTAssignStmt.Create(L, C,
+        TASTMemberAccessExpr.Create(L, C, TASTIdentifierExpr.Create(L, C, TmpName), RWExpr.FieldNames[I]),
+        SubExpr));
+    end;
+    RWExpr.Free;
+    ExprRef := TASTIdentifierExpr.Create(L, C, TmpName);
     Exit;
   end;
 

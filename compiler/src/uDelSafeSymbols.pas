@@ -255,6 +255,7 @@ begin
   FGlobalScope.Define(TSymbol.Create('SpanFromPtr', skFunction, 'Any', 0, 0));
   FGlobalScope.Define(TSymbol.Create('SpanFromArray', skFunction, 'Any', 0, 0));
   FGlobalScope.Define(TSymbol.Create('AsSpan', skFunction, 'Any', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('AsReadOnlySpan', skFunction, 'Any', 0, 0));
   FGlobalScope.Define(TSymbol.Create('SubSpan', skFunction, 'Any', 0, 0));
   FGlobalScope.Define(TSymbol.Create('BitMask', skFunction, 'UInt64', 0, 0));
   FGlobalScope.Define(TSymbol.Create('BitTest', skFunction, 'Bool', 0, 0));
@@ -470,7 +471,7 @@ begin
     Exit(ResolveType(Copy(CleanName, 2, Length(CleanName))));
 
   if (CleanName = 'Result') or (CleanName = 'Option') or (CleanName = 'Box') or (CleanName = 'Task') or (CleanName = 'Channel') or
-     (CleanName = 'Span') or (CleanName = 'Slice') or
+     (CleanName = 'Span') or (CleanName = 'ReadOnlySpan') or (CleanName = 'Slice') or
      (Pos('array[', CleanName) = 1) or (Pos('array of ', CleanName) = 1) or (Pos('set of', CleanName) = 1) or
      (Pos('map[', CleanName) = 1) then
     Exit(True);

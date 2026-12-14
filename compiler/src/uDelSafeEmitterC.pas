@@ -793,6 +793,11 @@ begin
     ElemType := Trim(Copy(S, 6, Length(S) - 6));
     Exit(True);
   end;
+  if (Length(S) > 14) and (Copy(S, 1, 13) = 'ReadOnlySpan<') and (S[Length(S)] = '>') then
+  begin
+    ElemType := Trim(Copy(S, 14, Length(S) - 14));
+    Exit(True);
+  end;
   if (Length(S) > 7) and (Copy(S, 1, 6) = 'Slice<') and (S[Length(S)] = '>') then
   begin
     ElemType := Trim(Copy(S, 7, Length(S) - 7));
@@ -1666,7 +1671,9 @@ begin
       CollectTypedMonadsFromType(Call.ResolvedMonadType, OptTags, OptInners, ResTags, ResVals, ResErrs)
     else if SameText(Call.Callee, 'SpanFromPtr') and (Call.GenericArgs.Count = 1) then
       CollectTypedMonadsFromType('Span<' + Call.GenericArgs[0] + '>', OptTags, OptInners, ResTags, ResVals, ResErrs)
-    else if (SameText(Call.Callee, 'SpanFromArray') or SameText(Call.Callee, 'AsSpan') or SameText(Call.Callee, 'SubSpan')) and
+    else if (SameText(Call.Callee, 'SpanFromArray') or SameText(Call.Callee, 'AsSpan') or
+             SameText(Call.Callee, 'AsReadOnlySpan') or SameText(Call.Callee, 'AsBytes') or
+             SameText(Call.Callee, 'SubSpan')) and
             (Call.Args.Count >= 1) then
       CollectTypedMonadsFromType(GetExprTypeName(Call), OptTags, OptInners, ResTags, ResVals, ResErrs)
     else if (Call.Callee = 'Some') and (Call.Args.Count >= 1) then
@@ -4095,6 +4102,19 @@ begin
       ValType := GetCollectionElemType(TASTCallArg(Call.Args[0]).Expr);
       if ValType <> '' then Exit('Span<' + ValType + '>');
     end;
+    if SameText(Call.Callee, 'AsReadOnlySpan') and (Call.Args.Count = 1) then
+    begin
+      ValType := ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr));
+      if ValType = 'String' then Exit('ReadOnlySpan<UInt8>');
+      if IsSpanType(ValType, ValType) then Exit('ReadOnlySpan<' + ValType + '>');
+      ValType := GetCollectionElemType(TASTCallArg(Call.Args[0]).Expr);
+      if ValType <> '' then Exit('ReadOnlySpan<' + ValType + '>');
+    end;
+    if SameText(Call.Callee, 'AsBytes') and (Call.Args.Count = 1) then
+    begin
+      if ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr)) = 'String' then
+        Exit('ReadOnlySpan<UInt8>');
+    end;
     if SameText(Call.Callee, 'SubSpan') and (Call.Args.Count >= 1) then
       Exit(ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr)));
     if SameText(Call.Callee, 'VolatileRead') and (Call.GenericArgs.Count = 1) then
@@ -5109,9 +5129,21 @@ begin
       Exit;
     end;
 
-    if (SameText(Call.Callee, 'SpanFromArray') or SameText(Call.Callee, 'AsSpan')) and (Call.Args.Count >= 1) then
+    if (SameText(Call.Callee, 'SpanFromArray') or SameText(Call.Callee, 'AsSpan') or SameText(Call.Callee, 'AsReadOnlySpan')) and (Call.Args.Count >= 1) then
     begin
       ArgType := ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr));
+      if SameText(Call.Callee, 'AsReadOnlySpan') and IsSpanType(ArgType, ValF) then
+      begin
+        RegisterSpanType(ArgType);
+        Exit(EmitExpr(TASTCallArg(Call.Args[0]).Expr));
+      end;
+      if SameText(Call.Callee, 'AsReadOnlySpan') and (ArgType = 'String') then
+      begin
+        Tag := RegisterSpanType('Span<UInt8>');
+        TargetStr := EmitExpr(TASTCallArg(Call.Args[0]).Expr);
+        Result := Format('((DelSafeSpan_%s){ (uint8_t*)(%s), strlen(%s) })', [Tag, TargetStr, TargetStr]);
+        Exit;
+      end;
       ValF := GetCollectionElemType(TASTCallArg(Call.Args[0]).Expr);
       Tag := RegisterSpanType('Span<' + ValF + '>');
       TargetStr := EmitExpr(TASTCallArg(Call.Args[0]).Expr);
@@ -5121,6 +5153,15 @@ begin
         Result := Format('((DelSafeSpan_%s){ &((%s)[0]), (size_t)%d })', [Tag, TargetStr, J])
       else
         Result := Format('((DelSafeSpan_%s){ &((%s)[0]), (size_t)(sizeof(%s) / sizeof((%s)[0])) })', [Tag, TargetStr, TargetStr, TargetStr]);
+      Exit;
+    end;
+
+    if SameText(Call.Callee, 'AsBytes') and (Call.Args.Count = 1) and
+       (ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[0]).Expr)) = 'String') then
+    begin
+      Tag := RegisterSpanType('Span<UInt8>');
+      TargetStr := EmitExpr(TASTCallArg(Call.Args[0]).Expr);
+      Result := Format('((DelSafeSpan_%s){ (uint8_t*)(%s), strlen(%s) })', [Tag, TargetStr, TargetStr]);
       Exit;
     end;
 

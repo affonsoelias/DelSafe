@@ -211,6 +211,17 @@ type
     function Dump(Indent: Integer = 0): string; override;
   end;
 
+  TASTRecordWithExpr = class(TASTExpr)
+  public
+    BaseExpr: TASTExpr;
+    FieldNames: TStringList;
+    FieldExprs: TASTNodeList; // TASTExpr
+    ResolvedType: string;
+    constructor Create(ALine, ACol: Integer; ABaseExpr: TASTExpr);
+    destructor Destroy; override;
+    function Dump(Indent: Integer = 0): string; override;
+  end;
+
   TASTLambdaExpr = class(TASTExpr)
   public
     LambdaId: Integer;
@@ -1228,6 +1239,37 @@ begin
   else
     for I := 0 to BodyStmts.Count - 1 do
       Result := Result + LineEnding + BodyStmts[I].Dump(Indent + 1);
+end;
+
+{ TASTRecordWithExpr }
+
+constructor TASTRecordWithExpr.Create(ALine, ACol: Integer; ABaseExpr: TASTExpr);
+begin
+  inherited Create(ALine, ACol);
+  BaseExpr := ABaseExpr;
+  FieldNames := TStringList.Create;
+  FieldExprs := TASTNodeList.Create;
+  ResolvedType := '';
+end;
+
+destructor TASTRecordWithExpr.Destroy;
+begin
+  BaseExpr.Free;
+  FieldNames.Free;
+  FieldExprs.Free;
+  inherited Destroy;
+end;
+
+function TASTRecordWithExpr.Dump(Indent: Integer): string;
+var
+  I: Integer;
+begin
+  Result := MakeIndent(Indent) + 'RecordWith:';
+  if Assigned(BaseExpr) then
+    Result := Result + LineEnding + BaseExpr.Dump(Indent + 1);
+  for I := 0 to FieldNames.Count - 1 do
+    if I < FieldExprs.Count then
+      Result := Result + LineEnding + MakeIndent(Indent + 1) + FieldNames[I] + ':' + LineEnding + FieldExprs[I].Dump(Indent + 2);
 end;
 
 { TASTAssignStmt }
@@ -2496,6 +2538,15 @@ begin
     TASTTupleLiteralExpr(Result).ResolvedType := TASTTupleLiteralExpr(Node).ResolvedType;
     for I := 0 to TASTTupleLiteralExpr(Node).Elements.Count - 1 do
       TASTTupleLiteralExpr(Result).Elements.Add(CloneASTNode(TASTTupleLiteralExpr(Node).Elements[I]));
+    Exit;
+  end
+  else if Node is TASTRecordWithExpr then
+  begin
+    Result := TASTRecordWithExpr.Create(Node.Line, Node.Col, TASTExpr(CloneASTNode(TASTRecordWithExpr(Node).BaseExpr)));
+    TASTRecordWithExpr(Result).ResolvedType := TASTRecordWithExpr(Node).ResolvedType;
+    TASTRecordWithExpr(Result).FieldNames.AddStrings(TASTRecordWithExpr(Node).FieldNames);
+    for I := 0 to TASTRecordWithExpr(Node).FieldExprs.Count - 1 do
+      TASTRecordWithExpr(Result).FieldExprs.Add(CloneASTNode(TASTRecordWithExpr(Node).FieldExprs[I]));
     Exit;
   end
   else if Node is TASTLambdaExpr then

@@ -1,0 +1,17 @@
+// expect-error: E0609
+module record_with_unknown_field_fail;
+
+type
+    Config = record
+        host: String;
+        port: Int32;
+    end record;
+
+program Main;
+var
+    c1, c2: Config;
+begin
+    c1 := Config(host: "localhost", port: 80);
+    c2 := c1 with (bogus: 123);
+    PrintLn("%d", c2.port);
+end record_with_unknown_field_fail.

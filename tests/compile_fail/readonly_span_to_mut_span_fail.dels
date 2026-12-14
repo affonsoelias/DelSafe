@@ -1,0 +1,14 @@
+// expect-error: E0308
+module readonly_span_to_mut_span_fail;
+
+program Main;
+var
+    arr: array[2] of Int32;
+    ro: ReadOnlySpan<Int32>;
+    mut_sp: Span<Int32>;
+begin
+    arr[0] := 1;
+    arr[1] := 2;
+    ro := AsReadOnlySpan(borrow arr);
+    mut_sp := ro;
+end readonly_span_to_mut_span_fail.

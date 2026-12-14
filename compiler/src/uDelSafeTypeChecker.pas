@@ -85,6 +85,7 @@ type
     procedure RestoreVarIntervals(const Snap: TVarIntervalArray);
     procedure ApplyConditionNarrowing(Cond: TASTExpr; Negate: Boolean);
     function IsSpanType(const AType: string; out ElemType: string): Boolean;
+    function IsReadOnlySpanType(const AType: string; out ElemType: string): Boolean;
     function ExprUsesTypeLayout(Expr: TASTExpr): Boolean;
     function IsUnionPodType(const AType: string; Depth: Integer = 0): Boolean;
     function IsFreestandingAllowedBuiltin(const AName: string): Boolean;
@@ -136,6 +137,7 @@ type
     function CheckSetLiteral(SetLit: TASTSetLiteralExpr): string;
     function CheckMapLiteral(MapLit: TASTMapLiteralExpr): string;
     function CheckTupleLiteral(Tup: TASTTupleLiteralExpr): string;
+    function CheckRecordWith(RW: TASTRecordWithExpr): string;
     function CheckLambda(Lambda: TASTLambdaExpr): string;
     procedure CollectLambdaCaptures(Lambda: TASTLambdaExpr; OuterScope: TScope);
     function CheckMatchExpr(MatchExpr: TASTMatchExpr): string;
@@ -1473,7 +1475,8 @@ begin
             SameText(AName, 'VolatileRead') or SameText(AName, 'VolatileWrite') or
             SameText(AName, 'AlignOf') or SameText(AName, 'OffsetOf') or
             SameText(AName, 'SpanFromPtr') or SameText(AName, 'SpanFromArray') or
-            SameText(AName, 'AsSpan') or SameText(AName, 'SubSpan') or
+            SameText(AName, 'AsSpan') or SameText(AName, 'AsReadOnlySpan') or
+            SameText(AName, 'AsBytes') or SameText(AName, 'SubSpan') or
             SameText(AName, 'BitMask') or SameText(AName, 'BitTest') or
             SameText(AName, 'BitSet') or SameText(AName, 'BitClear') or
             SameText(AName, 'BitExtract') or SameText(AName, 'BitInsert') or
@@ -1552,9 +1555,28 @@ begin
     ElemType := Trim(Copy(S, 6, Length(S) - 6));
     Exit(True);
   end;
+  if (Length(S) > 14) and (Copy(S, 1, 13) = 'ReadOnlySpan<') and (S[Length(S)] = '>') then
+  begin
+    ElemType := Trim(Copy(S, 14, Length(S) - 14));
+    Exit(True);
+  end;
   if (Length(S) > 7) and (Copy(S, 1, 6) = 'Slice<') and (S[Length(S)] = '>') then
   begin
     ElemType := Trim(Copy(S, 7, Length(S) - 7));
+    Exit(True);
+  end;
+end;
+
+function TDelSafeTypeChecker.IsReadOnlySpanType(const AType: string; out ElemType: string): Boolean;
+var
+  S: string;
+begin
+  Result := False;
+  ElemType := '';
+  S := NormalizeTypeName(ResolveAliasType(Trim(AType)));
+  if (Length(S) > 14) and (Copy(S, 1, 13) = 'ReadOnlySpan<') and (S[Length(S)] = '>') then
+  begin
+    ElemType := Trim(Copy(S, 14, Length(S) - 14));
     Exit(True);
   end;
 end;
@@ -1585,6 +1607,13 @@ begin
     Exit(ExprUsesTypeLayout(TASTIfExpr(Expr).Condition) or
          ExprUsesTypeLayout(TASTIfExpr(Expr).ThenExpr) or
          ExprUsesTypeLayout(TASTIfExpr(Expr).ElseExpr));
+  if Expr is TASTRecordWithExpr then
+  begin
+    if ExprUsesTypeLayout(TASTRecordWithExpr(Expr).BaseExpr) then Exit(True);
+    for I := 0 to TASTRecordWithExpr(Expr).FieldExprs.Count - 1 do
+      if ExprUsesTypeLayout(TASTExpr(TASTRecordWithExpr(Expr).FieldExprs[I])) then Exit(True);
+    Exit(False);
+  end;
   if Expr is TASTCallExpr then
   begin
     Call := TASTCallExpr(Expr);
@@ -2252,6 +2281,8 @@ begin
     Exit('ptr_' + MangleTypeName(Copy(T, 2, Length(T))));
   if Pos('array of ', T) = 1 then
     Exit('arr_' + MangleTypeName(Copy(T, 10, Length(T))));
+  if IsReadOnlySpanType(T, BaseName) then
+    Exit('ROSpan_' + MangleTypeName(BaseName));
   if IsSpanType(T, BaseName) then
     Exit('Span_' + MangleTypeName(BaseName));
 
@@ -2354,6 +2385,8 @@ begin
     end;
   end;
 
+  if IsReadOnlySpanType(T, ElemType) then
+    Exit('ReadOnlySpan<' + NormalizeTypeName(SubstituteGenericType(ElemType, GenericParams, ConcreteArgs)) + '>');
   if IsSpanType(T, ElemType) then
     Exit('Span<' + NormalizeTypeName(SubstituteGenericType(ElemType, GenericParams, ConcreteArgs)) + '>');
 
@@ -3086,7 +3119,11 @@ begin
   if IsDynamicArrayType(T, TargetElem) and IsDynamicArrayType(S, SourceElem) then
     Exit(TypesAreCompatible(TargetElem, SourceElem));
   if IsSpanType(T, TargetElem) and IsSpanType(S, SourceElem) then
+  begin
+    if IsReadOnlySpanType(S, TBase) and (not IsReadOnlySpanType(T, SBase)) then
+      Exit(False);
     Exit(TypesAreCompatible(TargetElem, SourceElem));
+  end;
   // Generic integer literals are compatible with any integer type
   if (S = 'IntLiteral') and IsIntegerType(T) then Exit(True);
   // Compatibility between integer types (Int32, UInt32, etc.)
@@ -3783,6 +3820,12 @@ procedure TDelSafeTypeChecker.CollectSpawnCaptures(SpawnExpr: TASTSpawnExpr);
     else if E is TASTTupleLiteralExpr then
       for I := 0 to TASTTupleLiteralExpr(E).Elements.Count - 1 do
         WalkExpr(TASTExpr(TASTTupleLiteralExpr(E).Elements[I]))
+    else if E is TASTRecordWithExpr then
+    begin
+      WalkExpr(TASTRecordWithExpr(E).BaseExpr);
+      for I := 0 to TASTRecordWithExpr(E).FieldExprs.Count - 1 do
+        WalkExpr(TASTExpr(TASTRecordWithExpr(E).FieldExprs[I]));
+    end
     else if E is TASTLambdaExpr then
     begin
       for I := 0 to TASTLambdaExpr(E).CaptureNames.Count - 1 do
@@ -3896,6 +3939,8 @@ begin
         if (Arg.Expr is TASTCallExpr) and
            (SameText(TASTCallExpr(Arg.Expr).Callee, 'SpanFromArray') or
             SameText(TASTCallExpr(Arg.Expr).Callee, 'AsSpan') or
+            SameText(TASTCallExpr(Arg.Expr).Callee, 'AsReadOnlySpan') or
+            SameText(TASTCallExpr(Arg.Expr).Callee, 'AsBytes') or
             SameText(TASTCallExpr(Arg.Expr).Callee, 'SubSpan') or
             SameText(TASTCallExpr(Arg.Expr).Callee, 'SpanFromPtr') or
             SameText(TASTCallExpr(Arg.Expr).Callee, 'StringAsCStr')) then
@@ -4498,6 +4543,17 @@ begin
           end;
         end;
       end;
+    end;
+  end;
+
+  if SameText(Call.Callee, 'AsBytes') and (Call.Args.Count = 1) then
+  begin
+    ArgType := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
+    if ArgType = 'String' then
+    begin
+      Call.IsQualified := False;
+      CheckFreestandingType('UInt8', Call.Line, Call.Col);
+      Exit('ReadOnlySpan<UInt8>');
     end;
   end;
 
@@ -5364,13 +5420,25 @@ begin
       Exit('Span<' + ExpectedType + '>');
     end;
 
-    if SameText(Call.Callee, 'SpanFromArray') or SameText(Call.Callee, 'AsSpan') then
+    if SameText(Call.Callee, 'SpanFromArray') or SameText(Call.Callee, 'AsSpan') or
+       SameText(Call.Callee, 'AsReadOnlySpan') then
     begin
       if Call.Args.Count <> 1 then
-        Error('E0061', Format('Function "%s" expects 1 argument (array)', [Call.Callee]), Call.Line, Call.Col);
-      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+        Error('E0061', Format('Function "%s" expects 1 argument (array or String)', [Call.Callee]), Call.Line, Call.Col);
+      ArgType := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
       ElemType := '';
-      if IsDynamicArrayType(ArgType, ElemType) then
+      if SameText(Call.Callee, 'AsReadOnlySpan') and (ArgType = 'String') then
+      begin
+        CheckFreestandingType('UInt8', Call.Line, Call.Col);
+        Exit('ReadOnlySpan<UInt8>');
+      end
+      else if SameText(Call.Callee, 'AsReadOnlySpan') and IsSpanType(ArgType, ElemType) then
+      begin
+        ElemType := NormalizeTypeName(ElemType);
+        CheckFreestandingType(ElemType, Call.Line, Call.Col);
+        Exit('ReadOnlySpan<' + ElemType + '>');
+      end
+      else if IsDynamicArrayType(ArgType, ElemType) then
       begin
         // ElemType populated
       end
@@ -5386,23 +5454,29 @@ begin
         Error('E0308', Format('Argument to "%s" must be a fixed or dynamic array, got: "%s"', [Call.Callee, ArgType]), Call.Line, Call.Col);
       ElemType := NormalizeTypeName(ElemType);
       CheckFreestandingType(ElemType, Call.Line, Call.Col);
-      Exit('Span<' + ElemType + '>');
+      if SameText(Call.Callee, 'AsReadOnlySpan') then
+        Exit('ReadOnlySpan<' + ElemType + '>')
+      else
+        Exit('Span<' + ElemType + '>');
     end;
 
     if SameText(Call.Callee, 'SubSpan') then
     begin
       if Call.Args.Count <> 3 then
         Error('E0061', Format('Function "%s" expects 3 arguments (span, start, len)', [Call.Callee]), Call.Line, Call.Col);
-      ArgType := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
-      if not IsSpanType(ArgType, ElemType) then
-        Error('E0308', Format('First argument to "SubSpan" must be a Span<T>, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      CalleeT := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
+      if not IsSpanType(CalleeT, ElemType) then
+        Error('E0308', Format('First argument to "SubSpan" must be a Span<T> or ReadOnlySpan<T>, got: "%s"', [CalleeT]), Call.Line, Call.Col);
       ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
       if not (IsIntegerType(ArgType) or (ArgType = 'IntLiteral')) then
         Error('E0308', Format('Second argument to "SubSpan" (start) must be integer, got: "%s"', [ArgType]), Call.Line, Call.Col);
       ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[2]).Expr));
       if not (IsIntegerType(ArgType) or (ArgType = 'IntLiteral')) then
         Error('E0308', Format('Third argument to "SubSpan" (len) must be integer, got: "%s"', [ArgType]), Call.Line, Call.Col);
-      Exit('Span<' + ElemType + '>');
+      if IsReadOnlySpanType(CalleeT, ValType) then
+        Exit('ReadOnlySpan<' + ElemType + '>')
+      else
+        Exit('Span<' + ElemType + '>');
     end;
 
     if SameText(Call.Callee, 'BitMask') then
@@ -6452,6 +6526,12 @@ var
     else if E is TASTTupleLiteralExpr then
       for I := 0 to TASTTupleLiteralExpr(E).Elements.Count - 1 do
         WalkExpr(TASTExpr(TASTTupleLiteralExpr(E).Elements[I]))
+    else if E is TASTRecordWithExpr then
+    begin
+      WalkExpr(TASTRecordWithExpr(E).BaseExpr);
+      for I := 0 to TASTRecordWithExpr(E).FieldExprs.Count - 1 do
+        WalkExpr(TASTExpr(TASTRecordWithExpr(E).FieldExprs[I]));
+    end
     else if E is TASTIfExpr then
     begin
       WalkExpr(TASTIfExpr(E).Condition);
@@ -6675,6 +6755,70 @@ begin
   Result := Lambda.ResolvedFnType;
 end;
 
+function TDelSafeTypeChecker.CheckRecordWith(RW: TASTRecordWithExpr): string;
+var
+  BaseT, ValT: string;
+  Sym: TSymbol;
+  RecDecl: TASTRecordDecl;
+  SeenFields: TStringList;
+  I, J: Integer;
+  Field: TASTRecordField;
+  Found: Boolean;
+  FieldExpr: TASTExpr;
+begin
+  BaseT := NormalizeTypeName(ResolveAliasType(CheckExpr(RW.BaseExpr)));
+  Sym := FSymbols.ResolveTypeSymbol(BaseT);
+  if (not Assigned(Sym)) or (Sym.Kind <> skType) or (not Assigned(Sym.Node)) or
+     (not (Sym.Node is TASTRecordDecl)) or TASTRecordDecl(Sym.Node).IsUnion then
+  begin
+    Error('E0308', Format('Record copy-update "with (...)" requires a record expression, got: "%s"', [BaseT]), RW.Line, RW.Col);
+    Exit('Unknown');
+  end;
+
+  RecDecl := TASTRecordDecl(Sym.Node);
+  SeenFields := TStringList.Create;
+  try
+    for I := 0 to RW.FieldNames.Count - 1 do
+    begin
+      if SeenFields.IndexOf(LowerCase(RW.FieldNames[I])) >= 0 then
+        Error('E0061', Format('Duplicate field "%s" in record copy-update "%s with (...)"', [RW.FieldNames[I], RecDecl.Name]), RW.Line, RW.Col);
+      SeenFields.Add(LowerCase(RW.FieldNames[I]));
+
+      Found := False;
+      Field := nil;
+      for J := 0 to RecDecl.Fields.Count - 1 do
+      begin
+        if SameText(TASTRecordField(RecDecl.Fields[J]).Name, RW.FieldNames[I]) then
+        begin
+          Field := TASTRecordField(RecDecl.Fields[J]);
+          Found := True;
+          Break;
+        end;
+      end;
+      if not Found then
+        Error('E0609', Format('Record "%s" has no field named "%s"', [RecDecl.Name, RW.FieldNames[I]]), RW.Line, RW.Col);
+
+      RW.FieldNames[I] := Field.Name;
+      CheckVisibility(Field.IsPublic, RecDecl.SourceModule, RecDecl.Name + '.' + Field.Name, RW.Line, RW.Col);
+
+      FieldExpr := TASTExpr(RW.FieldExprs[I]);
+      AnnotateMonadExpr(FieldExpr, Field.TypeName);
+      ValT := CheckExpr(FieldExpr);
+      AnnotateMonadExpr(FieldExpr, Field.TypeName);
+      if not TypesAreCompatible(Field.TypeName, ValT) then
+        Error('E0308', Format('Field "%s.%s" expects "%s", got "%s"%s',
+          [RecDecl.Name, Field.Name, Field.TypeName, ValT, DistinctHintSuffix(Field.TypeName, ValT)]), FieldExpr.Line, FieldExpr.Col);
+      if (not Assigned(FCurrentFunction)) or ((FCurrentFunction.GenericParams.Count = 0) and (FCurrentFunction.GenericParam = '')) then
+        CheckSubrangeBounds(Field.TypeName, FieldExpr, FieldExpr.Line, FieldExpr.Col);
+    end;
+  finally
+    SeenFields.Free;
+  end;
+
+  RW.ResolvedType := RecDecl.Name;
+  Result := RecDecl.Name;
+end;
+
 function TDelSafeTypeChecker.CheckExpr(Expr: TASTExpr): string;
 var
   IfExpr: TASTIfExpr;
@@ -6706,6 +6850,8 @@ begin
     Result := CheckMapLiteral(TASTMapLiteralExpr(Expr))
   else if Expr is TASTTupleLiteralExpr then
     Result := CheckTupleLiteral(TASTTupleLiteralExpr(Expr))
+  else if Expr is TASTRecordWithExpr then
+    Result := CheckRecordWith(TASTRecordWithExpr(Expr))
   else if Expr is TASTLambdaExpr then
     Result := CheckLambda(TASTLambdaExpr(Expr))
   else if Expr is TASTMatchExpr then
@@ -6955,8 +7101,11 @@ begin
   end
   else if Assign.Target is TASTIndexExpr then
   begin
-    if ResolveAliasType(CheckExpr(TASTIndexExpr(Assign.Target).Target)) = 'CStr' then
-      Error('E0384', 'Cannot mutate read-only CStr element', Assign.Line, Assign.Col);
+    ElemType := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTIndexExpr(Assign.Target).Target)));
+    if ElemType = 'CStr' then
+      Error('E0384', 'Cannot mutate read-only CStr element', Assign.Line, Assign.Col)
+    else if IsReadOnlySpanType(ElemType, TargetType) then
+      Error('E0384', Format('Cannot mutate element of immutable "%s"', [ElemType]), Assign.Line, Assign.Col);
   end
   else if Assign.Target is TASTMemberAccessExpr then
   begin
@@ -8532,6 +8681,12 @@ begin
   begin
     for I := 0 to TASTTupleLiteralExpr(Expr).Elements.Count - 1 do
       SubstituteGenericInExpr(TASTExpr(TASTTupleLiteralExpr(Expr).Elements[I]), GenericParams, ConcreteArgs);
+  end
+  else if Expr is TASTRecordWithExpr then
+  begin
+    SubstituteGenericInExpr(TASTRecordWithExpr(Expr).BaseExpr, GenericParams, ConcreteArgs);
+    for I := 0 to TASTRecordWithExpr(Expr).FieldExprs.Count - 1 do
+      SubstituteGenericInExpr(TASTExpr(TASTRecordWithExpr(Expr).FieldExprs[I]), GenericParams, ConcreteArgs);
   end
   else if Expr is TASTLambdaExpr then
   begin

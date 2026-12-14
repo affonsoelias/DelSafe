@@ -955,28 +955,35 @@ begin
     // 3. Immutable Binding Mutation (`E0384`)
     else if ACode = 'E0384' then
     begin
-      SymName := '';
-      if Quotes.Count >= 1 then SymName := Quotes[0];
-      if SymName <> '' then
+      if Pos('ReadOnlySpan', CleanMsg) > 0 then
+        Result.AddHelp('ReadOnlySpan<T> is an immutable read-only view; use a mutable Span<T> (via AsSpan / SpanFromArray) if element mutation is intended.')
+      else
       begin
-        FindLetDeclaration(Lines, SymName, ALine, LetLine, LetStartCol, LetEndCol);
-        if LetLine > 0 then
+        SymName := '';
+        if Quotes.Count >= 1 then SymName := Quotes[0];
+        if SymName <> '' then
         begin
-          Result.AddSpan(AFilePath, LetLine, LetStartCol, LetLine, LetEndCol,
-                         Format('"%s" was declared immutable with "let"', [SymName]), False);
-          Result.AddSingleEditSuggestion(
-            Format('consider making "%s" mutable with "var"', [SymName]),
-            daMachineApplicable,
-            AFilePath, LetLine, LetStartCol, LetLine, LetEndCol, 'var');
-        end
-        else
-          Result.AddHelp(Format('Replace "let %s" with "var %s" to allow mutation.', [SymName, SymName]));
+          FindLetDeclaration(Lines, SymName, ALine, LetLine, LetStartCol, LetEndCol);
+          if LetLine > 0 then
+          begin
+            Result.AddSpan(AFilePath, LetLine, LetStartCol, LetLine, LetEndCol,
+                           Format('"%s" was declared immutable with "let"', [SymName]), False);
+            Result.AddSingleEditSuggestion(
+              Format('consider making "%s" mutable with "var"', [SymName]),
+              daMachineApplicable,
+              AFilePath, LetLine, LetStartCol, LetLine, LetEndCol, 'var');
+          end
+          else
+            Result.AddHelp(Format('Replace "let %s" with "var %s" to allow mutation.', [SymName, SymName]));
+        end;
       end;
     end
     // 4. Type Mismatch (`E0308`)
     else if ACode = 'E0308' then
     begin
-      if (Pos('distinct', LowerCase(CleanMsg)) > 0) and (Quotes.Count >= 1) then
+      if (Pos('ReadOnlySpan', CleanMsg) > 0) and (Pos('Span<', CleanMsg) > 0) then
+        Result.AddHelp('Span<T> implicitly converts to ReadOnlySpan<T>, but ReadOnlySpan<T> cannot convert back to mutable Span<T>.')
+      else if (Pos('distinct', LowerCase(CleanMsg)) > 0) and (Quotes.Count >= 1) then
         Result.AddHelp(Format('Nominal "distinct" types do not implicitly coerce; convert explicitly with "as %s" or "%s(...)".', [Quotes[0], Quotes[0]]))
       else if (Pos('CStr', CleanMsg) > 0) and (Pos('String', CleanMsg) > 0) then
       begin
@@ -1604,8 +1611,8 @@ begin
       '  PrintLn(borrow buf);'
   else if C = 'E0384' then
     Result :=
-      'E0384: Cannot Mutate Immutable Binding (`let`)' + LineEnding + LineEnding +
-      'Bindings declared with `let` cannot be reassigned or passed with `mut borrow`. Declare the variable with `var` if mutation is intended.' + LineEnding + LineEnding +
+      'E0384: Cannot Mutate Immutable Binding (`let`) or `ReadOnlySpan<T>`' + LineEnding + LineEnding +
+      'Bindings declared with `let` and elements viewed through `ReadOnlySpan<T>` or `CStr` cannot be mutated. Use `var` or a mutable `Span<T>` if mutation is intended.' + LineEnding + LineEnding +
       'Failing example:' + LineEnding +
       '  let count: Int32 = 1;' + LineEnding +
       '  count := 2; // E0384!' + LineEnding + LineEnding +

@@ -560,7 +560,7 @@ begin
   if Depth > 12 then Exit(False);
   T := ResolveAliasType(Trim(AType));
   if T = '' then Exit(False);
-  if (Pos('Span<', T) = 1) or (T = 'Pointer') or (T = 'CStr') or (Pos('^', T) = 1) then
+  if (Pos('Span<', T) = 1) or (Pos('ReadOnlySpan<', T) = 1) or (T = 'Pointer') or (T = 'CStr') or (Pos('^', T) = 1) then
     Exit(True);
   if (Pos('Option<', T) = 1) and (T[Length(T)] = '>') then
     Exit(TypeContainsViewOrPtr(Copy(T, 8, Length(T) - 8), Depth + 1));
@@ -673,6 +673,17 @@ begin
     end;
     Exit('');
   end;
+  if Expr is TASTRecordWithExpr then
+  begin
+    Result := GetExprLocalBorrowOrigin(TASTRecordWithExpr(Expr).BaseExpr);
+    if Result <> '' then Exit;
+    for I := 0 to TASTRecordWithExpr(Expr).FieldExprs.Count - 1 do
+    begin
+      Result := GetExprLocalBorrowOrigin(TASTExpr(TASTRecordWithExpr(Expr).FieldExprs[I]));
+      if Result <> '' then Exit;
+    end;
+    Exit('');
+  end;
   if Expr is TASTSetLiteralExpr then
   begin
     for I := 0 to TASTSetLiteralExpr(Expr).Elements.Count - 1 do
@@ -686,6 +697,7 @@ begin
   begin
     Call := TASTCallExpr(Expr);
     if (SameText(Call.Callee, 'SpanFromArray') or SameText(Call.Callee, 'AsSpan') or
+        SameText(Call.Callee, 'AsReadOnlySpan') or SameText(Call.Callee, 'AsBytes') or
         SameText(Call.Callee, 'StringAsCStr')) and (Call.Args.Count >= 1) then
       Exit(GetStorageLocalOrigin(TASTCallArg(Call.Args[0]).Expr));
     if (SameText(Call.Callee, 'SubSpan') or SameText(Call.Callee, 'SpanFromPtr')) and
@@ -933,7 +945,7 @@ begin
      (T = 'CLong') or (T = 'CULong') or
      (T = 'Float32') or (T = 'Float64') or (T = 'Bool') or (T = 'Char') or
      (T = 'Pointer') or (T = 'CStr') or (Pos('^', T) = 1) or (Pos('fn(', T) = 1) or
-     (Pos('cfn(', T) = 1) or (Pos('Span<', T) = 1) or (Pos('Slice<', T) = 1) or
+     (Pos('cfn(', T) = 1) or (Pos('Span<', T) = 1) or (Pos('ReadOnlySpan<', T) = 1) or (Pos('Slice<', T) = 1) or
      (T = 'IntLiteral') or (T = 'FloatLiteral') then
     Exit(True);
 
@@ -1401,6 +1413,13 @@ begin
   begin
     for I := 0 to TASTTupleLiteralExpr(Expr).Elements.Count - 1 do
       CheckExpr(TASTExpr(TASTTupleLiteralExpr(Expr).Elements[I]), accRead);
+    Exit;
+  end;
+  if Expr is TASTRecordWithExpr then
+  begin
+    CheckExpr(TASTRecordWithExpr(Expr).BaseExpr, accRead);
+    for I := 0 to TASTRecordWithExpr(Expr).FieldExprs.Count - 1 do
+      CheckExpr(TASTExpr(TASTRecordWithExpr(Expr).FieldExprs[I]), accRead);
     Exit;
   end;
 

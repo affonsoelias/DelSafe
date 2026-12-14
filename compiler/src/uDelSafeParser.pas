@@ -1839,7 +1839,13 @@ begin
   IsProc := Match(tokProcedure);
   if not IsProc then
     Expect(tokFunction, 'Expected "function" or "procedure"');
-  FuncName := Expect(tokIdentifier, 'Expected routine name').Value;
+  if Check(tokMap) then
+  begin
+    FuncName := FCurTok.Value;
+    Advance;
+  end
+  else
+    FuncName := Expect(tokIdentifier, 'Expected routine name').Value;
 
   Result := TASTFunction.Create(FLine, FCol, FuncName, '');
   Result.IsProcedure := IsProc;
@@ -2028,7 +2034,13 @@ begin
     end;
     Result.EndLine := FCurTok.Line;
     Expect(tokEnd, Format('Expected "end %s;" to close routine', [FuncName]));
-    CloseName := Expect(tokIdentifier, Format('Expected name "%s" after "end"', [FuncName])).Value;
+    if Check(tokMap) then
+    begin
+      CloseName := FCurTok.Value;
+      Advance;
+    end
+    else
+      CloseName := Expect(tokIdentifier, Format('Expected name "%s" after "end"', [FuncName])).Value;
     if not SameText(CloseName, FuncName) then
       raise EDelSafeParserError.Create(Format('Mismatched closing name: expected "end %s;", but found "end %s"', [FuncName, CloseName]), FCurTok.Line, FCurTok.Col);
     Expect(tokSemicolon, Format('Expected ";" after "end %s"', [FuncName]));
@@ -2871,9 +2883,10 @@ end;
 
 function TDelSafeParser.ParsePrimaryExpr: TASTExpr;
 var
-  Id, PartA, PartB, FloatVal, PName, PType, CloseKw: string;
+  Id, PartA, PartB, FloatVal, PName, PType, CloseKw, FieldNameW: string;
   Line, Col, DotPos, I, PLine, PCol: Integer;
   CallExpr: TASTCallExpr;
+  RWExpr: TASTRecordWithExpr;
   ArgExpr, CondExpr, ThenExpr, ElseExpr: TASTExpr;
   IdxExpr: TASTIndexExpr;
   TupExpr: TASTTupleLiteralExpr;
@@ -3079,9 +3092,10 @@ begin
       Result := ArgExpr;
     end;
   end
-  else if Check(tokIdentifier) then
+  else if Check(tokIdentifier) or (Check(tokMap) and (FPeekTok.Kind in [tokLParen, tokLess])) then
   begin
-    Id := Expect(tokIdentifier).Value;
+    Id := FCurTok.Value;
+    Advance;
     GenArgs := TStringList.Create;
     try
       TryGenOk := False;
@@ -3128,10 +3142,34 @@ begin
   else
     raise EDelSafeParserError.Create(Format('Unexpected expression: "%s"', [FCurTok.Value]), Line, Col);
 
-  // Postfix access on any primary expression: member, tuple .N, UFCS, indexing [i], dereference ^, propagation ?, or chained call (args)
-  while Check(tokDot) or Check(tokLBracket) or Check(tokCaret) or Check(tokQuestion) or Check(tokLParen) do
+  // Postfix access on any primary expression: member, tuple .N, UFCS, indexing [i], dereference ^, propagation ?, chained call (args), or record with (...)
+  while Check(tokDot) or Check(tokLBracket) or Check(tokCaret) or Check(tokQuestion) or Check(tokLParen) or
+        (Check(tokWith) and (FPeekTok.Kind = tokLParen)) do
   begin
-    if Check(tokQuestion) then
+    if Check(tokWith) and (FPeekTok.Kind = tokLParen) then
+    begin
+      Advance; // consume 'with'
+      Advance; // consume '('
+      if Check(tokRParen) then
+        raise EDelSafeParserError.Create('Expected at least one "field: value" override inside "with (...)"', FCurTok.Line, FCurTok.Col);
+      RWExpr := TASTRecordWithExpr.Create(Line, Col, Result);
+      try
+        repeat
+          if Check(tokRParen) then Break;
+          FieldNameW := Expect(tokIdentifier, 'Expected field name inside "with (...)"').Value;
+          Expect(tokColon, 'Expected ":" after field name in "with (...)"');
+          RWExpr.FieldNames.Add(FieldNameW);
+          RWExpr.FieldExprs.Add(ParseExpr);
+        until not Match(tokComma);
+        Expect(tokRParen, 'Expected ")" to close "with (...)"');
+      except
+        RWExpr.BaseExpr := nil; // keep original AST valid if error unwinds
+        RWExpr.Free;
+        raise;
+      end;
+      Result := RWExpr;
+    end
+    else if Check(tokQuestion) then
     begin
       Result := TASTUnaryExpr.Create(FCurTok.Line, FCurTok.Col, '?', Result);
       Advance;
@@ -3168,7 +3206,13 @@ begin
       end
       else
       begin
-        Id := Expect(tokIdentifier, 'Expected identifier after "."').Value;
+        if Check(tokMap) then
+        begin
+          Id := FCurTok.Value;
+          Advance;
+        end
+        else
+          Id := Expect(tokIdentifier, 'Expected identifier after "."').Value;
         GenArgs := TStringList.Create;
         try
           TryGenOk := False;

@@ -1,0 +1,13 @@
+// expect-error: E0384
+module readonly_span_mutate_fail;
+
+program Main;
+var
+    arr: array[2] of Int32;
+    ro: ReadOnlySpan<Int32>;
+begin
+    arr[0] := 1;
+    arr[1] := 2;
+    ro := AsReadOnlySpan(borrow arr);
+    ro[0] := 99;
+end readonly_span_mutate_fail.

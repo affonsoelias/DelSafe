@@ -31,6 +31,18 @@ function IsSorted<T>(borrow items: array of T) return Bool;
 function IsSortedSpan<T>(s: Span<T>) return Bool;
 procedure Reverse<T>(mut borrow items: array of T);
 procedure ReverseSpan<T>(s: Span<T>);
+function Filter<T>(borrow items: array of T; pred: function(T) return Bool) return array of T;
+function Map<T, U>(borrow items: array of T; f: function(T) return U) return array of U;
+function Find<T>(borrow items: array of T; pred: function(T) return Bool) return Option<T>;
+function Any<T>(borrow items: array of T; pred: function(T) return Bool) return Bool;
+function All<T>(borrow items: array of T; pred: function(T) return Bool) return Bool;
+function Fold<T, Acc>(borrow items: array of T; init: Acc; f: function(Acc, T) return Acc) return Acc;
+function FilterSpan<T>(s: ReadOnlySpan<T>; pred: function(T) return Bool) return array of T;
+function MapSpan<T, U>(s: ReadOnlySpan<T>; f: function(T) return U) return array of U;
+function FindSpan<T>(s: ReadOnlySpan<T>; pred: function(T) return Bool) return Option<T>;
+function AnySpan<T>(s: ReadOnlySpan<T>; pred: function(T) return Bool) return Bool;
+function AllSpan<T>(s: ReadOnlySpan<T>; pred: function(T) return Bool) return Bool;
+function FoldSpan<T, Acc>(s: ReadOnlySpan<T>; init: Acc; f: function(Acc, T) return Acc) return Acc;
 
 implementation
 
@@ -426,5 +438,185 @@ begin
         right := right - 1;
     end while;
 end ReverseSpan;
+
+function Filter<T>(borrow items: array of T; pred: function(T) return Bool) return array of T is
+var
+    i, n: Int32;
+    res: array of T;
+begin
+    n := Int32(Length(borrow items));
+    i := 0;
+    while i < n do
+        if pred(items[i]) then
+            res.Push(items[i]);
+        end if;
+        i := i + 1;
+    end while;
+    return res;
+end Filter;
+
+function Map<T, U>(borrow items: array of T; f: function(T) return U) return array of U is
+var
+    i, n: Int32;
+    res: array of U;
+begin
+    n := Int32(Length(borrow items));
+    SetLength(res, n);
+    i := 0;
+    while i < n do
+        res[i] := f(items[i]);
+        i := i + 1;
+    end while;
+    return res;
+end Map;
+
+function Find<T>(borrow items: array of T; pred: function(T) return Bool) return Option<T> is
+var
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow items));
+    i := 0;
+    while i < n do
+        if pred(items[i]) then
+            return Some(items[i]);
+        end if;
+        i := i + 1;
+    end while;
+    return None;
+end Find;
+
+function Any<T>(borrow items: array of T; pred: function(T) return Bool) return Bool is
+var
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow items));
+    i := 0;
+    while i < n do
+        if pred(items[i]) then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end Any;
+
+function All<T>(borrow items: array of T; pred: function(T) return Bool) return Bool is
+var
+    i, n: Int32;
+begin
+    n := Int32(Length(borrow items));
+    i := 0;
+    while i < n do
+        if not pred(items[i]) then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end All;
+
+function Fold<T, Acc>(borrow items: array of T; init: Acc; f: function(Acc, T) return Acc) return Acc is
+var
+    i, n: Int32;
+    acc: Acc := init;
+begin
+    n := Int32(Length(borrow items));
+    i := 0;
+    while i < n do
+        acc := f(acc, items[i]);
+        i := i + 1;
+    end while;
+    return acc;
+end Fold;
+
+function FilterSpan<T>(s: ReadOnlySpan<T>; pred: function(T) return Bool) return array of T is
+var
+    i, n: Int32;
+    res: array of T;
+begin
+    n := Int32(s.len);
+    i := 0;
+    while i < n do
+        if pred(s[i]) then
+            res.Push(s[i]);
+        end if;
+        i := i + 1;
+    end while;
+    return res;
+end FilterSpan;
+
+function MapSpan<T, U>(s: ReadOnlySpan<T>; f: function(T) return U) return array of U is
+var
+    i, n: Int32;
+    res: array of U;
+begin
+    n := Int32(s.len);
+    SetLength(res, n);
+    i := 0;
+    while i < n do
+        res[i] := f(s[i]);
+        i := i + 1;
+    end while;
+    return res;
+end MapSpan;
+
+function FindSpan<T>(s: ReadOnlySpan<T>; pred: function(T) return Bool) return Option<T> is
+var
+    i, n: Int32;
+begin
+    n := Int32(s.len);
+    i := 0;
+    while i < n do
+        if pred(s[i]) then
+            return Some(s[i]);
+        end if;
+        i := i + 1;
+    end while;
+    return None;
+end FindSpan;
+
+function AnySpan<T>(s: ReadOnlySpan<T>; pred: function(T) return Bool) return Bool is
+var
+    i, n: Int32;
+begin
+    n := Int32(s.len);
+    i := 0;
+    while i < n do
+        if pred(s[i]) then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end AnySpan;
+
+function AllSpan<T>(s: ReadOnlySpan<T>; pred: function(T) return Bool) return Bool is
+var
+    i, n: Int32;
+begin
+    n := Int32(s.len);
+    i := 0;
+    while i < n do
+        if not pred(s[i]) then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end AllSpan;
+
+function FoldSpan<T, Acc>(s: ReadOnlySpan<T>; init: Acc; f: function(Acc, T) return Acc) return Acc is
+var
+    i, n: Int32;
+    acc: Acc := init;
+begin
+    n := Int32(s.len);
+    i := 0;
+    while i < n do
+        acc := f(acc, s[i]);
+        i := i + 1;
+    end while;
+    return acc;
+end FoldSpan;
 
 end Collections.

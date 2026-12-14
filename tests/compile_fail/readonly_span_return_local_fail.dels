@@ -1,0 +1,19 @@
+// expect-error: E0310
+module readonly_span_return_local_fail;
+
+function BadView() return ReadOnlySpan<Int32> is
+var
+    buf: array[2] of Int32;
+begin
+    buf[0] := 10;
+    buf[1] := 20;
+    return AsReadOnlySpan(borrow buf);
+end BadView;
+
+program Main;
+var
+    ro: ReadOnlySpan<Int32>;
+begin
+    ro := BadView();
+    PrintLn("%d", ro.len);
+end readonly_span_return_local_fail.
