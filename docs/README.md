@@ -28,10 +28,10 @@ Practical manuals for writing, building, and maintaining applications in DelSafe
 - **[Beginner's Guide](user-guide/BEGINNERS_GUIDE.md):** Environment requirements (Free Pascal, MSYS2/GCC, Clang, `vcpkg`, Zig `zig cc` for cross-compilation, `pkg-config`), quickstart, `delsafec --doctor`, `delsafec config`, and creating projects with `delsafec new`.
 - **[Syntax Cheatsheet](user-guide/SYNTAX_CHEATSHEET.md):** Concise reference for `program Main;`, `interface`/`implementation` Units, mandatory typed `end` closers, `distinct type`, `ReadOnlySpan<T>`, `record with (...)`, `errdefer`, `packed record` bitfields, and `asm ... end asm;`.
 - **[Standard Library & Intrinsics](user-guide/STANDARD_LIBRARY.md):** Complete reference of all 22 `std/*.dels` modules (`Bytes`, `Cli`, `Collections`, `Crypto`, `DateTime`, `Env`, `FS`, `HTTP`, `IO`, `JSON`, `Log`, `Math`, `Net`, `Path`, `Process`, `Random`, `Strings`, `Sync`, `Testing`, `Time`, `Url`, `UTF8`) and built-in intrinsics (including UFCS helpers `Filter`/`Map`/`Find`/`Any`/`All`/`Fold` and overflow arithmetic).
-- **[CLI Reference Manual](user-guide/CLI_GUIDE.md):** Complete reference of all `delsafec` compiler commands (`new`, `build`, `run`, `test`, `fuzz`, `bench`, `profile`, `lint`, `fix`, `fmt`, `doc`, `emit`, `emit-header`, `bindgen`, `config`, `upgrade`, `channel`, `--explain`, `--overflow-checks`, `--debug`, `--no-line-directives`, `--sanitize`, `--diff`, and cross-compilation flags).
+- **[CLI Reference Manual](user-guide/CLI_GUIDE.md):** Complete reference of all `delsafec` compiler commands (`new`, `build`, `run`, `test`, `fuzz`, `bench`, `profile`, `verify`, `lint`, `fix`, `fmt`, `doc`, `emit`, `emit-header`, `bindgen`, `config`, `upgrade`, `channel`, `--explain`, `--overflow-checks`, `--debug`, `--no-line-directives`, `--sanitize`, `--diff`, and cross-compilation flags).
 - **[Cross-Compilation Guide (`Windows -> Linux x86_64 / aarch64`)](user-guide/CROSS_COMPILATION.md):** First-class cross-compilation with `--os`, `--arch`, `--target-triple`, `--libc=musl|gnu`, `--static`, `delsafe.json` `targets[]`, `@cfg(os/arch)`, and `zig cc` / Clang+`ld.lld` / Docker drivers.
 - **[Debugging Guide (DWARF & `#line`)](user-guide/DEBUGGING.md):** Native GDB, LLDB, and VS Code debugging with `--debug`/`-g`, C99 `#line` `.dels` source maps, Free Pascal `-gw -gl`, and ready-to-use `.vscode/launch.json` + `.vscode/tasks.json` recipes.
-- **[Package Manager](user-guide/PACKAGE_MANAGEMENT.md):** Managing Registry (`delsafec new --lib`, `delsafec pkg publish`, `verify-registry-pr.yml`), Git, local, and native (`add-sys` via MSYS2/`vcpkg`, `add-fpc` including `.lpk`/Boss packages) dependencies, `sha256` `delsafe.lock` digests, and security audits.
+- **[Package Manager](user-guide/PACKAGE_MANAGEMENT.md):** Managing Registry (`delsafec new --lib`, `delsafec pkg publish`, `verify-registry-pr.yml`, official `delsafe-sqlite`/`delsafe-jwt`/`delsafe-dotenv` packages), Git, local, and native (`add-sys` via MSYS2/`vcpkg`, `add-fpc` including `.lpk`/Boss packages) dependencies, `sha256` `delsafe.lock` digests, and security audits.
 - **[Ownership & Borrowing Concepts](user-guide/OWNERSHIP_AND_BORROWING.md):** Practical guide to `take`, `borrow`, `mut borrow`, disjoint field borrows, `Box<T>`, and RAII `Drop`.
 
 ---
@@ -49,8 +49,9 @@ Formal specifications and compiler architecture:
 ---
 
 ### 6. [Roadmap & Planning](planning/)
-Project evolution, milestones, and design records:
+Project evolution, milestones, and release readiness records:
 - **[Development Roadmap](planning/DEVELOPMENT_ROADMAP.md):** Complete project phase history and future ecosystem milestones.
+- **[`v0.6.0` Release Readiness & Stability Evaluation](planning/V0_6_0_RELEASE_READINESS.md):** Pre-release verification matrix, bare-metal **Kernel Safira** validation, ecosystem audit, and release checklist.
 
 ---
 

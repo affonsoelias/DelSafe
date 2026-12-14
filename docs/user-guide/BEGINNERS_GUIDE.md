@@ -4,7 +4,23 @@ Welcome to **DelSafe**! This guide helps you configure your development environm
 
 ---
 
-## 1. System Requirements
+## 1. Quick Install (Pre-Built `v0.6.0` Binaries) & Prerequisites
+
+### Pre-Built Installers (Recommended)
+
+- **Windows (PowerShell):**
+  ```powershell
+  irm https://raw.githubusercontent.com/affonsoelias/delsafe/main/scripts/install.ps1 | iex
+  # Or via WinGet manifests (packaging/winget/): winget install AffonsoElias.DelSafe
+  ```
+- **Linux / macOS:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/affonsoelias/delsafe/main/scripts/install.sh | bash
+  # Pass --add-to-path to update your shell profile automatically (or use packaging/homebrew/delsafe.rb)
+  ```
+- **VS Code / Antigravity IDE Extension (`v1.1.0`):** Install `editors/vscode/` (`delsafe-lang`) for TextMate syntax highlighting, formatting, snippets, and live `delsafec --lsp` diagnostics.
+
+### Native Backend Prerequisites
 
 The official DelSafe compiler (`delsafec`) generates native code through highly optimized backends:
 
@@ -96,6 +112,11 @@ The compiler parses the syntax, checks types and memory ownership, generates int
 To run it:
 ```bash
 ./bin/my_first_app.exe
+```
+
+To compile and run immediately in one command:
+```bash
+./bin/delsafec my_first_app.dels --run
 ```
 
 To compile using the **C99 Backend** (via GCC) — optionally adding `--debug` for DWARF `.dels` source maps:

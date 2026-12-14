@@ -694,7 +694,7 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 83: High-Assurance Safety & Static Verification (`v0.6.0` Target) (Done)
+### ✅ Phase 83: High-Assurance Safety & Static Verification (`v0.6.0` Target) (Done)
 
 > **Goal**: Close the remaining safety gap toward Rust and Ada/SPARK through purely compile-time and codegen-level hardening — **with zero ABI changes** to Tier 1/2/3 boundaries.
 
@@ -778,16 +778,22 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
 
 ## 🔭 Post-`v0.6.0` Expansion Directions (Optional / Non-Blocking)
 
-### Safety Tooling (Zero Syntax Complexity)
+### 🔄 Phase 86: Optional Formal Verification & Safety Tooling (`Post-v0.6.0`, Zero Syntax Complexity) (In Progress)
 
 > **Design Boundary**: DelSafe intentionally excludes Rust-style explicit lifetime parameters (`'a`/`'b`/`'static`), `Pin`/`Unpin`, and dependent types to preserve low cognitive load and Pascal/Ada readability. Future safety investments stay **invisible or opt-in** with zero syntax burden and zero ABI impact:
 
-- [x] **Optional Formal Contract Verifier (`delsafec verify` / SMT-Z3)**: Opt-in verification command (`compiler/src/uDelSafeVerify.pas`, `delsafec verify` / `--verify`) exporting existing `contract require` / `contract ensure` clauses and subrange bounds to an external SMT solver (Z3 / cvc5, Ada/SPARK-inspired) to mathematically prove critical functions and report counterexamples without adding syntax complexity for everyday code.
-- [ ] **Internal Borrow Provenance Refinements (Zero `'a` Annotations)**: Continually refine internal compiler provenance inference (and at most lightweight opt-in attributes like `@noescape` if real-world usage in **Kernel Safira** warrants it) without exposing explicit lifetime syntax to users.
+- [x] **86.1 Optional Formal Contract Verifier (`delsafec verify` / SMT-Z3 & cvc5)**:
+  - Opt-in verification command (`compiler/src/uDelSafeVerify.pas`, `delsafec verify` / `--verify`) exporting existing `contract require` / `contract ensure` clauses and subrange bounds to an external SMT solver (Z3 / cvc5, Ada/SPARK-inspired) to mathematically prove critical functions and report counterexamples without adding syntax complexity for everyday code.
+- [ ] **86.2 Internal Borrow Provenance Refinements (Zero `'a` Annotations)**:
+  - Continually refine internal compiler provenance inference (and at most lightweight opt-in attributes like `@noescape` if real-world usage in **Kernel Safira** warrants it) without exposing explicit lifetime syntax to users.
 
-### Standard Library & Ecosystem Strategy
+---
+
+### 📋 Phase 87: Standard Library & Ecosystem Expansion (`Post-v0.6.0`, Two-Layer Principle) (Planned)
 
 > **Two-Layer Principle**: Keep `std/` lean with universal, dependency-light primitives while scaling heavier domains through `delsafe-ecosystem` and automated `delsafec bindgen` C/Pascal interop:
 
-- [ ] **Lean Universal `std/` Additions**: `std/csv`, `std/toml` / `std/ini`, `std/regex`, `std/compress` (gzip/deflate/zip), lightweight HTTP server support in `std/http`, and monotonic clock / timers (`Instant`, `Stopwatch`, `Sleep`).
-- [ ] **Ecosystem Packages (`delsafe-ecosystem` + `bindgen`)**: Keep heavy or specialized domains (databases such as SQLite/PostgreSQL, graphics/audio such as Raylib/SDL2, image/PDF codecs, advanced TLS, and Lazarus/FCL GUI interop) as external ecosystem packages instead of bloating `std/`.
+- [ ] **87.1 Lean Universal `std/` Additions**:
+  - `std/csv`, `std/toml` / `std/ini`, `std/regex`, `std/compress` (gzip/deflate/zip), lightweight HTTP server support in `std/http`, and monotonic clock / timers (`Instant`, `Stopwatch`, `Sleep`).
+- [ ] **87.2 Ecosystem Packages (`delsafe-ecosystem` + `bindgen`)**:
+  - Keep heavy or specialized domains (databases such as SQLite/PostgreSQL, graphics/audio such as Raylib/SDL2, image/PDF codecs, advanced TLS, and Lazarus/FCL GUI interop) as external ecosystem packages instead of bloating `std/`.

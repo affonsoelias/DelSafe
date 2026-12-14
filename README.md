@@ -212,12 +212,13 @@ DelSafe uses a streamlined single-branch workflow during pre-1.0 development:
 - [BlaiseVue & Zephyr Integration](docs/technical/BLAISEVUE_AND_PASCAL_INTEGRATION.md)
 - [Test Suite Guide](tests/README.md)
 - [Roadmap & Development Plan](docs/planning/DEVELOPMENT_ROADMAP.md)
+- [`v0.6.0` Release Readiness Report](docs/planning/V0_6_0_RELEASE_READINESS.md)
 
 ---
 
 ## Ecosystem & Related Repositories
 
-- **[DelSafe Ecosystem (`affonsoelias/delsafe-ecosystem`)](https://github.com/affonsoelias/delsafe-ecosystem)** — Official package registry (`registry/index.json`) and community ecosystem index for DelSafe.
+- **[DelSafe Ecosystem (`affonsoelias/delsafe-ecosystem`)](https://github.com/affonsoelias/delsafe-ecosystem)** — Official package registry (`registry/index.json`) and reference packages (`delsafe-sqlite`, `delsafe-jwt`, `delsafe-dotenv`) for DelSafe.
 - **[BlaiseVue (`affonsoelias/BlaiseVue`)](https://github.com/affonsoelias/BlaiseVue)** — Universal Object Pascal reactive framework powered by optional DelSafe interop and the native **Zephyr** backend.
 
 ---

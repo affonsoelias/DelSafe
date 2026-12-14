@@ -26,13 +26,13 @@
 - **Identifiers:** Begin with an ASCII letter (`a-z`, `A-Z`) or underscore (`_`), followed by letters, digits (`0-9`), or underscores. Case-sensitive (`PascalCase` for types/modules, `camelCase` or `snake_case` for variables and routines).
 - **Reserved Keywords:**
   ```text
-  and, as, asm, async, await, begin, borrow, break, case, contract,
-  continue, default, defer, div, do, downto, else, end, ensure, enum,
-  except, export, extern, false, finalization, for, function, if, impl,
+  and, as, asm, async, await, begin, borrow, break, case, const, contract,
+  continue, default, defer, distinct, div, do, downto, else, end, ensure, enum,
+  errdefer, except, export, extern, false, finalization, for, function, if, impl,
   implies, import, in, initialization, interface, implementation, is,
-  let, match, mod, module, mut, nil, not, of, or, priv, procedure,
+  let, match, mod, module, mut, nil, not, of, or, out, packed, priv, procedure,
   program, pub, raise, record, repeat, require, return, set, shl, shr,
-  spawn, struct, take, then, to, trait, true, try, type, unsafe, until,
+  spawn, struct, take, then, to, trait, true, try, type, union, unsafe, until,
   var, when, while, with, xor
   ```
 

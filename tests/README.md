@@ -6,24 +6,28 @@ This directory holds the automated test suite executed by `delsafec test` across
 
 ## Directory Layout
 
+- **`tests/abi/`** — Cross-backend C-ABI layout, `@repr(C)`/`packed`/`@align`/`union`, `Span<UInt8>`, `cfn`, and lossless 64-bit `Option`/`Result` regression tests (`abi_layout_and_monads_test.dels`).
 - **`tests/language/`** — End-to-end executable language tests (`*_test.dels`) grouped by subsystem:
   - `concurrency/`, `contracts/`, `control_flow/`, `ffi/`, `memory/`, `modules_traits/`, `stdlib/`, `syntax/`, `types/`.
 - **`tests/compile_fail/`** — Negative tests (`*_fail.dels`) that must fail compilation with expected error codes/messages declared via `// expect-error: <code>`.
 - **`tests/freestanding/`** — Bare-metal `--unit --freestanding` tests (`*_test.dels` and `*_fail.dels`) executed in memory for Free Pascal and C99 (`.h` + `.c`) without requiring external cross-binutils.
 - **`tests/fixtures/`** — Shared helper units imported by tests (e.g. `import fixtures.freestanding_ports_helper;`). Because fixture filenames do not end in `_test.dels` or `_fail.dels`, they are not executed standalone.
 - **`tests/fuzz/`** — Integrated C99 parser/protocol fuzz targets (`json_parser_fuzz.dels`, `http_parser_fuzz.dels`) and deterministic seed regression corpora under `tests/fuzz/corpus/`.
-- **`tests/tooling/`** — Dedicated inputs for compiler tooling workflows such as `delsafec doc`, formatting, and diagnostics.
+- **`tests/tooling/`** — Dedicated inputs for compiler tooling workflows such as `delsafec doc`, formatting, linting (`lint_clean_dirty/`), benchmarking (`benchmarks/`), and optional formal SMT contract verification (`verify/verify_ok_sample.dels`, `verify/verify_fail_sample.dels`).
 
 ---
 
 ## Running Tests
 
 ```bash
-# Run the full test suite across both Free Pascal and C99 (FPC 76/76 | C99 78/78)
+# Run the full test suite across both Free Pascal and C99 (FPC 110/110 | C99 112/112)
 delsafec test --target=all
 
-# Run Dual-Backend Differential Testing (76/76 identical | 0 diverged | 2 skipped)
+# Run Dual-Backend Differential Testing (110/110 identical | 0 diverged | 2 skipped)
 delsafec test --diff
+
+# Formally verify pure contracts and bounds via external SMT solver (Z3 / cvc5)
+delsafec verify tests/tooling/verify/verify_ok_sample.dels --solver=z3
 
 # Run the C99 test suite under UndefinedBehaviorSanitizer (or --sanitize=all on Linux/macOS)
 delsafec test --target=c --sanitize=undefined

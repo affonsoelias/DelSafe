@@ -1,4 +1,4 @@
-# DelSafe Syntax Cheatsheet (v0.5.3)
+# DelSafe Syntax Cheatsheet (v0.6.0)
 
 A concise, authoritative reference of DelSafe's modern syntax, mandatory typed closers, ownership rules, and low-level constructs.
 

@@ -230,6 +230,19 @@ Before publishing, `delsafec pkg publish` validates:
 **Ecosystem CI Verification:**
 PRs submitted to `delsafe-ecosystem` are automatically verified on Linux and Windows using [`scripts/verify_registry_entry.py`](../../scripts/verify_registry_entry.py) (supporting `--repo-override <url>=<local_path>` for local offline verification) and [`.github/workflows/verify-registry-pr.yml`](../ecosystem/verify-registry-pr.yml) (schema validation, tag clone / tarball extraction, bit-for-bit canonical LF-normalized SHA-256 verification, `--check-only`, and `delsafec test --target=all`).
 
+### Official Reference Packages (`delsafe-ecosystem`)
+
+Three reference libraries validate the full authoring, monorepo tagging (`<name>-v<version>`), SHA-256 checksum, and `verify-registry-pr.yml` pipeline:
+- **`delsafe-sqlite` (`0.1.0`)**: Safe C FFI `sqlite3` driver and prepared statements (`"system_libs": ["sqlite3"]` with automatic DLL bundling on Windows).
+- **`delsafe-jwt` (`0.1.0`)**: RFC 7519 HS256 JWT claims builder, 64-bit timestamp parser, and constant-time verifier.
+- **`delsafe-dotenv` (`0.1.0`)**: Lightweight `.env` parser and environment loader (`DotEnv*` prefix-safe exports).
+
+```bash
+delsafec pkg add delsafe-sqlite
+delsafec pkg add delsafe-jwt
+delsafec pkg add delsafe-dotenv
+```
+
 ---
 
 ## 5. Multi-Package Workspaces

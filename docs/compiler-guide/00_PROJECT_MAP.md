@@ -8,12 +8,13 @@
 
 | Path | What Lives Here |
 | :--- | :--- |
-| [`compiler/`](../../compiler/) | The compiler itself: `delsafec.lpr` (entry point & CLI) and all 30 units in `compiler/src/*.pas`. Compiled using Free Pascal (`fpc`). |
+| [`compiler/`](../../compiler/) | The compiler itself: `delsafec.lpr` (entry point & CLI) and all 31 units in `compiler/src/*.pas`. Compiled using Free Pascal (`fpc`). |
 | [`std/`](../../std/) | The 22 standard library modules written *in DelSafe* (`path.dels`, `env.dels`, `url.dels`, `random.dels`, `collections.dels`, `bytes.dels`, `crypto.dels`, `fs.dels`, `http.dels`, `json.dels`, `sync.dels`, etc.). |
 | [`tests/`](../../tests/) | Automated tests: `abi/`, `language/` (feature tests), `compile_fail/` (`// expect-error: E0xxx`), `freestanding/` (bare-metal checks), `fuzz/`, `fixtures/`, and `tooling/`. |
 | [`docs/`](../README.md) | All documentation: `GLOSSARY.md`, `course/` (`00`–`14`), `compiler-guide/` (`00`–`06`), `user-guide/`, `technical/`, and `planning/`. |
-| [`editors/`](../../editors/vscode/) | Official VS Code extension (`extension.js`, TextMate grammar in `syntaxes/`, snippets, `.vsix` package) connecting directly to `delsafec lsp`. |
-| [`scripts/`](../../scripts/) | Installers (`install.ps1`, `install.sh`), release packagers (`package_release.ps1`/`.sh`), and registry PR verifier (`verify_registry_entry.py`). |
+| [`editors/`](../../editors/vscode/) | Official VS Code extension `v1.1.0` (`extension.js`, TextMate grammar in `syntaxes/`, snippets, `.vsix` package) connecting directly to `delsafec lsp`. |
+| [`packaging/`](../../packaging/) | Distribution package manifests: WinGet `1.6.0` templates (`packaging/winget/`) and multi-OS Homebrew formula (`packaging/homebrew/delsafe.rb`). |
+| [`scripts/`](../../scripts/) | Installers (`install.ps1`, `install.sh`), release packagers (`package_release.ps1`/`.sh`), WinGet manifest generator (`generate_winget_manifest.ps1`), and registry PR verifier (`verify_registry_entry.py`). |
 | [`examples/`](../../examples/) | Standalone sample `.dels` programs (systems, inline assembly, stdlib demos). |
 | `build.ps1` / `build.bat` / `build.sh` | Root scripts that build `bin/delsafec` using FPC and run `--doctor` + the test suite. |
 | `bin/` & `generated/` | Build outputs: compiled `delsafec` binary plus generated `.pas` / `.c` / `.h` intermediate files. |
@@ -28,7 +29,7 @@ The compiler is written in clean Object Pascal (`{$mode objfpc}{$H+}`) with zero
 
 | File | Approx. Size | Role in Plain English |
 | :--- | :--- | :--- |
-| `compiler/delsafec.lpr` | ~6,080 lines | Parses CLI flags (`build`, `run`, `test`, `lsp`, `emit`, `--explain`, `config`, etc.) and orchestrates the full compiler pipeline. |
+| `compiler/delsafec.lpr` | ~6,200 lines | Parses CLI flags (`build`, `run`, `test`, `lsp`, `emit`, `--explain`, `config`, `verify`, etc.) and orchestrates the full compiler pipeline. |
 
 ### Stage A: Frontend — Turning Text into an AST (6 units)
 
@@ -64,7 +65,7 @@ The compiler is written in clean Object Pascal (`{$mode objfpc}{$H+}`) with zero
 | `uDelSafeConfig.pas` | Reads/writes global (`~/.delsafe/config.json`) and project (`delsafe.json`) settings (`delsafec config`, release channels, toolchain overrides). |
 | `uDelSafeIncremental.pas` | Caches SHA-256 hashes of `.dels` dependencies and build flags in `.delsafe/cache/build/` to skip unchanged recompilations. |
 
-### Stage D: Tooling & Ecosystem (11 units)
+### Stage D: Tooling & Ecosystem (12 units)
 
 | Unit (`compiler/src/`) | Role in Plain English |
 | :--- | :--- |
