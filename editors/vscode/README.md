@@ -15,18 +15,20 @@ This extension adds full first-class support for the **DelSafe** programming lan
    - **Go to Definition (`F12`) & Find All References (`Shift + F12`)**: Cross-module navigation via `TASTModule.ModuleFiles`, workspace-wide reference search, and routine-scoped local variable reference lookup.
    - **Inlay Hints, Signature Help & Semantic Tokens**: Inferred `: Type` variable hints, `borrow`/`take`/`mut borrow` parameter cues (UFCS-aware), live `(` / `,` parameter signature help, and compiler-backed semantic token highlighting (`16` token types / `4` modifiers).
    - **Workspace Symbol Search (`Ctrl + T`)**: Fast project-wide symbol jump across both open and unopened `.dels` workspace files.
-2. **Full Syntax Highlighting (TextMate Grammar `v1.0.1`):**
+2. **Full Syntax Highlighting (TextMate Grammar `v1.1.0`):**
    - Distinct block highlighting separating `begin` / outer `end` (yellow `#FFD700`) from inner typed `end` closers (red `#F44747`), with scoped `()`/`[]` bracket pair matching.
-   - Dedicated highlighting for ownership modifiers (`borrow`, `take`, `mut`).
-   - Built-in highlighting for monads (`Result`, `Option`, `Ok`, `Err`, `Some`, `None`).
+   - Dedicated highlighting for ownership modifiers (`borrow`, `take`, `mut`, `out`), attributes (`@cfg`, `@repr`, `@align`, `@must_use`, `@derive`, ...), `distinct`, `errdefer`, and `async`/`await`/`spawn`.
+   - Built-in highlighting for systems/C-ABI types (`ISize`, `USize`, `CStr`, `CChar`..`CULong`, `Pointer`) and monads/views (`Result`, `Option`, `Span`, `ReadOnlySpan`, `Box`, `Task`, `Channel`, `Mutex`).
 3. **Smart Snippets:**
    - Generate modules, functions with contracts, records, algebraic enums, and exhaustive `match` blocks cleanly with `Tab`.
 4. **Built-In Commands:**
    - `DelSafe: Format Document (Shift+Alt+F)`.
+   - `DelSafe: Run Project Tests (All Backends)` (`delsafec test --target=all`).
+   - `DelSafe: Auto-Fix Current File` (`delsafec fix`).
+   - `DelSafe: Verify Contracts (SMT / Z3)` (`delsafec verify`).
    - `DelSafe: Compile Current File (Pascal Backend)`.
    - `DelSafe: Compile Current File (C99 / GCC Backend)`.
-   - `DelSafe: Build Project (Build)`.
-   - `DelSafe: Run Project (Run)`.
+   - `DelSafe: Build Project (Build)` & `DelSafe: Run Project (Run)`.
 
 ---
 
@@ -54,8 +56,8 @@ If you have npm's `vsce` tool installed:
 
 ```bash
 cd editors/vscode
-npx @vscode/vsce package
-code --install-extension delsafe-lang-1.0.1.vsix
+npx @vscode/vsce package --no-dependencies
+code --install-extension delsafe-lang-1.1.0.vsix
 ```
 
 ---

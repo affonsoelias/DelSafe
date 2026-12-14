@@ -49,10 +49,19 @@ jobs:
       - name: Build, test, and verify CLI on Linux / macOS
         if: runner.os != 'Windows'
         run: |
-          chmod +x build.sh
+          chmod +x build.sh scripts/package_release.sh scripts/install.sh
           ./build.sh
           ./bin/delsafec --version
           ./bin/delsafec --doctor
+          ./bin/delsafec test --target=all
+          ./bin/delsafec test --diff
+          DIST_TMP=$(mktemp -d)
+          HOME_TMP=$(mktemp -d)
+          ./scripts/package_release.sh --out-dir="$DIST_TMP" --skip-build
+          ARCHIVE_PATH=$(find "$DIST_TMP" -maxdepth 1 -name '*.tar.gz' | head -n 1)
+          ./scripts/install.sh --local-archive="$ARCHIVE_PATH" --install-root="$HOME_TMP" --no-path-hint
+          "$HOME_TMP/bin/delsafec" --version
+          rm -rf "$DIST_TMP" "$HOME_TMP"
           TMP_HOME=$(mktemp -d)
           HOME="$TMP_HOME" ./bin/delsafec channel | grep -q "stable"
           HOME="$TMP_HOME" ./bin/delsafec channel nightly
@@ -73,6 +82,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\bin\delsafec.exe --doctor
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\bin\delsafec.exe test --target=all
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\bin\delsafec.exe test --diff
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pkgTmp = Join-Path $env:TEMP ("delsafe_ci_pkg_" + [guid]::NewGuid().ToString("N"))
+          try {
+            $distTmp = Join-Path $pkgTmp "dist"
+            $instTmp = Join-Path $pkgTmp "install"
+            powershell -ExecutionPolicy Bypass -File scripts/package_release.ps1 -OutDir $distTmp -SkipBuild
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $zipObj = Get-ChildItem -Path $distTmp -Filter "*.zip" | Select-Object -First 1
+            if (-not $zipObj) { exit 1 }
+            powershell -ExecutionPolicy Bypass -File scripts/install.ps1 -LocalArchive $zipObj.FullName -InstallRoot $instTmp -NoPathUpdate
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -Recurse -Force $pkgTmp -ErrorAction SilentlyContinue
+          }
           $tmpHome = Join-Path $env:TEMP ("delsafe_ci_home_" + [guid]::NewGuid().ToString("N"))
           New-Item -ItemType Directory -Path $tmpHome | Out-Null
           $oldProfile = $env:USERPROFILE

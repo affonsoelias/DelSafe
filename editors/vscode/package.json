@@ -1,9 +1,23 @@
 {
   "name": "delsafe-lang",
   "displayName": "DelSafe Programming Language",
-  "description": "Official stable support (v1.0.1) for the DelSafe language (.dels): syntax highlighting, canonical formatting (Shift+Alt+F), safe refactoring (F2), Borrow Checker quick-fixes, snippets, and native LSP with instant diagnostics.",
-  "version": "1.0.1",
+  "description": "Official support (v1.1.0) for the DelSafe language (.dels): syntax highlighting, canonical formatting, refactoring, Borrow Checker quick-fixes, SMT contract verification, and native LSP diagnostics.",
+  "version": "1.1.0",
   "publisher": "delsafe-lang",
+  "license": "MIT",
+  "homepage": "https://github.com/affonsoelias/DelSafe#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/affonsoelias/DelSafe.git"
+  },
+  "bugs": {
+    "url": "https://github.com/affonsoelias/DelSafe/issues"
+  },
+  "qna": "marketplace",
+  "galleryBanner": {
+    "color": "#1E1E2E",
+    "theme": "dark"
+  },
   "engines": {
     "vscode": "^1.75.0"
   },
@@ -24,7 +38,10 @@
     "onLanguage:delsafe",
     "onCommand:delsafe.initProject",
     "onCommand:delsafe.buildProject",
-    "onCommand:delsafe.runProject"
+    "onCommand:delsafe.runProject",
+    "onCommand:delsafe.runTests",
+    "onCommand:delsafe.fixFile",
+    "onCommand:delsafe.verifyFile"
   ],
   "contributes": {
     "languages": [
@@ -87,6 +104,21 @@
       {
         "command": "delsafe.formatDocument",
         "title": "DelSafe: Format Document (Shift+Alt+F)",
+        "category": "DelSafe"
+      },
+      {
+        "command": "delsafe.runTests",
+        "title": "DelSafe: Run Project Tests (All Backends)",
+        "category": "DelSafe"
+      },
+      {
+        "command": "delsafe.fixFile",
+        "title": "DelSafe: Auto-Fix Current File",
+        "category": "DelSafe"
+      },
+      {
+        "command": "delsafe.verifyFile",
+        "title": "DelSafe: Verify Contracts (SMT / Z3)",
         "category": "DelSafe"
       }
     ],

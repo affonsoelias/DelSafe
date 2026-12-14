@@ -56,7 +56,7 @@ uDelSafeVerify;
 Procedure PrintBanner;
 Begin
   WriteLn('========================================================');
-  WriteLn(Format('  DelSafe Compiler (delsafec) - Version %s (Alpha) ', [DELSAFE_COMPILER_VERSION]));
+  WriteLn(Format('  DelSafe Compiler (delsafec) - Version %s', [DELSAFE_COMPILER_VERSION]));
   WriteLn('  Pascal Structure + Pascal Safety + AI-Native Design   ');
   WriteLn('========================================================');
 End;

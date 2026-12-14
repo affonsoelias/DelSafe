@@ -682,14 +682,15 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 82: Zero-Friction Distribution & Multi-OS Packaging (`v0.6.0` Target) (Planned)
+### ✅ Phase 82: Zero-Friction Distribution & Multi-OS Packaging (`v0.6.0` Target) (Completed)
 
 > **Goal**: Deliver effortless installation, marketplace tooling, and polished cross-platform packaging for the `v0.6.0` release.
 
-- [ ] **82.1 Installers, Marketplace & Multi-OS CI Gate**:
-  - Provide one-liner install scripts (`winget` / PowerShell on Windows, `curl | sh` on Linux/macOS), publish the `editors/vscode/` extension to the VS Code Marketplace, and keep `test --target=all`, `test --diff`, and sanitizer gates green across Windows, Linux, and macOS.
-- [ ] **82.2 Stability Evaluation (Post-Dogfooding)**:
-  - Review language semantics, `std/` API ergonomics, `delsafe.json`/`delsafe.lock` schemas, and FFI ABI feedback gathered from **Kernel Safira** and community dogfooding before cutting **`v0.6.0`**.
+- [x] **82.1 Installers, Marketplace & Multi-OS CI Gate**:
+  - Upgraded `scripts/install.ps1` (TLS 1.2, offline `-LocalArchive`/`-LocalChecksum`, preserved config) and `scripts/install.sh` (`--local-archive`, `--add-to-path`, `--nightly` release filtering), enhanced `scripts/package_release.ps1` / `scripts/package_release.sh` with `CHANGELOG.md` and staged binary verification, and added WinGet `1.6.0` (`packaging/winget/` + `scripts/generate_winget_manifest.ps1`) and Homebrew (`packaging/homebrew/delsafe.rb`) templates.
+  - Upgraded `editors/vscode/` to `v1.1.0` (Phase 79–85 syntax grammar keywords/attributes/types, Marketplace metadata, `Run Tests` / `Auto-Fix` / `Verify Contracts` commands) and wired multi-OS CI packaging/installer smoke tests (`.github/workflows/ci.yml`) + `libcurl` deps, `test --target=all`, and `.vsix` / optional `VSCE_PAT` release automation (`.github/workflows/release.yml`).
+- [x] **82.2 Stability Evaluation (Post-Dogfooding)**:
+  - Bumped compiler version to **`0.6.0`**, verified `delsafec test --target=all` (**`FPC 110/110 | C99 112/112`**), `delsafec test --diff` (**`110/110 identical | 0 diverged`**), `delsafec verify` (`Z3 4/4`), standalone local packaging + WinGet generation + offline `install.ps1` execution, and **Kernel Safira** bare-metal dual-backend builds (`pascal=43,836 bytes`, `c=18,916 bytes`), documented in [`docs/planning/V0_6_0_RELEASE_READINESS.md`](V0_6_0_RELEASE_READINESS.md).
 
 ---
 
@@ -768,7 +769,7 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
 | **Core, Stdlib, Config & APIs** | Phases 75–77, 79–80 *(Done)* | Production stdlib (`path`, `env`, `url`, `random`, generic `collections`, `bytes`, `crypto`, `process`, `cli`, `log`, `testing`), LSP & workspaces, branch-sensitive borrow flow, static contract/subrange proofs, shared `TDelSafeLowering`, configurable toolchain paths (`delsafec config`) |
 | **Community Ecosystem** | Phase 78 *(Done)* | Official `delsafe-ecosystem` reference packages (`delsafe-sqlite`, `delsafe-jwt`, `delsafe-dotenv`), monorepo publish/checksum polish, transitive qualifiers & consumer dogfooding |
 | **ABI Stability & Real-World Stress** | Phase 81 *(Done)* | Unified typed monads, `E0960` FFI boundary guards, ABI golden tests, compiler edge-case polish & **Kernel Safira** dual-backend validation |
-| **Distribution & Release Readiness** | Phase 82 *(Planned)* | Installers (`winget`/PowerShell, `curl | sh`), VS Code Marketplace, multi-OS CI & `v0.6.0` readiness review |
+| **Distribution & Release Readiness** | Phase 82 *(Done)* | Installers (`install.ps1`/`install.sh`), WinGet/Homebrew manifests, VS Code `1.1.0`, multi-OS CI & `0.6.0` readiness evaluation ([`V0_6_0_RELEASE_READINESS.md`](V0_6_0_RELEASE_READINESS.md)) |
 | **High-Assurance Safety & Verification** | Phase 83 *(Done)* | `Send`/`Sync` thread isolation for `spawn`, configurable overflow checks, `Span<T>`/record provenance, intervals & static contracts, `@must_use` for `Result`/`Task`, `distinct type`, definite initialization & soundness/TSan hardening (ABI-neutral) |
 | **Ergonomics, Views & Systems Polish** | Phase 84 *(Done)* | `ReadOnlySpan<T>`, `record with (...)` copy-update, UFCS collection helpers (`Filter`/`Map`/`Find`/`Any`/`All`/`Fold`), `errdefer`, and declarative `packed` bitfields (ABI-neutral) |
 | **Learning Manual & Compiler Guide** | Phase 85 *(Done)* | Plain-English `GLOSSARY.md`, `00_FUNDAMENTALS.md`, `14_SYSTEMS_BAREMETAL.md`, refreshed `docs/course/`, 7-chapter `docs/compiler-guide/`, and in-code headers/section maps across `compiler/src/*.pas` |

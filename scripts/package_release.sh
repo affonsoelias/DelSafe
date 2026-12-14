@@ -59,6 +59,8 @@ chmod +x "$STAGE_DIR/bin/delsafec"
 cp std/*.dels "$STAGE_DIR/std/"
 [[ -f README.md ]] && cp README.md "$STAGE_DIR/"
 [[ -f LICENSE ]] && cp LICENSE "$STAGE_DIR/"
+[[ -f CHANGELOG.md ]] && cp CHANGELOG.md "$STAGE_DIR/"
+"$STAGE_DIR/bin/delsafec" --version
 
 ARCHIVE_NAME="${ASSET_BASE}.tar.gz"
 ARCHIVE_PATH="${OUT_DIR}/${ARCHIVE_NAME}"

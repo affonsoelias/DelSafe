@@ -692,6 +692,40 @@ function activate(context) {
         // Command: Format Document
         vscode.commands.registerCommand('delsafe.formatDocument', () => {
             vscode.commands.executeCommand('editor.action.formatDocument');
+        }),
+
+        // Command: Run Project Tests (All Backends)
+        vscode.commands.registerCommand('delsafe.runTests', () => {
+            const compiler = getCompilerPath();
+            const term = vscode.window.createTerminal('DelSafe Tests');
+            term.show();
+            term.sendText(`"${compiler}" test --target=all`);
+        }),
+
+        // Command: Auto-Fix Current File
+        vscode.commands.registerCommand('delsafe.fixFile', () => {
+            const editor = vscode.window.activeTextEditor;
+            if (!editor) {
+                vscode.window.showWarningMessage('No DelSafe file is currently open in the editor.');
+                return;
+            }
+            const compiler = getCompilerPath();
+            const term = vscode.window.createTerminal('DelSafe Fix');
+            term.show();
+            term.sendText(`"${compiler}" fix "${editor.document.uri.fsPath}"`);
+        }),
+
+        // Command: Verify Contracts (SMT / Z3)
+        vscode.commands.registerCommand('delsafe.verifyFile', () => {
+            const editor = vscode.window.activeTextEditor;
+            if (!editor) {
+                vscode.window.showWarningMessage('No DelSafe file is currently open in the editor.');
+                return;
+            }
+            const compiler = getCompilerPath();
+            const term = vscode.window.createTerminal('DelSafe Verify');
+            term.show();
+            term.sendText(`"${compiler}" verify "${editor.document.uri.fsPath}"`);
         })
     );
 }

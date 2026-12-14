@@ -68,7 +68,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y fpc gcc build-essential pkg-config libsqlite3-dev
+          sudo apt-get install -y fpc gcc build-essential pkg-config libsqlite3-dev libcurl4-openssl-dev
 
       - name: Install Free Pascal on macOS
         if: runner.os == 'macOS'
@@ -85,7 +85,7 @@ jobs:
             if ($fpcDir) { "$fpcDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
           }
           if (Test-Path "C:\msys64\usr\bin\pacman.exe") {
-            & C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-sqlite3
+            & C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-sqlite3 mingw-w64-ucrt-x86_64-curl
           }
 
       - name: Build and verify on Windows
@@ -94,7 +94,7 @@ jobs:
         run: |
           .\build.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & .\bin\delsafec.exe test
+          & .\bin\delsafec.exe test --target=all
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $tag = "${{ github.ref_name }}"
           if ($tag.StartsWith("v")) { $ver = $tag.Substring(1) } else { $ver = "" }
@@ -110,7 +110,7 @@ jobs:
         run: |
           chmod +x build.sh scripts/package_release.sh
           ./build.sh
-          ./bin/delsafec test
+          ./bin/delsafec test --target=all
           TAG="${{ github.ref_name }}"
           VER=""
           if [[ "$TAG" == v* ]]; then VER="${TAG#v}"; fi
@@ -127,8 +127,44 @@ jobs:
           name: release-${{ matrix.os }}
           path: dist/*
 
+  package-vscode:
+    name: Package VS Code Extension
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Validate & package VSIX
+        run: |
+          node --check editors/vscode/extension.js
+          cd editors/vscode
+          npx --yes @vscode/vsce package --no-dependencies
+          mkdir -p ../../dist-vscode
+          cp *.vsix ../../dist-vscode/
+
+      - name: Publish to VS Code Marketplace (if VSCE_PAT set on stable tag)
+        if: startsWith(github.ref, 'refs/tags/v') && secrets.VSCE_PAT != ''
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          cd editors/vscode
+          npx --yes @vscode/vsce publish --no-dependencies -p "$VSCE_PAT"
+
+      - name: Upload VSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-vscode
+          path: dist-vscode/*.vsix
+
   publish:
-    needs: [check, build]
+    needs: [check, build, package-vscode]
     if: needs.check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -145,7 +181,7 @@ jobs:
       - name: Consolidate release files & SHA256SUMS.txt
         run: |
           mkdir -p release-files
-          find artifacts -type f \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.sha256' \) -exec cp {} release-files/ \;
+          find artifacts -type f \( -name '*.zip' -o -name '*.tar.gz' -o -name '*.sha256' -o -name '*.vsix' \) -exec cp {} release-files/ \;
           cat artifacts/**/SHA256SUMS.txt > release-files/SHA256SUMS.txt
 
       - name: Determine release tag

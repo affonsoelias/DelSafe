@@ -7,7 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14
+
 ### Added
+- **Zero-Friction Distribution, Installers & VS Code `v1.1.0` (Phase 82)**:
+  - Enhanced `scripts/install.ps1` (TLS 1.2 support, offline `-LocalArchive` / `-LocalChecksum` verification, preserved user config) and `scripts/install.sh` (`--local-archive`, `--add-to-path`, accurate `--nightly` release selection).
+  - Updated `scripts/package_release.ps1` and `scripts/package_release.sh` to bundle `CHANGELOG.md` and run a staged `--version` check prior to archiving.
+  - Added WinGet `1.6.0` packaging manifests (`packaging/winget/`) + `scripts/generate_winget_manifest.ps1`, and Homebrew multi-OS formula template (`packaging/homebrew/delsafe.rb`).
+  - Upgraded `editors/vscode` to **`v1.1.0`** with Phase 79–85 TextMate syntax scopes (`@cfg`/`@repr`/`@align`/`@must_use`/`@derive`, `distinct`, `errdefer`, `ISize`/`USize`/`CStr`/`Span`/`ReadOnlySpan`/`Task`/`Channel`/`Mutex`), Marketplace metadata, and new commands (`Run Project Tests`, `Auto-Fix Current File`, `Verify Contracts`).
+  - Upgraded `.github/workflows/ci.yml` (`ubuntu-latest`, `windows-latest`, `macos-latest`) to run `test --target=all`, `test --diff`, and local packaging/installer smoke checks, and updated `.github/workflows/release.yml` with `libcurl` dependencies, `test --target=all`, `.vsix` packaging, and optional `VSCE_PAT` Marketplace publish.
+  - Completed `v0.6.0` stability evaluation (`docs/planning/V0_6_0_RELEASE_READINESS.md`) across `FPC 110/110 | C99 112/112`, `110/110` differential parity, `delsafec verify`, and **Kernel Safira** bare-metal dual-backend builds.
+- **High-Assurance Safety, Ergonomic Views & Complete Learning Manual (Phases 83–85 & Formal Verifier)**:
+  - **Phase 83 Safety & Verification**: Compile-time `Send`/`Sync` thread isolation across `spawn` (`E0965`), configurable signed/unsigned integer overflow checking (`--overflow-checks=on|off` + `Wrapping*`/`Checked*`/`Saturating*`), `Span<T>` / record-reference provenance (`E0310`), stronger interval proofs, automatic `@must_use` (`E0966`), nominal `distinct type`, definite initialization (`E0381`), and C99 TSan + soundness test suite.
+  - **Phase 84 Zero-Copy Ergonomics & Systems Polish**: Immutable `ReadOnlySpan<T>`, `record with (...)` copy-update, UFCS functional collection helpers (`Filter`, `Map`, `Find`, `Any`, `All`, `Fold`), `errdefer`, and declarative typed bitfields in `packed record` across FPC (`bitpacked`) and C99 (`DELSAFE_BITPACKED`).
+  - **Optional Formal Contract Verifier (`delsafec verify` / `--verify`)**: Added `compiler/src/uDelSafeVerify.pas` exporting `contract require` / `ensure`, subrange bounds, div-by-zero, and overflow checks to SMT-LIB 2 (`QF_NIA`) for Z3 and cvc5 with concrete counterexamples.
+  - **Phase 85 Learning Manual & Compiler Guide**: Added plain-English `docs/GLOSSARY.md`, `docs/course/00_FUNDAMENTALS.md`–`14_SYSTEMS_BAREMETAL.md`, 7-chapter `docs/compiler-guide/` (`00`–`06`), and standardized headers across `compiler/src/*.pas`.
+- **Real-World Ecosystem Dogfooding (`delsafe-ecosystem`, Phase 78)**:
+  - Built and verified 3 official reference packages in `DelSafe-ecosystem` (`delsafe-sqlite`, `delsafe-jwt`, `delsafe-dotenv`) with local tags, `registry/index.json` entries, `verify_registry_entry.py` CI checks, and multi-package consumer E2E runs (`delsafec pkg clean` -> `search` -> `add` -> `audit` -> `run` across FPC and C99 with transitive `libsqlite3-0.dll` bundling).
+  - Fed dogfooding fixes back into `delsafec`: hyphenated package manifest preservation + LF `.gitattributes` in `new --lib`, `--tag` / monorepo `--subdir` publishing, canonical LF-normalized SHA-256 package checksums (`SHA256FileCanonical`), Windows read-only `.git` packfile deletion in `pkg clean`, and `TASTModule.TransitiveImports` multi-hop module qualifier propagation (`uDelSafeAST.pas`, `delsafec.lpr`, `uDelSafeTypeChecker.pas`, `uDelSafeEmitterPascal.pas`, `uDelSafeEmitterC.pas`).
 - **ABI Stability, Compiler Edge-Case Polish & Dogfooding (Phase 81)**:
   - Unified typed `Option<T>` / `Result<T, E>` monad lowering (`TDelSafeOpt_<T>` / `DelSafeOpt_<T>` and `TDelSafeRes_<V>__<E>` / `DelSafeRes_<V>__<E>`) across Free Pascal (`uDelSafeEmitterPascal.pas`) and C99 (`uDelSafeEmitterC.pas`), including lossless 64-bit integer (`Int64`/`UInt64`) support and typed `TryStrToInt` (`Option<Int32>`) / `TryStrToFloat` (`Option<Float64>`) returns.
   - Added compile-time C-ABI boundary guard (`E0960` in `uDelSafeTypeChecker.pas` and `uDelSafeDiagnostics.pas`) rejecting compiler-internal types (`map[...]`, capturing closures `fn(...)`, `Task<T>`, `Channel<T>`, `Box<T>`, and dynamic `array of T`) in `export cdecl`, `export stdcall`, `cdecl`, and `extern c` signatures.

@@ -1,0 +1,21 @@
+# Created with DelSafe release tooling (wingetcreate-compatible v1.6.0)
+PackageIdentifier: AffonsoElias.DelSafe
+PackageVersion: 0.6.0
+PackageLocale: en-US
+Publisher: Affonso Elias
+PublisherUrl: https://github.com/affonsoelias/DelSafe
+PublisherSupportUrl: https://github.com/affonsoelias/DelSafe/issues
+PackageName: DelSafe Programming Language
+PackageUrl: https://github.com/affonsoelias/DelSafe
+License: MIT
+LicenseUrl: https://github.com/affonsoelias/DelSafe/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Affonso Elias
+ShortDescription: Modern systems programming language combining Pascal readability, ownership safety, and dual FPC/C99 compilation.
+Tags:
+  - delsafe
+  - compiler
+  - systems-programming
+  - pascal
+  - c99
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

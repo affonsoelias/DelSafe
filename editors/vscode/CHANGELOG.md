@@ -5,6 +5,19 @@ All notable changes to the **DelSafe Programming Language (`delsafe-lang`)** VS 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this extension adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-14
+
+### Added
+- **DelSafe `v0.6.0` Syntax Highlighting (`syntaxes/delsafe.tmLanguage.json`)**:
+  - Added `@cfg`, `@repr`, `@align`, `@section`, `@packed`, `@noreturn`, `@naked`, `@must_use`, `@allow`, `@link_name`, `@inline`, `@comptime`, and `@derive` attribute highlighting (`entity.other.attribute-name.dels`).
+  - Added keywords `distinct`, `errdefer`, `with`, `out`, `async`, `await`, `spawn`, `packed`, and `of`.
+  - Added C ABI & bare-metal types (`ISize`, `USize`, `CStr`, `CChar`, `CShort`, `CInt`, `CUInt`, `CLong`, `CULong`, `Pointer`) and views/concurrency generics (`Span`, `ReadOnlySpan`, `Slice`, `Box`, `Task`, `Channel`, `Mutex`).
+- **Marketplace Metadata & `v0.6.0` Workflow Commands (`package.json`, `extension.js`)**:
+  - Added repository, license, Q&A, and `galleryBanner` Marketplace metadata.
+  - Added `DelSafe: Run Project Tests (All Backends)`, `DelSafe: Auto-Fix Current File` (`delsafec fix`), and `DelSafe: Verify Contracts (SMT / Z3)` (`delsafec verify`) commands.
+
+---
+
 ## [1.0.1] - 2026-12-06
 
 ### Changed

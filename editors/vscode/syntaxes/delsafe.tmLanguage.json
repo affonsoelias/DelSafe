@@ -4,6 +4,7 @@
   "scopeName": "source.dels",
   "patterns": [
     { "include": "#comments" },
+    { "include": "#attributes" },
     { "include": "#strings" },
     { "include": "#chars" },
     { "include": "#ownership" },
@@ -50,11 +51,19 @@
       "name": "string.quoted.single.dels",
       "match": "'(\\\\.|[^'])'"
     },
+    "attributes": {
+      "patterns": [
+        {
+          "name": "entity.other.attribute-name.dels",
+          "match": "@(cfg|repr|align|section|packed|noreturn|naked|must_use|allow|link_name|inline|comptime|derive)\\b"
+        }
+      ]
+    },
     "ownership": {
       "patterns": [
         {
           "name": "storage.modifier.ownership.dels keyword.other.ownership.dels",
-          "match": "\\b(borrow|take|mut)\\b"
+          "match": "\\b(borrow|take|mut|out)\\b"
         }
       ]
     },
@@ -66,7 +75,7 @@
         },
         {
           "name": "keyword.declaration.type.dels",
-          "match": "\\b(type|record|union|enum|trait|impl|function|procedure|is)\\b"
+          "match": "\\b(type|distinct|record|packed|union|enum|trait|impl|function|procedure|is)\\b"
         },
         {
           "name": "keyword.declaration.variable.dels",
@@ -82,7 +91,7 @@
         },
         {
           "name": "keyword.control.flow.dels",
-          "match": "\\b(if|then|else|while|do|for|in|to|downto|repeat|until|break|continue|match|case|return|try|except|raise|defer|unsafe|asm)\\b"
+          "match": "\\b(if|then|else|while|do|for|in|to|downto|repeat|until|break|continue|match|case|of|with|return|try|except|raise|defer|errdefer|async|await|spawn|unsafe|asm)\\b"
         },
         {
           "name": "keyword.operator.logical.dels",
@@ -102,7 +111,7 @@
       "patterns": [
         {
           "name": "support.type.primitive.dels",
-          "match": "\\b(Int8|Int16|Int32|Int64|UInt8|UInt16|UInt32|UInt64|Float32|Float64|Bool|Char|String|Void)\\b"
+          "match": "\\b(Int8|Int16|Int32|Int64|UInt8|UInt16|UInt32|UInt64|ISize|USize|Float32|Float64|Bool|Char|String|Void|Pointer|CStr|CChar|CShort|CInt|CUInt|CLong|CULong)\\b"
         },
         {
           "name": "entity.name.type.dels",
@@ -114,7 +123,7 @@
       "patterns": [
         {
           "name": "support.class.monad.dels",
-          "match": "\\b(Result|Option)\\b"
+          "match": "\\b(Result|Option|Span|ReadOnlySpan|Slice|Box|Task|Channel|Mutex)\\b"
         },
         {
           "name": "support.constant.monad-variant.dels",

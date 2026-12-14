@@ -24,6 +24,22 @@
 
 ## Quickstart in 60 Seconds
 
+### Quick Install
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/affonsoelias/delsafe/main/scripts/install.ps1 | iex
+# Or via WinGet (using packaging/winget manifests): winget install AffonsoElias.DelSafe
+```
+
+**Linux / macOS:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/affonsoelias/delsafe/main/scripts/install.sh | bash
+# Add --add-to-path to update your shell profile automatically
+```
+
+**VS Code Extension (`editors/vscode`):** Install `DelSafe Programming Language` (`delsafe-lang` v1.1.0) via `.vsix` from GitHub Releases or VS Code Marketplace for TextMate syntax highlighting, snippets, formatter, and native `delsafec --lsp` integration.
+
 ### Prerequisites
 
 - **[Free Pascal Compiler (FPC 3.2+)](https://www.freepascal.org/)** *(Required)* — Builds `delsafec` from source and powers the default Object Pascal backend (`--target=pascal`).
@@ -104,11 +120,14 @@ end main.
 ### Compiling and Running
 
 ```bash
-# Compile and run with the Free Pascal backend (default)
-./bin/delsafec run hello.dels
+# Compile and run a standalone file with the Free Pascal backend (default)
+./bin/delsafec hello.dels --run
 
-# Compile and run with the GCC C99 backend (high optimization)
-./bin/delsafec run hello.dels --target=c
+# Compile and run a standalone file with the GCC C99 backend (high optimization)
+./bin/delsafec hello.dels --run --target=c
+
+# Inside a project directory (with delsafe.json):
+./bin/delsafec run
 
 # Cross-compile a standalone static Linux x86_64 binary from Windows (using zig cc)
 ./bin/delsafec hello.dels --os=linux --arch=x86_64 --static
@@ -139,6 +158,7 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the B
 | `delsafec fuzz <file>` | Build and run C99 fuzz harness via Clang `libFuzzer` or deterministic `--replay` under sanitizers |
 | `delsafec bench [filter]` | Run benchmark harness with multi-backend comparison |
 | `delsafec profile <file>` | Execution profiler and runtime memory leak audit (`--runs=N`, `--json`) |
+| `delsafec verify <file>` | Formally prove `contract require`/`ensure` and bounds via external Z3 / cvc5 SMT solver (`--solver=`, `--emit-smt`) |
 | `delsafec lint [path]` | Static linter (`L001`–`L007`, `--ptr-style=both\|intrinsic\|cast`, `--fix`, `--json`) |
 | `delsafec fix [file]` | Automatically apply compiler `MachineApplicable` diagnostics/edits (`--dry-run` to preview) |
 | `delsafec doc [path]` | Generate HTML and Markdown documentation |

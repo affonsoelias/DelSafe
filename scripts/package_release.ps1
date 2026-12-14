@@ -55,12 +55,18 @@ try {
 
     Copy-Item $exePath (Join-Path $StageDir "bin\delsafec.exe") -Force
     Copy-Item (Join-Path $RepoRoot "std\*.dels") (Join-Path $StageDir "std") -Force
-    if (Test-Path (Join-Path $RepoRoot "README.md")) {
-        Copy-Item (Join-Path $RepoRoot "README.md") $StageDir -Force
+    foreach ($docFile in @("README.md", "LICENSE", "CHANGELOG.md")) {
+        $docPath = Join-Path $RepoRoot $docFile
+        if (Test-Path $docPath) {
+            Copy-Item $docPath $StageDir -Force
+        }
     }
-    if (Test-Path (Join-Path $RepoRoot "LICENSE")) {
-        Copy-Item (Join-Path $RepoRoot "LICENSE") $StageDir -Force
+
+    $stagedVerOut = & (Join-Path $StageDir "bin\delsafec.exe") --version
+    if ($LASTEXITCODE -ne 0) {
+        throw "Staged delsafec.exe --version check failed"
     }
+    Write-Host "[*] Staged binary: $stagedVerOut" -ForegroundColor Cyan
 
     $ArchiveName = "$AssetBase.zip"
     $ArchivePath = Join-Path $OutDirFull $ArchiveName
