@@ -2,6 +2,16 @@ unit uDelSafeRegistry;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeRegistry — Ecosystem Registry Search, Publishing & Supply Audit
+// -----------------------------------------------------------------------------
+// Purpose:        Queries delsafe-ecosystem, computes SHA-256 directory hashes,
+//                 audits TLS/lock integrity (`pkg audit`), and publishes packages.
+// Inputs/Outputs: Registry index JSON / local package -> verified archive/PR.
+// Used by:        delsafec.lpr, uDelSafeProject, uDelSafeUpgrade
+// Docs:           docs/compiler-guide/05_TOOLING_ECOSYSTEM.md
+// =============================================================================
+
 interface
 
 uses

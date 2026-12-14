@@ -4,6 +4,21 @@ Program delsafec;
 {$mode objfpc}{$H+}
 {$codepage utf8}
 
+// =============================================================================
+// delsafec — Main Compiler Driver & CLI Dispatcher
+// -----------------------------------------------------------------------------
+// Purpose:        Entry point for `delsafec`. Parses CLI flags, loads imported
+//                 modules, runs Frontend -> TypeCheck -> BorrowCheck -> Lower ->
+//                 Optimize -> Pascal/C99/WASM/JS Emitters -> Native Toolchain.
+// Docs:           docs/compiler-guide/00_PROJECT_MAP.md, 01_LIFE_OF_A_PROGRAM.md
+//
+// Section Map:
+//   - Banner, Help & Diagnostics : PrintBanner, PrintUsage, ReportCLIException
+//   - Search Paths & Imports     : InitGlobalPaths, FindModuleFile, CollectModuleImports
+//   - Compilation Pipeline       : CompileFile / CompileModule & unit emission
+//   - Test, Diff & CLI Commands  : RunUnitTestSuite, Main CLI command dispatch
+// =============================================================================
+
 Uses 
 SysUtils, Classes,
 uDelSafeTokens,

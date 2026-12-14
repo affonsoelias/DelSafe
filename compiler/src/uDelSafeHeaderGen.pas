@@ -2,6 +2,16 @@ unit uDelSafeHeaderGen;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeHeaderGen — ANSI C / C++ FFI Header Generator (emit-header)
+// -----------------------------------------------------------------------------
+// Purpose:        Generates extern "C" .h headers for exported cdecl/stdcall
+//                 libraries, structs, unions, bitfields, enums, spans, and cfn.
+// Inputs/Outputs: TASTModule -> portable C header with DELSAFE_API/BITPACKED.
+// Used by:        delsafec.lpr, uDelSafeEmitterC
+// Docs:           docs/compiler-guide/04_BACKENDS_AND_ABI.md
+// =============================================================================
+
 interface
 
 uses

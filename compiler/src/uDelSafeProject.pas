@@ -3,6 +3,16 @@ unit uDelSafeProject;
 {$mode objfpc}{$H+}
 {$codepage utf8}
 
+// =============================================================================
+// uDelSafeProject — Manifests (`delsafe.json`), Workspaces & Packages
+// -----------------------------------------------------------------------------
+// Purpose:        Loads delsafe.json, resolves workspace dependency DAGs, runs
+//                 `delsafec new [--lib]`, `pkg add/add-sys/add-fpc`, and lockfiles.
+// Inputs/Outputs: delsafe.json / CLI subcommands -> project graph & delsafe.lock.
+// Used by:        delsafec.lpr, uDelSafeLSP, uDelSafeBenchmark
+// Docs:           docs/compiler-guide/05_TOOLING_ECOSYSTEM.md
+// =============================================================================
+
 interface
 
 uses

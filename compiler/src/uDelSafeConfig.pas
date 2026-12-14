@@ -2,6 +2,16 @@ unit uDelSafeConfig;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeConfig — Global & Project Toolchain Configuration (`delsafec config`)
+// -----------------------------------------------------------------------------
+// Purpose:        Reads and persists channel settings and toolchain path overrides
+//                 in ~/.delsafe/config.json and project delsafe.json manifests.
+// Inputs/Outputs: CLI keys/env vars/JSON configs -> resolved TConfiguredToolchain.
+// Used by:        delsafec.lpr, uDelSafeToolchain, uDelSafeUpgrade
+// Docs:           docs/compiler-guide/04_BACKENDS_AND_ABI.md
+// =============================================================================
+
 interface
 
 uses

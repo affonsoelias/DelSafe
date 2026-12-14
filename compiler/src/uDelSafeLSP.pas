@@ -3,6 +3,25 @@ unit uDelSafeLSP;
 {$mode objfpc}{$H+}
 {$codepage utf8}
 
+// =============================================================================
+// uDelSafeLSP — Embedded Language Server Protocol (`delsafec lsp`)
+// -----------------------------------------------------------------------------
+// Purpose:        Provides live IDE diagnostics, completions, hover docs, F12
+//                 definitions, references, inlay hints, signature help, outline,
+//                 semantic tokens, formatting, and quick-fix code actions.
+// Inputs/Outputs: JSON-RPC stdin messages <-> LSP responses/notifications.
+// Used by:        delsafec.lpr (`--lsp` / `lsp`) & VS Code extension
+// Docs:           docs/compiler-guide/05_TOOLING_ECOSYSTEM.md
+//
+// Section Map:
+//   - Doc Store & JSON-RPC    : FindDocIndex, ReadLSPMessage, SendLSPMessage
+//   - Workspace & Buffers     : FindLSPProjectConfig, CollectWorkspaceDelsFiles
+//   - Intelligence Handlers   : HandleCompletion, HandleHover, HandleDefinition
+//   - Refactor & Navigation   : HandleRename, HandleCodeAction, HandleReferences
+//   - Rich Editor Signals     : HandleInlayHint, HandleSignatureHelp, SemanticTokens
+//   - Main Event Loop         : RunDelSafeLSP
+// =============================================================================
+
 interface
 
 uses

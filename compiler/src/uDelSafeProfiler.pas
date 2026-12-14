@@ -3,6 +3,16 @@ unit uDelSafeProfiler;
 {$mode objfpc}{$H+}
 {$codepage utf8}
 
+// =============================================================================
+// uDelSafeProfiler — Heap Leak & Execution Audit Runner (`delsafec profile`)
+// -----------------------------------------------------------------------------
+// Purpose:        Instruments C99 builds to count malloc/realloc/free calls
+//                 and verify zero unfreed heap blocks alongside execution time.
+// Inputs/Outputs: Target .dels program -> heap audit summary / JSON report.
+// Used by:        delsafec.lpr
+// Docs:           docs/compiler-guide/05_TOOLING_ECOSYSTEM.md
+// =============================================================================
+
 interface
 
 uses

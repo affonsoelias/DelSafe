@@ -2,6 +2,17 @@ unit uDelSafeLowering;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeLowering — Shared Two-Pass AST Lowering
+// -----------------------------------------------------------------------------
+// Purpose:        Desugars `?` try-propagation, match expressions, `with (...)`,
+//                 `for..in`, `defer`, `errdefer`, and auto-Drop calls before
+//                 either backend runs so Pascal and C99 share identical semantics.
+// Inputs/Outputs: Mutates TASTModule in-place (Pass A expressions -> Pass B LIFO).
+// Used by:        delsafec.lpr, uDelSafeEmitterPascal, uDelSafeEmitterC
+// Docs:           docs/compiler-guide/03_SEMANTICS_SAFETY.md
+// =============================================================================
+
 interface
 
 uses

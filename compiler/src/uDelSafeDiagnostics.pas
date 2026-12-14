@@ -3,6 +3,16 @@ unit uDelSafeDiagnostics;
 {$mode objfpc}{$H+}
 {$codepage utf8}
 
+// =============================================================================
+// uDelSafeDiagnostics — Rich Multi-Span Errors, --explain & Auto-Fix Edits
+// -----------------------------------------------------------------------------
+// Purpose:        Enriches E0xxx diagnostics with source snippets, contextual
+//                 helps, MachineApplicable TDiagEdit fixes, and --explain guides.
+// Inputs/Outputs: Error code/location/source -> formatted ANSI text & suggestions.
+// Used by:        delsafec.lpr, uDelSafeTypeChecker, uDelSafeBorrowChecker, uDelSafeLSP
+// Docs:           docs/compiler-guide/03_SEMANTICS_SAFETY.md
+// =============================================================================
+
 interface
 
 uses

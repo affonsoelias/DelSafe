@@ -2,6 +2,16 @@ unit uDelSafeUpgrade;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeUpgrade — Toolchain Self-Updater (`delsafec upgrade`)
+// -----------------------------------------------------------------------------
+// Purpose:        Checks GitHub release channels (`stable` / `nightly`) or
+//                 syncs local Git source (`--from-source`) to upgrade delsafec.
+// Inputs/Outputs: Channel/CLI flags -> downloaded binary or rebuilt toolchain.
+// Used by:        delsafec.lpr
+// Docs:           docs/compiler-guide/05_TOOLING_ECOSYSTEM.md
+// =============================================================================
+
 interface
 
 uses

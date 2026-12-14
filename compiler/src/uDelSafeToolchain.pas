@@ -2,6 +2,16 @@ unit uDelSafeToolchain;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeToolchain — Native Compiler, Cross-Target & FFI Linker Driver
+// -----------------------------------------------------------------------------
+// Purpose:        Locates and invokes fpc, gcc, clang, pas2js, zig cc, lld, and
+//                 docker; resolves pkg-config, vcpkg, .lpk/Boss; runs --doctor.
+// Inputs/Outputs: Target spec + generated .pas/.c files -> native binary + DLLs.
+// Used by:        delsafec.lpr, uDelSafeRegistry, uDelSafeFuzzer, uDelSafeBindgen
+// Docs:           docs/compiler-guide/04_BACKENDS_AND_ABI.md
+// =============================================================================
+
 interface
 
 uses

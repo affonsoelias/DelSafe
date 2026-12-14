@@ -2,6 +2,16 @@ unit uDelSafeFuzzer;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeFuzzer — LibFuzzer & Replay Test Harness (`delsafec fuzz`)
+// -----------------------------------------------------------------------------
+// Purpose:        Wraps user fuzz entrypoints into Clang libFuzzer or corpus
+//                 --replay harnesses compiled under ASan/UBSan sanitizers.
+// Inputs/Outputs: Fuzz target .dels -> instrumented native fuzzing executable.
+// Used by:        delsafec.lpr
+// Docs:           docs/compiler-guide/05_TOOLING_ECOSYSTEM.md
+// =============================================================================
+
 interface
 
 uses

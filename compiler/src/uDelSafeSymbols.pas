@@ -2,6 +2,16 @@ unit uDelSafeSymbols;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeSymbols — Lexical Scope & Symbol Lookup Table
+// -----------------------------------------------------------------------------
+// Purpose:        Manages nested TScope frames and built-in primitive/intrinsic
+//                 symbols (types, ownership modes, mutability, and visibility).
+// Inputs/Outputs: Defined by type registration -> resolved by identifiers/calls.
+// Used by:        uDelSafeTypeChecker, uDelSafeBorrowChecker, uDelSafeDiagnostics
+// Docs:           docs/compiler-guide/03_SEMANTICS_SAFETY.md
+// =============================================================================
+
 interface
 
 uses

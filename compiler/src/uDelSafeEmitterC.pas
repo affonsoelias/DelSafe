@@ -2,6 +2,24 @@ unit uDelSafeEmitterC;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeEmitterC — Portable C99, Freestanding & WASM Code Generator
+// -----------------------------------------------------------------------------
+// Purpose:        Emits hosted C99, --freestanding .h/.c units, and WebAssembly
+//                 sources with DELSAFE_BITPACKED bitfield parity and #line maps.
+// Inputs/Outputs: Lowered TASTModule -> C99 source text (+ companion header).
+// Used by:        delsafec.lpr, uDelSafeProfiler
+// Docs:           docs/compiler-guide/04_BACKENDS_AND_ABI.md
+//
+// Section Map:
+//   - Type & Span Helpers    : EmitTypeRef, ResolveAliasType, EmitSpanRuntimeHelpers
+//   - Runtime & Atomics      : EmitOverflowAndWrappingHelpers, EmitAtomicHelpers
+//   - Monads, Maps & Tasks   : EmitTypedMonadHelpers, EmitChanRuntimeHelpers, EmitSpawnDecls
+//   - Expressions            : EmitExpr (C99 calls, intrinsics, casts, lambdas, try/?)
+//   - Statements & Records   : EmitStmtList, EmitStmt, EmitRecordDecl (DELSAFE_BITPACKED)
+//   - Module Assembly        : EmitModule (preamble, freestanding/hosted/WASM runtime)
+// =============================================================================
+
 interface
 
 uses

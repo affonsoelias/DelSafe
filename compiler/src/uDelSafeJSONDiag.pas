@@ -2,6 +2,16 @@ unit uDelSafeJSONDiag;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeJSONDiag — Structured JSON Diagnostic Serializer (Schema v2.0)
+// -----------------------------------------------------------------------------
+// Purpose:        Serializes enriched TDelSafeDiagnostic objects into JSON for
+//                 AI agents, CI pipelines, and `--emit-json-diag` tooling.
+// Inputs/Outputs: TDiagnosticsBag / error fields -> JSON string.
+// Used by:        delsafec.lpr
+// Docs:           docs/compiler-guide/03_SEMANTICS_SAFETY.md
+// =============================================================================
+
 interface
 
 uses

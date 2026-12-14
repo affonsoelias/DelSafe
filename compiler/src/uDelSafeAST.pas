@@ -2,6 +2,16 @@ unit uDelSafeAST;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeAST — Abstract Syntax Tree (AST) Node Definitions
+// -----------------------------------------------------------------------------
+// Purpose:        Defines all AST node classes (expressions, statements, types,
+//                 bitfield records, routines, and modules) plus CloneASTNode.
+// Inputs/Outputs: Constructed by parser/derives and rewritten by lowering.
+// Used by:        Every compiler stage from uDelSafeParser through backends.
+// Docs:           docs/compiler-guide/02_FRONTEND_LEXER_AST.md
+// =============================================================================
+
 interface
 
 uses

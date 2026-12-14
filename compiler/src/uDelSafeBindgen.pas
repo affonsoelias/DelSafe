@@ -2,6 +2,16 @@ unit uDelSafeBindgen;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeBindgen — Automatic C Header & Pascal Unit FFI Generator
+// -----------------------------------------------------------------------------
+// Purpose:        Generates typed DelSafe wrapper modules from C .h headers
+//                 (via Clang AST JSON) or Free Pascal .pas unit interfaces.
+// Inputs/Outputs: .h / .pas file -> .dels FFI binding module (`delsafec bindgen`).
+// Used by:        delsafec.lpr
+// Docs:           docs/compiler-guide/05_TOOLING_ECOSYSTEM.md
+// =============================================================================
+
 interface
 
 uses

@@ -17,8 +17,9 @@ A comprehensive, progressive 15-chapter curriculum (`00`–`14`) written in plai
 ### 2. [Plain-English Glossary](GLOSSARY.md)
 - **[Glossary of Concepts](GLOSSARY.md):** Clear, analogy-driven explanations of every term used across the docs (Compiler, Lexer, Parser, AST, Lowering, Stack vs. Heap, Ownership/Borrow, ABI, `Span<T>`/`ReadOnlySpan<T>`, `errdefer`, Bitfields, Freestanding, UFCS, and Monomorphization).
 
-### 3. Compiler Internals Guide *(Coming in Phase 85.3)*
-- A 7-chapter plain-English walkthrough of how `delsafec` works internally (`docs/compiler-guide/`) and module headers across `compiler/src/*.pas` is scheduled next in Phase 85.3.
+### 3. [Compiler Internals Book (`compiler-guide/`)](compiler-guide/README.md)
+A 7-chapter, plain-English walkthrough showing how `delsafec` works inside:
+- **[Compiler Guide Index](compiler-guide/README.md):** Reading tracks from overview (`00_PROJECT_MAP.md`, `01_LIFE_OF_A_PROGRAM.md`) through Frontend (`02`), Semantics/Safety/Lowering (`03`), Backends/ABI (`04`), Tooling (`05`), and Contribution Recipes (`06_HOW_TO_CONTRIBUTE.md`).
 
 ---
 

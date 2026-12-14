@@ -3,6 +3,16 @@ unit uDelSafeLinter;
 {$mode objfpc}{$H+}
 {$codepage utf8}
 
+// =============================================================================
+// uDelSafeLinter — Static Code Quality Analyzer (`delsafec lint`, L001–L007)
+// -----------------------------------------------------------------------------
+// Purpose:        Detects unused imports/variables and style violations (L001-L007),
+//                 honoring @allow(...) attributes and optional `--fix` rewrites.
+// Inputs/Outputs: Source file / directory -> lint findings & auto-fixes.
+// Used by:        delsafec.lpr
+// Docs:           docs/compiler-guide/05_TOOLING_ECOSYSTEM.md
+// =============================================================================
+
 interface
 
 uses

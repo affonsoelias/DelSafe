@@ -2,6 +2,16 @@ unit uDelSafeBorrowChecker;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeBorrowChecker — Ownership, Borrowing & Provenance Analyzer
+// -----------------------------------------------------------------------------
+// Purpose:        Enforces single-owner moves (E0382), Aliasing XOR Mutability
+//                 (E0499/E0502), Span/ref escape provenance (E0310), and Drop.
+// Inputs/Outputs: Type-checked TASTModule -> ownership-verified AST or E0xxx.
+// Used by:        delsafec.lpr, uDelSafeLSP, uDelSafeProfiler
+// Docs:           docs/compiler-guide/03_SEMANTICS_SAFETY.md
+// =============================================================================
+
 interface
 
 uses

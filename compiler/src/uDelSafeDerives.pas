@@ -2,6 +2,16 @@ unit uDelSafeDerives;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeDerives — Compile-Time [derive(...)] Method Synthesizer
+// -----------------------------------------------------------------------------
+// Purpose:        Expands [derive(Debug, JSON, Clone, Equals)] on records into
+//                 real AST methods (ToString, ToJSON, FromJSON, Clone, Equals).
+// Inputs/Outputs: Mutates TASTModule by appending synthesized TASTFunction nodes.
+// Used by:        delsafec.lpr
+// Docs:           docs/compiler-guide/02_FRONTEND_LEXER_AST.md
+// =============================================================================
+
 interface
 
 uses

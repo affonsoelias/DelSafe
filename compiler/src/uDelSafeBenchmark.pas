@@ -2,6 +2,16 @@ unit uDelSafeBenchmark;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeBenchmark — Multi-Backend Benchmark Runner (`delsafec bench`)
+// -----------------------------------------------------------------------------
+// Purpose:        Compiles and executes Bench* harnesses across Free Pascal
+//                 and C99 backends, reporting warmup-adjusted min/avg/max times.
+// Inputs/Outputs: Benchmark .dels files -> formatted timing comparisons.
+// Used by:        delsafec.lpr
+// Docs:           docs/compiler-guide/05_TOOLING_ECOSYSTEM.md
+// =============================================================================
+
 interface
 
 uses

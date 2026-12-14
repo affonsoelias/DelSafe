@@ -2,6 +2,16 @@ unit uDelSafeDoc;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeDoc — Documentation Site & Doctest Generator (`delsafec doc`)
+// -----------------------------------------------------------------------------
+// Purpose:        Extracts /// doc comments, contracts, and ownership modes
+//                 into HTML + Markdown API sites and runs embedded doctests.
+// Inputs/Outputs: .dels modules -> docs/api/ HTML, API.md, and doctest passes.
+// Used by:        delsafec.lpr
+// Docs:           docs/compiler-guide/05_TOOLING_ECOSYSTEM.md
+// =============================================================================
+
 interface
 
 uses

@@ -3,6 +3,24 @@ Unit uDelSafeEmitterPascal;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeEmitterPascal — Free Pascal Code Generator (--target=pascal)
+// -----------------------------------------------------------------------------
+// Purpose:        Emits clean Object Pascal programs and modular --unit /
+//                 --freestanding / BlaiseVue units from a lowered TASTModule.
+// Inputs/Outputs: Lowered TASTModule -> Free Pascal .pas source text.
+// Used by:        delsafec.lpr, uDelSafeProfiler
+// Docs:           docs/compiler-guide/04_BACKENDS_AND_ABI.md
+//
+// Section Map:
+//   - Type & Monad Helpers   : EmitTypeRef, MangleTypeTag, RegisterTask/ChanType
+//   - Collections & Monads   : EmitMapRuntime*, EmitPayloadEnumConstructors
+//   - Expressions            : EmitExpr (calls, intrinsics, spans, lambdas, match)
+//   - Statements & Cleanup   : EmitStmtList, EmitStmt, EmitActiveDefers/Raii
+//   - Records, Bitfields     : EmitRecordType (bitpacked record), EmitRecordConstructor
+//   - Module Assembly        : EmitModule / runtime helpers / Pascal units (--unit)
+// =============================================================================
+
 Interface
 
 Uses 

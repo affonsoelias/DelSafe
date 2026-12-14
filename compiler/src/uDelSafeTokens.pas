@@ -2,6 +2,16 @@ unit uDelSafeTokens;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeTokens — Token Dictionary & Keyword Lookup
+// -----------------------------------------------------------------------------
+// Purpose:        Defines every token kind (keywords, operators, literals, and
+//                 punctuation) plus case-insensitive keyword recognition.
+// Inputs/Outputs: Takes raw identifier text and yields TTokenKind / strings.
+// Used by:        uDelSafeLexer, uDelSafeParser, uDelSafeFormatter, uDelSafeLSP
+// Docs:           docs/compiler-guide/02_FRONTEND_LEXER_AST.md
+// =============================================================================
+
 interface
 
 uses

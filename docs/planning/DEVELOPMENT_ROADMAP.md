@@ -733,7 +733,7 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 85: Complete Learning Manual, Compiler Internals Guide & Code Documentation (`v0.6.0` Target) (In Progress — Block A Done)
+### ✅ Phase 85: Complete Learning Manual, Compiler Internals Guide & Code Documentation (`v0.6.0` Target) (Done)
 
 > **Goal**: Turn `docs/` and `compiler/src/` into a crystal-clear, progressive manual written in **plain, accessible English** — guiding complete beginners from zero to mastering DelSafe, and teaching anyone how every compiler stage and repository directory works internally.
 
@@ -743,7 +743,7 @@ This document tracks the official development status of the compiler toolchain a
 - [x] **85.2 Progressive Beginner-to-Master Course (`docs/course/`)**:
   - Add `00_FUNDAMENTALS.md` (zero-prerequisite introduction to compilers, memory, types, and safety before syntax) and `14_SYSTEMS_BAREMETAL.md` (`unsafe`, `Span<T>`/`ReadOnlySpan<T>`, `packed` bitfields, `union`, MMIO, and `--freestanding`, bridging directly into OS kernels like **Kernel Safira**).
   - Refresh Chapters `01`–`13` with plain-English intros ("In Simple Words"), line-by-line commented runnable examples, and small hands-on exercises covering Phases 79–84.
-- [ ] **85.3 Compiler Internals Book (`docs/compiler-guide/`)**:
+- [x] **85.3 Compiler Internals Book (`docs/compiler-guide/`)**:
   - Write a 7-chapter gradual guide to understanding and modifying `delsafec`:
     - `00_PROJECT_MAP.md` (repository layout: `compiler/`, `std/`, `tests/`, `editors/`, `scripts/`, `docs/`, build scripts)
     - `01_LIFE_OF_A_PROGRAM.md` (step-by-step trace of a 10-line `.dels` program through Tokens -> AST -> Type/Borrow Check -> Lowering -> Pascal/C99 -> executable)
@@ -752,7 +752,7 @@ This document tracks the official development status of the compiler toolchain a
     - `04_BACKENDS_AND_ABI.md` (`uDelSafeEmitterPascal`, `uDelSafeEmitterC`, `uDelSafeHeaderGen`, `uDelSafeToolchain`, `uDelSafeConfig`, `uDelSafeIncremental`)
     - `05_TOOLING_ECOSYSTEM.md` (`uDelSafeLSP`, `uDelSafeProject`, `uDelSafeRegistry`, `uDelSafeBindgen`, `uDelSafeFormatter`, `uDelSafeLinter`, `uDelSafeDoc`, `uDelSafeFuzzer`, `uDelSafeBenchmark`, `uDelSafeProfiler`, `uDelSafeUpgrade`)
     - `06_HOW_TO_CONTRIBUTE.md` (step-by-step recipes: adding an `E0xxx` diagnostic, adding a builtin, adding a lint rule, and writing tests)
-- [ ] **85.4 In-Code Compiler Documentation (`compiler/delsafec.lpr`, `compiler/src/*.pas`)**:
+- [x] **85.4 In-Code Compiler Documentation (`compiler/delsafec.lpr`, `compiler/src/*.pas`)**:
   - Add a standardized plain-English module header comment at the top of all 30 `compiler/src/*.pas` units (purpose, inputs/outputs, callers, and reading order) plus section index banners in the largest files (`delsafec.lpr`, `uDelSafeParser.pas`, `uDelSafeTypeChecker.pas`, `uDelSafeEmitterPascal.pas`, `uDelSafeEmitterC.pas`, `uDelSafeLSP.pas`).
 
 ---
@@ -769,7 +769,7 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
 | **Distribution & Release Readiness** | Phase 82 *(Planned)* | Installers (`winget`/PowerShell, `curl | sh`), VS Code Marketplace, multi-OS CI & `v0.6.0` readiness review |
 | **High-Assurance Safety & Verification** | Phase 83 *(Done)* | `Send`/`Sync` thread isolation for `spawn`, configurable overflow checks, `Span<T>`/record provenance, intervals & static contracts, `@must_use` for `Result`/`Task`, `distinct type`, definite initialization & soundness/TSan hardening (ABI-neutral) |
 | **Ergonomics, Views & Systems Polish** | Phase 84 *(Done)* | `ReadOnlySpan<T>`, `record with (...)` copy-update, UFCS collection helpers (`Filter`/`Map`/`Find`/`Any`/`All`/`Fold`), `errdefer`, and declarative `packed` bitfields (ABI-neutral) |
-| **Learning Manual & Compiler Guide** | Phase 85 *(In Progress — 85.1–85.2 Done)* | Plain-English `GLOSSARY.md`, `00_FUNDAMENTALS.md`, `14_SYSTEMS_BAREMETAL.md`, refreshed `docs/course/`, 7-chapter `docs/compiler-guide/`, and in-code headers/section maps across `compiler/src/*.pas` |
+| **Learning Manual & Compiler Guide** | Phase 85 *(Done)* | Plain-English `GLOSSARY.md`, `00_FUNDAMENTALS.md`, `14_SYSTEMS_BAREMETAL.md`, refreshed `docs/course/`, 7-chapter `docs/compiler-guide/`, and in-code headers/section maps across `compiler/src/*.pas` |
 
 ---
 

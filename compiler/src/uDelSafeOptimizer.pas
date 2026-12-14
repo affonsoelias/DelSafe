@@ -2,6 +2,16 @@ unit uDelSafeOptimizer;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeOptimizer — Compile-Time AST Folding & Dead-Code Pruning
+// -----------------------------------------------------------------------------
+// Purpose:        Folds constant arithmetic/logic/strings and prunes static
+//                 `if false` / `while false` / post-return unreachable nodes.
+// Inputs/Outputs: Lowered TASTModule -> simplified AST (--opt / --release).
+// Used by:        delsafec.lpr
+// Docs:           docs/compiler-guide/03_SEMANTICS_SAFETY.md
+// =============================================================================
+
 interface
 
 uses

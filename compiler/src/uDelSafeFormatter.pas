@@ -2,6 +2,16 @@ unit uDelSafeFormatter;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeFormatter — Canonical DelSafe Source Formatter (`delsafec fmt`)
+// -----------------------------------------------------------------------------
+// Purpose:        Reformats .dels files to standard indentation, casing, spacing,
+//                 and block alignment while preserving all comments.
+// Inputs/Outputs: Raw .dels text -> canonically formatted .dels text.
+// Used by:        delsafec.lpr, uDelSafeLSP (`textDocument/formatting`)
+// Docs:           docs/compiler-guide/05_TOOLING_ECOSYSTEM.md
+// =============================================================================
+
 interface
 
 uses

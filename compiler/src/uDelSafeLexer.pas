@@ -2,6 +2,16 @@ unit uDelSafeLexer;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeLexer — Source Scanner (Characters to Tokens)
+// -----------------------------------------------------------------------------
+// Purpose:        Scans .dels source text into a stream of TToken records while
+//                 tracking 1-based line/column positions and /// doc comments.
+// Inputs/Outputs: Source text string -> TToken stream with escapes and numbers.
+// Used by:        uDelSafeParser, uDelSafeFormatter, uDelSafeLinter, uDelSafeLSP
+// Docs:           docs/compiler-guide/02_FRONTEND_LEXER_AST.md
+// =============================================================================
+
 interface
 
 uses

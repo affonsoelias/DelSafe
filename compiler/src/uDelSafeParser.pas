@@ -2,6 +2,23 @@ unit uDelSafeParser;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeParser — Recursive-Descent Grammar Parser
+// -----------------------------------------------------------------------------
+// Purpose:        Parses tokens into a TASTModule tree, enforcing typed block
+//                 closers (`end if;`, `end record;`), bitfields, and `with (...)`.
+// Inputs/Outputs: TDelSafeLexer tokens -> validated TASTModule AST.
+// Used by:        delsafec.lpr, uDelSafeLinter, uDelSafeDoc, uDelSafeLSP
+// Docs:           docs/compiler-guide/02_FRONTEND_LEXER_AST.md
+//
+// Section Map:
+//   - Attributes & Helpers    : TParsedAttributes, Expect / Match / SaveState
+//   - Type & Record Parsing   : ParseTypeRef, ParseRecordDecl, ParseEnumDecl
+//   - Top-Level Declarations  : ParseImport, ParseFunction, ParseModule
+//   - Statements              : ParseStatement, ParseIf/While/For/Match/Defer
+//   - Expressions & Strings   : ParseExpr, ParsePrimaryExpr, ParseInterpolatedString
+// =============================================================================
+
 interface
 
 uses

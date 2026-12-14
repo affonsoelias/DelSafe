@@ -2,6 +2,16 @@ unit uDelSafeIncremental;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeIncremental — Incremental Build Cache & SHA-256 Digest Tracker
+// -----------------------------------------------------------------------------
+// Purpose:        Computes SHA-256 checksums across .dels inputs and flags so
+//                 unchanged modules skip redundant backend recompilation.
+// Inputs/Outputs: Module paths + build flags -> .delsafe/cache/build/ manifest.
+// Used by:        delsafec.lpr, uDelSafeRegistry, uDelSafeUpgrade
+// Docs:           docs/compiler-guide/04_BACKENDS_AND_ABI.md
+// =============================================================================
+
 interface
 
 uses

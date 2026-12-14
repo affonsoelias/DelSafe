@@ -2,6 +2,24 @@ unit uDelSafeTypeChecker;
 
 {$mode objfpc}{$H+}
 
+// =============================================================================
+// uDelSafeTypeChecker — Static Types, Contracts, Generics & Safety Rules
+// -----------------------------------------------------------------------------
+// Purpose:        Verifies types, contracts, definite init (E0381), @must_use
+//                 (E0966), Send/Sync spawn (E0965), packed bitfields (E0967),
+//                 errdefer rules (E0968), FFI ABI (E0960), and generics.
+// Inputs/Outputs: TASTModule -> type-annotated/monomorphized TASTModule + Errors.
+// Used by:        delsafec.lpr, uDelSafeLSP, uDelSafeProfiler
+// Docs:           docs/compiler-guide/03_SEMANTICS_SAFETY.md
+//
+// Section Map:
+//   - Intervals & Static Eval : TryEvalConstInt, TryEvalIntInterval, narrowing
+//   - Layout, ABI & Bitfields : IsUnionPodType, CheckCAbiBoundaryType, FindBitfieldMember
+//   - Generics & Traits       : MonomorphizeFunction, InstantiateGenericRecord
+//   - Expression Checking     : CheckExpr, CheckCall, CheckBinary/Unary/Match/Spawn
+//   - Stmt & Module Checking  : CheckStmt, CheckAssign, RegisterTypes, CheckModule
+// =============================================================================
+
 interface
 
 uses

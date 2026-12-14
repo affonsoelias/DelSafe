@@ -3,6 +3,16 @@ unit uDelSafeCfg;
 {$mode objfpc}{$H+}
 {$codepage utf8}
 
+// =============================================================================
+// uDelSafeCfg — Conditional Compilation (@cfg) Evaluator
+// -----------------------------------------------------------------------------
+// Purpose:        Evaluates @cfg(...) predicates (OS, arch, target, freestanding)
+//                 and prunes inactive declarations before semantic checks.
+// Inputs/Outputs: TASTModule + target OS/arch/backend -> filtered TASTModule.
+// Used by:        delsafec.lpr, uDelSafeLSP
+// Docs:           docs/compiler-guide/02_FRONTEND_LEXER_AST.md
+// =============================================================================
+
 interface
 
 uses

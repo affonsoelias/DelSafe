@@ -176,6 +176,7 @@ DelSafe uses a streamlined single-branch workflow during pre-1.0 development:
 - [Changelog](CHANGELOG.md)
 - [Documentation Index](docs/README.md)
 - [The DelSafe Masterclass Course (`00`–`14`)](docs/course/README.md)
+- [Compiler Internals Book (`00`–`06`)](docs/compiler-guide/README.md) *(How `delsafec` works internally, in plain English)*
 - [Beginner's Guide](docs/user-guide/BEGINNERS_GUIDE.md)
 - [Syntax Cheatsheet](docs/user-guide/SYNTAX_CHEATSHEET.md)
 - [CLI Reference Manual](docs/user-guide/CLI_GUIDE.md)
