@@ -1,0 +1,30 @@
+// expect-error: E0310
+module soundness_borrow_drop_escape_fail;
+
+type
+    ViewSink = record
+        tag: Int32;
+        view: Span<Int32>;
+    end record;
+
+procedure StoreIntoSink(mut borrow dst: ViewSink; s: Span<Int32>) is
+begin
+    dst.view := s;
+end StoreIntoSink;
+
+procedure EscapeFromLocal(mut borrow outer_sink: ViewSink) is
+var
+    local_arr: array[2] of Int32;
+begin
+    local_arr[0] := 1;
+    local_arr[1] := 2;
+    StoreIntoSink(mut borrow outer_sink, SpanFromArray(local_arr));
+end EscapeFromLocal;
+
+program Main;
+var
+    sink: ViewSink;
+begin
+    sink := Default(ViewSink);
+    EscapeFromLocal(mut borrow sink);
+end soundness_borrow_drop_escape_fail.

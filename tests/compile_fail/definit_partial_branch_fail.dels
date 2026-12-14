@@ -1,0 +1,17 @@
+// expect-error: E0381
+module definit_partial_branch_fail;
+
+function Compute(flag: Bool) return Int32 is
+var
+    x: Int32;
+begin
+    if flag then
+        x := 10;
+    end if;
+    return x;
+end Compute;
+
+program Main;
+begin
+    PrintLn("%d", Compute(false));
+end definit_partial_branch_fail.

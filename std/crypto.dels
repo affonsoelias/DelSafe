@@ -121,6 +121,7 @@ begin
     h[0] := $6a09e667; h[1] := $bb67ae85; h[2] := $3c6ef372; h[3] := $a54ff53a;
     h[4] := $510e527f; h[5] := $9b05688c; h[6] := $1f83d9ab; h[7] := $5be0cd19;
 
+    w[0] := 0;
     blk := 0;
     while blk < padded_len do
         i := 0;
@@ -281,6 +282,7 @@ begin
     h[7] := U64($5be0cd19, $137e2179);
     all_ones := U64($FFFFFFFF, $FFFFFFFF);
 
+    w[0] := 0;
     blk := 0;
     while blk < padded_len do
         i := 0;

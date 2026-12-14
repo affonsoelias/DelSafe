@@ -1,0 +1,15 @@
+// expect-error: E0308
+module distinct_type_mix_fail;
+
+type
+    UserId = distinct Int64;
+    OrderId = distinct Int64;
+
+program Main;
+var
+    u: UserId;
+    o: OrderId;
+begin
+    u := UserId(1);
+    o := u;
+end distinct_type_mix_fail.

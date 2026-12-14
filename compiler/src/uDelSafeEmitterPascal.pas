@@ -7272,6 +7272,14 @@ Begin
   Else If Stmt is TASTAssignStmt Then
          Begin
            Assign := TASTAssignStmt(Stmt);
+           If (Assign.Target is TASTIdentifierExpr) And (TASTIdentifierExpr(Assign.Target).Name = '_') Then
+             Begin
+               If (Assign.Expr is TASTCallExpr) Or (Assign.Expr is TASTAwaitExpr) Or (Assign.Expr is TASTSpawnExpr) Then
+                 Emit(EmitExpr(Assign.Expr) + ';')
+               Else
+                 Emit('// discard: ' + EmitExpr(Assign.Expr));
+               Exit;
+             End;
            TargetT := GetExprTypeName(Assign.Target);
            If Assign.Expr is TASTMapLiteralExpr Then
              EmitMapLiteralAssign(EmitExpr(Assign.Target), TargetT,

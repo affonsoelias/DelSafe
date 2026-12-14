@@ -114,6 +114,7 @@ begin
 
     // 5. Net Result-returning binary & text loopback
     bound := false;
+    srv := Net.Socket(fd: -1, port: 0, host: "", is_open: false);
     port := 19475;
     for candidate := 19475 to 19485 do
         srv_res := Net.Listen(UInt32(candidate), 4);

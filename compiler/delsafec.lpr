@@ -127,7 +127,7 @@ Begin
   WriteLn('  --target=wasm     Compile generating WebAssembly binary (.wasm) via Clang');
   WriteLn('  --target=js       Compile generating JavaScript (.js) via Pas2JS');
   WriteLn('  --cc=<gcc|clang>  Select the native C compiler (default: gcc)');
-  WriteLn('  --sanitize=<mode> Enable C99 sanitizers: address, undefined, or all');
+  WriteLn('  --sanitize=<mode> Enable C99 sanitizers: address, undefined, thread, or all');
   WriteLn('  --backend=<name>  Override the target toolchain (e.g., clang, pas2js)');
   WriteLn('  --html            Generate minimal HTML wrapper to test .wasm or .js in the browser');
   WriteLn('  --check-only      Run syntax, type, and borrow checker analysis only');
@@ -376,8 +376,9 @@ Begin
   If (M = '') Or (M = 'none') Then Exit('');
   If (M = 'address') Or (M = 'asan') Then Exit('address');
   If (M = 'undefined') Or (M = 'ubsan') Then Exit('undefined');
+  If (M = 'thread') Or (M = 'tsan') Then Exit('thread');
   If (M = 'all') Or (M = 'address,undefined') Or (M = 'undefined,address') Then Exit('all');
-  raise Exception.CreateFmt('Invalid --sanitize mode "%s". Expected: address, undefined, all, or none.', [RawMode]);
+  raise Exception.CreateFmt('Invalid --sanitize mode "%s". Expected: address, undefined, thread, all, or none.', [RawMode]);
 End;
 
 Procedure InitGlobalPaths;

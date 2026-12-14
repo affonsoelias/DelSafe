@@ -16,6 +16,7 @@ var
     raw_req, body1, body2, res1, res2: String;
 begin
     bound := false;
+    srv := Default(Server);
     port := 18741;
     for candidate := 18741 to 18750 do
         srv := NewServer(UInt32(candidate));

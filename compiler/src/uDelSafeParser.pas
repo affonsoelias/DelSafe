@@ -22,6 +22,8 @@ type
     IsNaked: Boolean;
     IsPacked: Boolean;
     IsReprC: Boolean;
+    IsMustUse: Boolean;
+    MustUseReason: string;
     AlignBytes: Integer;
     SectionName: string;
     LinkName: string;
@@ -713,6 +715,8 @@ begin
   Attrs.IsNaked := False;
   Attrs.IsPacked := False;
   Attrs.IsReprC := False;
+  Attrs.IsMustUse := False;
+  Attrs.MustUseReason := '';
   Attrs.AlignBytes := 0;
   Attrs.SectionName := '';
   Attrs.LinkName := '';
@@ -733,6 +737,8 @@ begin
   Attrs.IsNaked := False;
   Attrs.IsPacked := False;
   Attrs.IsReprC := False;
+  Attrs.IsMustUse := False;
+  Attrs.MustUseReason := '';
   Attrs.AlignBytes := 0;
   Attrs.SectionName := '';
   Attrs.LinkName := '';
@@ -774,6 +780,10 @@ begin
     Dst.IsPacked := True;
   if Src.IsReprC then
     Dst.IsReprC := True;
+  if Src.IsMustUse then
+    Dst.IsMustUse := True;
+  if Src.MustUseReason <> '' then
+    Dst.MustUseReason := Src.MustUseReason;
   if Src.AlignBytes > 0 then
     Dst.AlignBytes := Src.AlignBytes;
   if Src.SectionName <> '' then
@@ -879,6 +889,15 @@ begin
   else if SameText(AttrId, 'packed') then
   begin
     Attrs.IsPacked := True;
+  end
+  else if SameText(AttrId, 'must_use') then
+  begin
+    Attrs.IsMustUse := True;
+    if Match(tokLParen) then
+    begin
+      Attrs.MustUseReason := Trim(Expect(tokStringLiteral, 'Expected reason string in @must_use("...")').Value);
+      Expect(tokRParen, 'Expected ")" to close must_use');
+    end;
   end
   else if SameText(AttrId, 'repr') then
   begin
@@ -1138,7 +1157,7 @@ var
   MapDecl: TASTMapDecl;
   AliasDecl: TASTTypeAliasDecl;
   CurrentAttrs: TParsedAttributes;
-  SecHasVis, SecIsPub, ItemHasVis, ItemIsPub, RecIsPacked, RecIsUnion: Boolean;
+  SecHasVis, SecIsPub, ItemHasVis, ItemIsPub, RecIsPacked, RecIsUnion, IsDistinctAlias: Boolean;
   GenParams: TStringList;
 begin
   Expect(tokType);
@@ -1206,6 +1225,11 @@ begin
           RecDecl := ParseRecordDecl(TypeName, TLine, TCol, RecIsUnion);
           RecDecl.IsPacked := RecIsPacked;
           RecDecl.IsReprC := CurrentAttrs.IsReprC or SectionAttrs.IsReprC;
+          RecDecl.IsMustUse := CurrentAttrs.IsMustUse or SectionAttrs.IsMustUse;
+          if CurrentAttrs.MustUseReason <> '' then
+            RecDecl.MustUseReason := CurrentAttrs.MustUseReason
+          else
+            RecDecl.MustUseReason := SectionAttrs.MustUseReason;
           if CurrentAttrs.AlignBytes > 0 then
             RecDecl.AlignBytes := CurrentAttrs.AlignBytes
           else
@@ -1223,6 +1247,11 @@ begin
         begin
           EnumDecl := ParseEnumDecl(TypeName, TLine, TCol);
           EnumDecl.DocComment := TypeDoc;
+          EnumDecl.IsMustUse := CurrentAttrs.IsMustUse or SectionAttrs.IsMustUse;
+          if CurrentAttrs.MustUseReason <> '' then
+            EnumDecl.MustUseReason := CurrentAttrs.MustUseReason
+          else
+            EnumDecl.MustUseReason := SectionAttrs.MustUseReason;
           EnumDecl.Derives.AddStrings(CurrentAttrs.Derives);
           EnumDecl.Derives.AddStrings(SectionAttrs.Derives);
           EnumDecl.CfgCondition := EffectiveCfg;
@@ -1342,8 +1371,16 @@ begin
         end
         else
         begin
+          IsDistinctAlias := Check(tokIdentifier) and SameText(FCurTok.Value, 'distinct');
+          if IsDistinctAlias then Advance;
           AliasTarget := ParseTypeRef();
           AliasDecl := TASTTypeAliasDecl.Create(TLine, TCol, TypeName, AliasTarget);
+          AliasDecl.IsDistinct := IsDistinctAlias;
+          AliasDecl.IsMustUse := CurrentAttrs.IsMustUse or SectionAttrs.IsMustUse;
+          if CurrentAttrs.MustUseReason <> '' then
+            AliasDecl.MustUseReason := CurrentAttrs.MustUseReason
+          else
+            AliasDecl.MustUseReason := SectionAttrs.MustUseReason;
           AliasDecl.DocComment := TypeDoc;
           AliasDecl.CfgCondition := EffectiveCfg;
           AliasDecl.HasExplicitVis := ItemHasVis;
@@ -1818,6 +1855,8 @@ begin
   Result.ExportAbi := ExportAbi;
   Result.InlineMode := Attrs.InlineMode;
   Result.IsCold := Attrs.IsCold;
+  Result.IsMustUse := Attrs.IsMustUse;
+  Result.MustUseReason := Attrs.MustUseReason;
   Result.AlignBytes := Attrs.AlignBytes;
   Result.SectionName := Attrs.SectionName;
   Result.LinkName := Attrs.LinkName;
@@ -2607,6 +2646,15 @@ var
   TargetExpr: TASTExpr;
   OpStr: string;
 begin
+  if Check(tokUnderscore) and (FPeekTok.Kind = tokAssign) then
+  begin
+    TargetExpr := TASTIdentifierExpr.Create(FCurTok.Line, FCurTok.Col, '_');
+    Advance; // consume '_'
+    Advance; // consume ':='
+    Expr := ParseExpr;
+    Result := TASTAssignStmt.Create(TargetExpr.Line, TargetExpr.Col, TargetExpr, Expr);
+    Exit;
+  end;
   Expr := ParseExpr;
   if Match(tokAssign) then
   begin
@@ -3570,6 +3618,9 @@ begin
             if StubFunc.IsCdecl then ImplFunc.IsCdecl := True;
             if ImplFunc.InlineMode = '' then ImplFunc.InlineMode := StubFunc.InlineMode;
             if StubFunc.IsCold then ImplFunc.IsCold := True;
+            if StubFunc.IsMustUse then ImplFunc.IsMustUse := True;
+            if (ImplFunc.MustUseReason = '') and (StubFunc.MustUseReason <> '') then
+              ImplFunc.MustUseReason := StubFunc.MustUseReason;
             if StubFunc.IsNoReturn then ImplFunc.IsNoReturn := True;
             if StubFunc.IsNaked then ImplFunc.IsNaked := True;
             if ImplFunc.AlignBytes = 0 then ImplFunc.AlignBytes := StubFunc.AlignBytes;

@@ -3516,11 +3516,12 @@ begin
   ModeNorm := LowerCase(Trim(SanitizeMode));
   if (ModeNorm = 'asan') then ModeNorm := 'address'
   else if (ModeNorm = 'ubsan') then ModeNorm := 'undefined'
+  else if (ModeNorm = 'tsan') then ModeNorm := 'thread'
   else if (ModeNorm = 'address,undefined') or (ModeNorm = 'undefined,address') then ModeNorm := 'all';
 
-  if (ModeNorm <> 'address') and (ModeNorm <> 'undefined') and (ModeNorm <> 'all') then
+  if (ModeNorm <> 'address') and (ModeNorm <> 'undefined') and (ModeNorm <> 'thread') and (ModeNorm <> 'all') then
   begin
-    NoteOrErr := Format('Invalid sanitizer mode "%s". Expected: address, undefined, or all.', [SanitizeMode]);
+    NoteOrErr := Format('Invalid sanitizer mode "%s". Expected: address, undefined, thread, or all.', [SanitizeMode]);
     Exit(False);
   end;
 
@@ -3551,6 +3552,8 @@ begin
     CandFlags := '-fsanitize=address -fno-omit-frame-pointer -g'
   else if ModeNorm = 'undefined' then
     CandFlags := '-fsanitize=undefined -fno-omit-frame-pointer -g'
+  else if ModeNorm = 'thread' then
+    CandFlags := '-fsanitize=thread -fno-omit-frame-pointer -g'
   else
     CandFlags := '-fsanitize=address,undefined -fno-omit-frame-pointer -g';
 

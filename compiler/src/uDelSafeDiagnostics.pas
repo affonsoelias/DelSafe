@@ -784,9 +784,9 @@ function BuildEnrichedDiagnostic(const ACode, ARawMessage, AFilePath, ASourceTex
                                  AModule: TASTModule; ASymbols: TSymbolTable): TDelSafeDiagnostic;
 var
   Lines, Quotes, Cands: TStringList;
-  CleanMsg, SymName, OwnerRec, Closest, StdMod, CloserText, LineText: string;
+  CleanMsg, SymName, OwnerRec, Closest, StdMod, CloserText, LineText, DeclType: string;
   SCol, ECol, TokCol, TakeCol, LetLine, LetStartCol, LetEndCol, InsLine: Integer;
-  MovedEndCol, I: Integer;
+  MovedEndCol, I, ColonPos, SemiPos: Integer;
   AlreadyImported: Boolean;
 begin
   CleanMsg := StripBracketPrefix(ARawMessage);
@@ -976,7 +976,9 @@ begin
     // 4. Type Mismatch (`E0308`)
     else if ACode = 'E0308' then
     begin
-      if (Pos('CStr', CleanMsg) > 0) and (Pos('String', CleanMsg) > 0) then
+      if (Pos('distinct', LowerCase(CleanMsg)) > 0) and (Quotes.Count >= 1) then
+        Result.AddHelp(Format('Nominal "distinct" types do not implicitly coerce; convert explicitly with "as %s" or "%s(...)".', [Quotes[0], Quotes[0]]))
+      else if (Pos('CStr', CleanMsg) > 0) and (Pos('String', CleanMsg) > 0) then
       begin
         if (Pos('expected "String"', CleanMsg) > 0) or (Pos('expects "String"', CleanMsg) > 0) or
            (Pos('found: CStr', CleanMsg) > 0) or (Pos('got "CStr"', CleanMsg) > 0) then
@@ -1008,6 +1010,49 @@ begin
     else if ACode = 'E0965' then
     begin
       Result.AddHelp('Pass Send-safe owned values, wrap shared state in Mutex / Atomic / Channel, or use an explicit "unsafe ... end unsafe;" block after auditing thread safety.');
+    end
+    // 6d. Ignored @must_use / Result / Task return value (`E0966`)
+    else if ACode = 'E0966' then
+    begin
+      Result.AddHelp('Handle Result (`?`, `match`), await Task (`await ...`), bind to a variable, or explicitly discard with `_ := ...`.');
+      Result.AddSingleEditSuggestion(
+        'Explicitly discard the return value with "_ := ..."',
+        daMaybeIncorrect,
+        AFilePath, ALine, SCol, ALine, SCol, '_ := ');
+    end
+    // 6e. Definite initialization check (`E0381`)
+    else if ACode = 'E0381' then
+    begin
+      SymName := '';
+      if Quotes.Count >= 1 then SymName := Quotes[0];
+      Result.AddHelp(Format('Assign "%s" on every control-flow path before reading it, or initialize at declaration with `:= Default(...)`.', [SymName]));
+      if SymName <> '' then
+      begin
+        for I := Min(Lines.Count, ALine - 1) downto Max(1, ALine - 120) do
+        begin
+          LineText := Lines[I - 1];
+          TokCol := FindWordColumnOnLine(LineText, SymName);
+          if TokCol > 0 then
+          begin
+            ColonPos := Pos(':', Copy(LineText, TokCol + Length(SymName), Length(LineText)));
+            SemiPos := Pos(';', Copy(LineText, TokCol + Length(SymName), Length(LineText)));
+            if (ColonPos > 0) and (SemiPos > ColonPos) and (Pos(':=', LineText) = 0) and (Pos('=', LineText) = 0) then
+            begin
+              ColonPos := TokCol + Length(SymName) + ColonPos - 1;
+              SemiPos := TokCol + Length(SymName) + SemiPos - 1;
+              DeclType := Trim(Copy(LineText, ColonPos + 1, SemiPos - ColonPos - 1));
+              if DeclType <> '' then
+              begin
+                Result.AddSingleEditSuggestion(
+                  Format('Initialize "%s" with Default(%s)', [SymName, DeclType]),
+                  daMaybeIncorrect,
+                  AFilePath, I, SemiPos, I, SemiPos, Format(' := Default(%s)', [DeclType]));
+                Break;
+              end;
+            end;
+          end;
+        end;
+      end;
     end
     // 7. Syntax Errors (`E0001`)
     else if ACode = 'E0001' then
@@ -1507,7 +1552,7 @@ begin
   else if C = 'E0308' then
     Result :=
       'E0308: Type Mismatch' + LineEnding + LineEnding +
-      'The expression type does not match the expected target/return/parameter type. DelSafe requires explicit casts (`x as Int64`) and explicit CStr conversions (`CStrToString`, `StringAsCStr`).' + LineEnding + LineEnding +
+      'The expression type does not match the expected target/return/parameter type. DelSafe requires explicit casts (`x as Int64`), explicit `distinct` conversions (`UserId(x)` or `x as UserId`), and explicit CStr conversions (`CStrToString`, `StringAsCStr`).' + LineEnding + LineEnding +
       'Failing example:' + LineEnding +
       '  var s: String := c_ptr; // CStr' + LineEnding + LineEnding +
       'Fixed example:' + LineEnding +
@@ -1534,7 +1579,19 @@ begin
   else if C = 'E0369' then
     Result :=
       'E0369: Invalid Binary Operator for Operand Types' + LineEnding + LineEnding +
-      'Check that both operands support the operator (numeric, String concatenation, or Bool logic).'
+      'Check that both operands support the operator (numeric, String concatenation, or Bool logic). Note that `distinct` nominal types do not expose base arithmetic (`+`, `-`, `*`) directly unless converted explicitly.'
+  else if C = 'E0381' then
+    Result :=
+      'E0381: Use of Possibly-Uninitialized Variable (Definite Initialization)' + LineEnding + LineEnding +
+      'Local scalar, record, pointer, array, Option, Result, or Task variables without an initializer must be assigned on every reachable path before they are read.' + LineEnding + LineEnding +
+      'Failing example:' + LineEnding +
+      '  var total: Int32;' + LineEnding +
+      '  if flag then total := 10; end if;' + LineEnding +
+      '  PrintLn("%d", total); // E0381!' + LineEnding + LineEnding +
+      'Fixed example:' + LineEnding +
+      '  var total: Int32 := Default(Int32);' + LineEnding +
+      '  if flag then total := 10; end if;' + LineEnding +
+      '  PrintLn("%d", total);'
   else if C = 'E0382' then
     Result :=
       'E0382: Use of Moved Value (Ownership Transferred via "take")' + LineEnding + LineEnding +
@@ -1601,6 +1658,15 @@ begin
       'Fixed examples:' + LineEnding +
       '  t := spawn WorkerMut(mtx, mut borrow counter); // protected by Mutex' + LineEnding +
       '  t := spawn WorkerVal(counter);                 // pass by value'
+  else if C = 'E0966' then
+    Result :=
+      'E0966: Unused @must_use, Result<T, E>, or Task<T> Return Value' + LineEnding + LineEnding +
+      'Values returned as `Result<T, E>`, `Task<T>`, or types/functions annotated with `@must_use` must not be silently dropped.' + LineEnding + LineEnding +
+      'Failing example:' + LineEnding +
+      '  TryConnect(); // E0966 if TryConnect returns Result or is @must_use' + LineEnding + LineEnding +
+      'Fixed examples:' + LineEnding +
+      '  let res := TryConnect();' + LineEnding +
+      '  _ := TryConnect(); // explicit intentional discard'
   else
     Result := '';
 end;
@@ -1631,6 +1697,7 @@ begin
     '  E0310  Borrowed reference escapes lifetime' + LineEnding +
     '  E0312  Operation requires "unsafe ... end unsafe;"' + LineEnding +
     '  E0369  Binary operator unsupported for types' + LineEnding +
+    '  E0381  Use of possibly-uninitialized variable' + LineEnding +
     '  E0382  Use of moved value ("take")' + LineEnding +
     '  E0384  Cannot mutate immutable "let" binding' + LineEnding +
     '  E0412  Undefined type in scope' + LineEnding +
@@ -1647,7 +1714,8 @@ begin
     '  E0950  Managed heap/OS feature forbidden in --freestanding' + LineEnding +
     '  E0951  Unsupported inline assembly in --freestanding' + LineEnding +
     '  E0960  Non-C-ABI type crossing export cdecl / extern c boundary' + LineEnding +
-    '  E0965  Non-Send or unsynchronized capture crossing spawn thread boundary';
+    '  E0965  Non-Send or unsynchronized capture crossing spawn thread boundary' + LineEnding +
+    '  E0966  Unused @must_use, Result<T, E>, or Task<T> return value';
 end;
 
 end.

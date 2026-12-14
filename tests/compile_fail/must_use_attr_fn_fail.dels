@@ -1,0 +1,13 @@
+// expect-error: E0966
+module must_use_attr_fn_fail;
+
+@must_use("result must be inspected")
+function Validate() return Bool is
+begin
+    return true;
+end Validate;
+
+program Main;
+begin
+    Validate();
+end must_use_attr_fn_fail.

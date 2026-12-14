@@ -1,0 +1,12 @@
+// expect-error: E0966
+module must_use_result_discard_fail;
+
+function ComputeOk() return Result<Int32, String> is
+begin
+    return Ok(42);
+end ComputeOk;
+
+program Main;
+begin
+    ComputeOk();
+end must_use_result_discard_fail.

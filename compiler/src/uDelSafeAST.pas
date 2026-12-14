@@ -453,6 +453,8 @@ type
     IsPacked: Boolean;
     IsUnion: Boolean;
     IsReprC: Boolean;
+    IsMustUse: Boolean;
+    MustUseReason: string;
     AlignBytes: Integer;
     constructor Create(ALine, ACol: Integer; const AName: string);
     destructor Destroy; override;
@@ -477,6 +479,8 @@ type
     Variants: TASTNodeList; // TASTEnumVariant
     Derives: TStringList;
     CfgCondition: string;
+    IsMustUse: Boolean;
+    MustUseReason: string;
     constructor Create(ALine, ACol: Integer; const AName: string);
     destructor Destroy; override;
     function HasDerive(const ADerive: string): Boolean;
@@ -537,6 +541,9 @@ type
     TargetType: string;
     DocComment: string;
     CfgCondition: string;
+    IsDistinct: Boolean;
+    IsMustUse: Boolean;
+    MustUseReason: string;
     constructor Create(ALine, ACol: Integer; const AName, ATargetType: string);
     function Dump(Indent: Integer = 0): string; override;
   end;
@@ -576,6 +583,8 @@ type
     IsNaked: Boolean;
     InlineMode: string;        // 'always', 'never', ''
     IsCold: Boolean;
+    IsMustUse: Boolean;
+    MustUseReason: string;
     AlignBytes: Integer;
     SectionName: string;
     LinkName: string;
@@ -1784,6 +1793,8 @@ begin
   IsPacked := False;
   IsUnion := False;
   IsReprC := False;
+  IsMustUse := False;
+  MustUseReason := '';
   AlignBytes := 0;
 end;
 
@@ -1854,6 +1865,8 @@ begin
   Variants := TASTNodeList.Create;
   Derives := TStringList.Create;
   CfgCondition := '';
+  IsMustUse := False;
+  MustUseReason := '';
 end;
 
 destructor TASTEnumDecl.Destroy;
@@ -1988,11 +2001,17 @@ begin
   TargetType := ATargetType;
   DocComment := '';
   CfgCondition := '';
+  IsDistinct := False;
+  IsMustUse := False;
+  MustUseReason := '';
 end;
 
 function TASTTypeAliasDecl.Dump(Indent: Integer): string;
 begin
-  Result := MakeIndent(Indent) + Format('Alias Type: %s = %s', [Name, TargetType]);
+  if IsDistinct then
+    Result := MakeIndent(Indent) + Format('Distinct Type: %s = distinct %s', [Name, TargetType])
+  else
+    Result := MakeIndent(Indent) + Format('Alias Type: %s = %s', [Name, TargetType]);
 end;
 
 { TASTParam }
@@ -2039,6 +2058,8 @@ begin
   IsNaked := False;
   InlineMode := '';
   IsCold := False;
+  IsMustUse := False;
+  MustUseReason := '';
   AlignBytes := 0;
   SectionName := '';
   LinkName := '';

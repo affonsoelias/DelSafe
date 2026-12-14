@@ -89,6 +89,10 @@ type
     function IsUnionPodType(const AType: string; Depth: Integer = 0): Boolean;
     function IsFreestandingAllowedBuiltin(const AName: string): Boolean;
     function ResolveAliasType(const AType: string): string;
+    function ResolveUnderlyingType(const AType: string): string;
+    function IsDistinctType(const AType: string; out BaseType: string): Boolean;
+    function DistinctHintSuffix(const T1, T2: string): string;
+    procedure CheckMustUseDiscarded(Expr: TASTExpr; const RetType: string; ALine, ACol: Integer);
     function IsNumericType(const AType: string): Boolean;
     function IsIntegerType(const AType: string): Boolean;
     function IsAtomicIntType(const AType: string): Boolean;
@@ -1269,7 +1273,7 @@ var
   T, InnerT: string;
 begin
   if not FFreestanding then Exit;
-  T := NormalizeTypeName(ResolveAliasType(AType));
+  T := NormalizeTypeName(ResolveUnderlyingType(AType));
   if T = '' then Exit;
   if IsSpanType(T, InnerT) then
   begin
@@ -1294,7 +1298,7 @@ procedure TDelSafeTypeChecker.CheckCAbiBoundaryType(const AType, RoutineName: st
 var
   T, InnerT: string;
 begin
-  T := NormalizeTypeName(ResolveAliasType(AType));
+  T := NormalizeTypeName(ResolveUnderlyingType(AType));
   if T = '' then Exit;
   if IsSpanType(T, InnerT) then
   begin
@@ -1368,7 +1372,7 @@ var
 begin
   Reason := '';
   if Depth > 12 then Exit(True);
-  T := NormalizeTypeName(ResolveAliasType(Trim(AType)));
+  T := NormalizeTypeName(ResolveUnderlyingType(Trim(AType)));
   if (T = '') or SameText(T, 'Void') then Exit(True);
 
   if (T = 'Pointer') or (Pos('^', T) = 1) then
@@ -1606,6 +1610,8 @@ begin
     Sym := FSymbols.ResolveTypeSymbol(Cur);
     if Assigned(Sym) and (Sym.Kind = skType) and (Sym.Node is TASTTypeAliasDecl) then
     begin
+      if TASTTypeAliasDecl(Sym.Node).IsDistinct then
+        Break;
       Cur := Trim(TASTTypeAliasDecl(Sym.Node).TargetType);
       Inc(Hops);
     end
@@ -1613,6 +1619,140 @@ begin
       Break;
   end;
   Result := Cur;
+end;
+
+function TDelSafeTypeChecker.ResolveUnderlyingType(const AType: string): string;
+var
+  Cur: string;
+  Sym: TSymbol;
+  Hops: Integer;
+begin
+  Cur := Trim(AType);
+  Hops := 0;
+  while (Hops < 8) and Assigned(FSymbols) do
+  begin
+    Sym := FSymbols.ResolveTypeSymbol(Cur);
+    if Assigned(Sym) and (Sym.Kind = skType) and (Sym.Node is TASTTypeAliasDecl) then
+    begin
+      Cur := Trim(TASTTypeAliasDecl(Sym.Node).TargetType);
+      Inc(Hops);
+    end
+    else
+      Break;
+  end;
+  Result := Cur;
+end;
+
+function TDelSafeTypeChecker.IsDistinctType(const AType: string; out BaseType: string): Boolean;
+var
+  Cur: string;
+  Sym: TSymbol;
+begin
+  Result := False;
+  BaseType := '';
+  Cur := NormalizeTypeName(ResolveAliasType(AType));
+  if (Cur <> '') and Assigned(FSymbols) then
+  begin
+    Sym := FSymbols.ResolveTypeSymbol(Cur);
+    if Assigned(Sym) and (Sym.Kind = skType) and (Sym.Node is TASTTypeAliasDecl) and
+       TASTTypeAliasDecl(Sym.Node).IsDistinct then
+    begin
+      BaseType := TASTTypeAliasDecl(Sym.Node).TargetType;
+      Exit(True);
+    end;
+  end;
+end;
+
+function TDelSafeTypeChecker.DistinctHintSuffix(const T1, T2: string): string;
+var
+  UnusedBase: string;
+begin
+  if IsDistinctType(T1, UnusedBase) or IsDistinctType(T2, UnusedBase) then
+    Result := ' (distinct nominal type — convert explicitly with "as ..." or "TypeName(...)")'
+  else
+    Result := '';
+end;
+
+procedure TDelSafeTypeChecker.CheckMustUseDiscarded(Expr: TASTExpr; const RetType: string; ALine, ACol: Integer);
+var
+  NormRet, BaseAlias, Reason: string;
+  Call: TASTCallExpr;
+  Sym: TSymbol;
+  FuncNode: TASTFunction;
+begin
+  NormRet := NormalizeTypeName(ResolveAliasType(RetType));
+  if (NormRet = '') or SameText(NormRet, 'Void') or SameText(NormRet, 'Unknown') then
+    Exit;
+
+  if Pos('Result<', NormRet) = 1 then
+    Error('E0966', Format('Unused "%s" value must be handled (use "?", "match", assign to a variable, or explicitly discard with "_ := ...")',
+      [NormRet]), ALine, ACol);
+
+  if Pos('Task<', NormRet) = 1 then
+    Error('E0966', Format('Unused "%s" handle must be awaited or stored (use "await ...", assign to a variable, or explicitly discard with "_ := ...")',
+      [NormRet]), ALine, ACol);
+
+  if Expr is TASTCallExpr then
+  begin
+    Call := TASTCallExpr(Expr);
+    if (Call.Callee <> '') and Assigned(FSymbols) then
+    begin
+      Sym := FSymbols.Resolve(Call.Callee);
+      if Assigned(Sym) and (Sym.Kind = skFunction) and Assigned(Sym.Node) and (Sym.Node is TASTFunction) then
+      begin
+        FuncNode := TASTFunction(Sym.Node);
+        if FuncNode.IsMustUse then
+        begin
+          Reason := FuncNode.MustUseReason;
+          if Reason <> '' then
+            Error('E0966', Format('Unused return value of @must_use function "%s": %s (assign or discard with "_ := ...")',
+              [FuncNode.Name, Reason]), ALine, ACol)
+          else
+            Error('E0966', Format('Unused return value of @must_use function "%s" (assign to a variable or explicitly discard with "_ := ...")',
+              [FuncNode.Name]), ALine, ACol);
+        end;
+      end;
+    end;
+  end;
+
+  if Assigned(FSymbols) then
+  begin
+    BaseAlias := NormalizeTypeName(ResolveAliasType(RetType));
+    Sym := FSymbols.ResolveTypeSymbol(BaseAlias);
+    if Assigned(Sym) and (Sym.Kind = skType) and Assigned(Sym.Node) then
+    begin
+      if (Sym.Node is TASTRecordDecl) and TASTRecordDecl(Sym.Node).IsMustUse then
+      begin
+        Reason := TASTRecordDecl(Sym.Node).MustUseReason;
+        if Reason <> '' then
+          Error('E0966', Format('Unused @must_use value of type "%s": %s (assign or discard with "_ := ...")',
+            [BaseAlias, Reason]), ALine, ACol)
+        else
+          Error('E0966', Format('Unused @must_use value of type "%s" (assign to a variable or explicitly discard with "_ := ...")',
+            [BaseAlias]), ALine, ACol);
+      end
+      else if (Sym.Node is TASTEnumDecl) and TASTEnumDecl(Sym.Node).IsMustUse then
+      begin
+        Reason := TASTEnumDecl(Sym.Node).MustUseReason;
+        if Reason <> '' then
+          Error('E0966', Format('Unused @must_use value of type "%s": %s (assign or discard with "_ := ...")',
+            [BaseAlias, Reason]), ALine, ACol)
+        else
+          Error('E0966', Format('Unused @must_use value of type "%s" (assign to a variable or explicitly discard with "_ := ...")',
+            [BaseAlias]), ALine, ACol);
+      end
+      else if (Sym.Node is TASTTypeAliasDecl) and TASTTypeAliasDecl(Sym.Node).IsMustUse then
+      begin
+        Reason := TASTTypeAliasDecl(Sym.Node).MustUseReason;
+        if Reason <> '' then
+          Error('E0966', Format('Unused @must_use value of type "%s": %s (assign or discard with "_ := ...")',
+            [BaseAlias, Reason]), ALine, ACol)
+        else
+          Error('E0966', Format('Unused @must_use value of type "%s" (assign to a variable or explicitly discard with "_ := ...")',
+            [BaseAlias]), ALine, ACol);
+      end;
+    end;
+  end;
 end;
 
 function TDelSafeTypeChecker.IsNumericType(const AType: string): Boolean;
@@ -3335,7 +3475,8 @@ begin
   if (Bin.Op = '=') or (Bin.Op = '<>') or (Bin.Op = '<') or (Bin.Op = '<=') or (Bin.Op = '>') or (Bin.Op = '>=') then
   begin
     if not TypesAreCompatible(LeftType, RightType) and not TypesAreCompatible(RightType, LeftType) then
-      Error('E0308', Format('Comparison between incompatible types: "%s" and "%s"', [LeftType, RightType]), Bin.Line, Bin.Col);
+      Error('E0308', Format('Comparison between incompatible types: "%s" and "%s"%s',
+        [LeftType, RightType, DistinctHintSuffix(LeftType, RightType)]), Bin.Line, Bin.Col);
     Exit('Bool');
   end;
 
@@ -3468,46 +3609,48 @@ end;
 
 function TDelSafeTypeChecker.CheckCast(Cast: TASTCastExpr): string;
 var
-  SrcType, TgtType: string;
+  SrcType, TgtType, SrcBase, TgtBase: string;
   IsSrcPtr, IsTgtPtr, IsSrcScalar, IsTgtScalar: Boolean;
   SrcSym: TSymbol;
 begin
   SrcType := NormalizeTypeName(ResolveAliasType(CheckExpr(Cast.Expr)));
   TgtType := NormalizeTypeName(ResolveAliasType(Cast.TargetType));
+  SrcBase := NormalizeTypeName(ResolveUnderlyingType(SrcType));
+  TgtBase := NormalizeTypeName(ResolveUnderlyingType(TgtType));
   if not FSymbols.ResolveType(Cast.TargetType) then
     Error('E0412', Format('Target type "%s" in "as" cast not found', [Cast.TargetType]), Cast.Line, Cast.Col);
   CheckFreestandingType(TgtType, Cast.Line, Cast.Col);
 
-  if SrcType = TgtType then
+  if (SrcType = TgtType) or (SrcBase = TgtBase) then
     Exit(TgtType);
 
-  IsSrcPtr := (Pos('^', SrcType) = 1) or (SrcType = 'Pointer') or (SrcType = 'CStr') or (Pos('cfn(', SrcType) = 1);
-  IsTgtPtr := (Pos('^', TgtType) = 1) or (TgtType = 'Pointer') or (TgtType = 'CStr') or (Pos('cfn(', TgtType) = 1);
+  IsSrcPtr := (Pos('^', SrcBase) = 1) or (SrcBase = 'Pointer') or (SrcBase = 'CStr') or (Pos('cfn(', SrcBase) = 1);
+  IsTgtPtr := (Pos('^', TgtBase) = 1) or (TgtBase = 'Pointer') or (TgtBase = 'CStr') or (Pos('cfn(', TgtBase) = 1);
 
-  SrcSym := FSymbols.ResolveTypeSymbol(SrcType);
-  IsSrcScalar := IsNumericType(SrcType) or (SrcType = 'IntLiteral') or (SrcType = 'FloatLiteral') or
-                 (SrcType = 'Char') or (SrcType = 'Bool') or
+  SrcSym := FSymbols.ResolveTypeSymbol(SrcBase);
+  IsSrcScalar := IsNumericType(SrcBase) or (SrcBase = 'IntLiteral') or (SrcBase = 'FloatLiteral') or
+                 (SrcBase = 'Char') or (SrcBase = 'Bool') or
                  (Assigned(SrcSym) and ((SrcSym.Node is TASTEnumDecl) or (SrcSym.Node is TASTSubrangeDecl)));
-  IsTgtScalar := IsNumericType(TgtType) or (TgtType = 'Char') or (TgtType = 'Bool');
+  IsTgtScalar := IsNumericType(TgtBase) or (TgtBase = 'Char') or (TgtBase = 'Bool');
 
   // Scalar numeric / char / bool / enum -> scalar
   if IsSrcScalar and IsTgtScalar then
     Exit(TgtType);
 
   // Pointer / CStr -> integer address (safe, e.g., @kmain as USize)
-  if IsSrcPtr and IsIntegerType(TgtType) then
+  if IsSrcPtr and IsIntegerType(TgtBase) then
     Exit(TgtType);
 
   // Safe pointer widenings (^T -> Pointer, ^Char -> CStr, String -> CStr, CStr -> Pointer, nil -> ptr)
-  if ((SrcType = '^Char') and (TgtType = 'CStr')) or
-     ((SrcType = 'String') and (TgtType = 'CStr')) or
-     ((Pos('^', SrcType) = 1) and (TgtType = 'Pointer')) or
-     ((SrcType = 'CStr') and (TgtType = 'Pointer')) or
-     ((SrcType = 'NilLiteral') and IsTgtPtr) then
+  if ((SrcBase = '^Char') and (TgtBase = 'CStr')) or
+     ((SrcBase = 'String') and (TgtBase = 'CStr')) or
+     ((Pos('^', SrcBase) = 1) and (TgtBase = 'Pointer')) or
+     ((SrcBase = 'CStr') and (TgtBase = 'Pointer')) or
+     ((SrcBase = 'NilLiteral') and IsTgtPtr) then
     Exit(TgtType);
 
   // Integer -> Pointer / ^T / CStr (requires unsafe!)
-  if (IsIntegerType(SrcType) or (SrcType = 'IntLiteral')) and IsTgtPtr then
+  if (IsIntegerType(SrcBase) or (SrcBase = 'IntLiteral')) and IsTgtPtr then
   begin
     if FUnsafeDepth <= 0 then
       Error('E0312', 'Raw pointer cast ("as") from integer requires an "unsafe ... end unsafe;" block', Cast.Line, Cast.Col);
@@ -3900,6 +4043,7 @@ var
   RecDecl: TASTRecordDecl;
   EnumDecl: TASTEnumDecl;
   VariantNode: TASTEnumVariant;
+  AliasDecl: TASTTypeAliasDecl;
   SubSym: TSymbol;
   I, K, G: Integer;
   Arg: TASTCallArg;
@@ -4437,6 +4581,25 @@ begin
     Call.Callee := Sym.TypeName + '.' + VariantNode.Name;
     ReorderAndCheckFields('Enum variant', Call.Callee, VariantNode.Fields, Call);
     Exit(Sym.TypeName);
+  end;
+
+  // Distinct Type Constructor: UserId(42)
+  if (Sym.Kind = skType) and (Sym.Node is TASTTypeAliasDecl) and TASTTypeAliasDecl(Sym.Node).IsDistinct then
+  begin
+    AliasDecl := TASTTypeAliasDecl(Sym.Node);
+    if Call.Args.Count <> 1 then
+      Error('E0061', Format('Distinct type "%s" constructor expects 1 argument, but got %d',
+        [AliasDecl.Name, Call.Args.Count]), Call.Line, Call.Col);
+    ExpectedType := NormalizeTypeName(AliasDecl.TargetType);
+    Arg := TASTCallArg(Call.Args[0]);
+    AnnotateMonadExpr(Arg.Expr, ExpectedType);
+    ArgType := CheckExpr(Arg.Expr);
+    if (not TypesAreCompatible(ExpectedType, ArgType)) and
+       (NormalizeTypeName(ResolveUnderlyingType(ExpectedType)) <> NormalizeTypeName(ResolveUnderlyingType(ArgType))) then
+      Error('E0308', Format('Argument to distinct type constructor "%s(...)" expects "%s", but got "%s"',
+        [AliasDecl.Name, ExpectedType, ArgType]), Arg.Line, Arg.Col);
+    Call.Callee := AliasDecl.Name;
+    Exit(AliasDecl.Name);
   end;
 
   // Record Constructor: DataBuffer(id: 101, size: 2048), Pair<Int32, String>(1, "a"), or Pair(1, "a")
@@ -6084,8 +6247,8 @@ begin
             InvalidateVarInterval(TASTIdentifierExpr(Arg.Expr).Name);
           end;
           if not TypesAreCompatible(ExpectedType, ArgType) then
-            Error('E0308', Format('Argument %d of function "%s" expects "%s", but got "%s"',
-              [I + 1, FuncNode.Name, ExpectedType, ArgType]), Arg.Line, Arg.Col);
+            Error('E0308', Format('Argument %d of function "%s" expects "%s", but got "%s"%s',
+              [I + 1, FuncNode.Name, ExpectedType, ArgType, DistinctHintSuffix(ExpectedType, ArgType)]), Arg.Line, Arg.Col);
           if (FuncNode.GenericParams.Count = 0) and (FuncNode.GenericParam = '') then
             CheckSubrangeBounds(ExpectedType, Arg.Expr, Arg.Line, Arg.Col);
         end
@@ -6743,6 +6906,11 @@ var
   EmptyB: TConstBindingArray;
   RhsIv: TIntInterval;
 begin
+  if (Assign.Target is TASTIdentifierExpr) and (TASTIdentifierExpr(Assign.Target).Name = '_') then
+  begin
+    CheckExpr(Assign.Expr);
+    Exit;
+  end;
   if Assign.Target is TASTMemberAccessExpr then
     FInDirectUnionAssignTarget := True;
   try
@@ -6764,7 +6932,8 @@ begin
     end;
   end
   else if not TypesAreCompatible(TargetType, ValueType) then
-    Error('E0308', Format('Cannot assign "%s" to variable of type "%s"', [ValueType, TargetType]), Assign.Line, Assign.Col);
+    Error('E0308', Format('Cannot assign "%s" to variable of type "%s"%s',
+      [ValueType, TargetType, DistinctHintSuffix(TargetType, ValueType)]), Assign.Line, Assign.Col);
   if (not Assigned(FCurrentFunction)) or ((FCurrentFunction.GenericParams.Count = 0) and (FCurrentFunction.GenericParam = '')) then
     CheckSubrangeBounds(TargetType, Assign.Expr, Assign.Line, Assign.Col);
 
@@ -7018,8 +7187,8 @@ begin
   AnnotateMonadExpr(Ret.Expr, FCurrentFunction.ReturnType);
 
   if not TypesAreCompatible(FCurrentFunction.ReturnType, RetType) then
-    Error('E0308', Format('Function "%s" expects return type "%s", but statement returned "%s"',
-      [FCurrentFunction.Name, FCurrentFunction.ReturnType, RetType]), Ret.Line, Ret.Col);
+    Error('E0308', Format('Function "%s" expects return type "%s", but statement returned "%s"%s',
+      [FCurrentFunction.Name, FCurrentFunction.ReturnType, RetType, DistinctHintSuffix(FCurrentFunction.ReturnType, RetType)]), Ret.Line, Ret.Col);
 
   if (FCurrentFunction.GenericParams.Count = 0) and (FCurrentFunction.GenericParam = '') then
   begin
@@ -7417,13 +7586,23 @@ end;
 procedure TDelSafeTypeChecker.CheckStmt(Stmt: TASTStmt);
 var
   I: Integer;
+  CallRetT: string;
 begin
   if Stmt is TASTAssignStmt then
     CheckAssign(TASTAssignStmt(Stmt))
   else if Stmt is TASTCallStmt then
-    CheckExpr(TASTCallStmt(Stmt).CallExpr)
+  begin
+    CallRetT := CheckExpr(TASTCallStmt(Stmt).CallExpr);
+    CheckMustUseDiscarded(TASTCallStmt(Stmt).CallExpr, CallRetT, Stmt.Line, Stmt.Col);
+  end
   else if Stmt is TASTExprStmt then
-    CheckExpr(TASTExprStmt(Stmt).Expr)
+  begin
+    if Assigned(TASTExprStmt(Stmt).Expr) then
+    begin
+      CallRetT := CheckExpr(TASTExprStmt(Stmt).Expr);
+      CheckMustUseDiscarded(TASTExprStmt(Stmt).Expr, CallRetT, Stmt.Line, Stmt.Col);
+    end;
+  end
   else if Stmt is TASTYieldStmt then
   begin
     if FFreestanding then

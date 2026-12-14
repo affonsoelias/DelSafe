@@ -691,7 +691,7 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 83: High-Assurance Safety & Static Verification (`v0.6.0` Target) (In Progress — Block A Done)
+### 📋 Phase 83: High-Assurance Safety & Static Verification (`v0.6.0` Target) (Done)
 
 > **Goal**: Close the remaining safety gap toward Rust and Ada/SPARK through purely compile-time and codegen-level hardening — **with zero ABI changes** to Tier 1/2/3 boundaries.
 
@@ -703,15 +703,15 @@ This document tracks the official development status of the compiler toolchain a
   - Extend `uDelSafeBorrowChecker.pas` to track storage provenance across `Span<T>` and borrowed references stored inside `record` fields, preventing escaped dangling views without introducing Rust-style `'a` lifetime annotations or altering `Span<T>`/`record` layouts.
 - [x] **83.4 Stronger Interval Analysis & Static Contract Verification (`require`/`ensure`)**:
   - Strengthen compile-time integer-interval propagation across branches/loops in `uDelSafeTypeChecker.pas` and explore optional static verification export of `contract require` / `contract ensure` clauses (inspired by Ada/SPARK) to prove bounds/contracts statically and elide redundant runtime checks.
-- [ ] **83.5 Automatic `@must_use` Enforcement for `Result<T, E>` & `Task<T>`**:
+- [x] **83.5 Automatic `@must_use` Enforcement for `Result<T, E>` & `Task<T>`**:
   - Warn or error at compile time whenever a `Result<T, E>` or `Task<T>` return value (or custom `@must_use` function/type) is silently discarded without explicit consumption (`?`, `match`, assignment, or intentional `_ := ...`), with zero syntax overhead and zero ABI impact.
-- [ ] **83.6 Nominal Strong Types (`distinct type`)**:
+- [x] **83.6 Nominal Strong Types (`distinct type`)**:
   - Add zero-cost nominal newtypes (`type UserId = distinct Int64;`, `type PortAddr = distinct UInt16;`) preventing accidental mixing of semantically incompatible values (Ada/Nim-inspired) while keeping the exact underlying binary layout and C-ABI representation.
-- [ ] **83.7 Static Definite Initialization Analysis**:
+- [x] **83.7 Static Definite Initialization Analysis**:
   - Verify across control-flow branches in `uDelSafeTypeChecker.pas` / `uDelSafeBorrowChecker.pas` that local `var` bindings are assigned on every reachable path before their first read (unless explicitly initialized with `Default(T)`), catching uninitialized-state logic bugs statically.
-- [ ] **83.8 Compiler Soundness Suite & Sanitizer/Fuzzing Hardening**:
+- [x] **83.8 Compiler Soundness Suite & Sanitizer/Fuzzing Hardening**:
   - Add a dedicated negative *soundness* test suite targeting borrow-checker edge cases, `Span<T>` provenance, `Drop`, and `Send`/`Sync`, plus C99 `ThreadSanitizer` (TSan) alongside ASan/UBSan and parser/typechecker/runtime fuzzing in CI.
-- [ ] **83.9 Didactic Diagnostics (`--explain`) & LSP Quick-Fixes**:
+- [x] **83.9 Didactic Diagnostics (`--explain`) & LSP Quick-Fixes**:
   - Every new compile-time rule in Phase 83 (`Send`/`Sync`, overflow checks, `Span<T>`/record provenance, `@must_use`, `distinct type`, and definite initialization) must ship with plain-English actionable diagnostics, full `delsafec --explain E0xxx` entries, and `TDiagEdit` quick-fixes in `delsafec fix` / `delsafec lsp` so the compiler teaches instead of frustrating developers.
 
 ---
@@ -767,7 +767,7 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
 | **Community Ecosystem** | Phase 78 *(Planned)* | Official `delsafe-ecosystem` reference packages (`delsafe-sqlite`, `delsafe-jwt`, `delsafe-raylib`) |
 | **ABI Stability & Real-World Stress** | Phase 81 *(Done)* | Unified typed monads, `E0960` FFI boundary guards, ABI golden tests, compiler edge-case polish & **Kernel Safira** dual-backend validation |
 | **Distribution & Release Readiness** | Phase 82 *(Planned)* | Installers (`winget`/PowerShell, `curl | sh`), VS Code Marketplace, multi-OS CI & `v0.6.0` readiness review |
-| **High-Assurance Safety & Verification** | Phase 83 *(In Progress — 83.1–83.4 Done)* | `Send`/`Sync` thread isolation for `spawn`, configurable overflow checks, `Span<T>`/record provenance, intervals & static contracts, `@must_use` for `Result`/`Task`, `distinct type`, definite initialization & soundness/TSan hardening (ABI-neutral) |
+| **High-Assurance Safety & Verification** | Phase 83 *(Done)* | `Send`/`Sync` thread isolation for `spawn`, configurable overflow checks, `Span<T>`/record provenance, intervals & static contracts, `@must_use` for `Result`/`Task`, `distinct type`, definite initialization & soundness/TSan hardening (ABI-neutral) |
 | **Ergonomics, Views & Systems Polish** | Phase 84 *(Planned)* | `ReadOnlySpan<T>`, `record with (...)` copy-update, UFCS collection helpers (`Filter`/`Map`/`Find`/`Any`/`All`/`Fold`), `errdefer`, and declarative `packed` bitfields (ABI-neutral) |
 | **Learning Manual & Compiler Guide** | Phase 85 *(Planned)* | Plain-English `GLOSSARY.md`, `00_FUNDAMENTALS.md`, `14_SYSTEMS_BAREMETAL.md`, refreshed `docs/course/`, 7-chapter `docs/compiler-guide/`, and in-code headers/section maps across `compiler/src/*.pas` |
 

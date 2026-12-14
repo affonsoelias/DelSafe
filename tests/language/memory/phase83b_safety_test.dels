@@ -1,0 +1,153 @@
+module phase83b_safety_test;
+
+type
+    UserId = distinct Int64;
+    OrderId = distinct Int64;
+    PortAddr = distinct UInt16;
+
+    @must_use("AuditToken must be inspected or closed before exit")
+    AuditToken = record
+        code: Int32;
+    end record;
+
+@must_use("important check code")
+function CheckHealth(v: Int32) return Int32 is
+begin
+    return v * 2;
+end CheckHealth;
+
+function MakeToken(c: Int32) return AuditToken is
+begin
+    return AuditToken(code: c);
+end MakeToken;
+
+function TryDivide(a, b: Int32) return Result<Int32, String> is
+begin
+    if b = 0 then
+        return Err("div zero");
+    end if;
+    return Ok(a div b);
+end TryDivide;
+
+async function ComputeAsync(n: Int32) return Int32 is
+begin
+    yield;
+    return n + 10;
+end ComputeAsync;
+
+function ClassifyBranch(flag: Bool) return Int32 is
+var
+    x: Int32;
+begin
+    if flag then
+        x := 100;
+    else
+        x := 200;
+    end if;
+    return x;
+end ClassifyBranch;
+
+function EarlyReturnInit(flag: Bool) return Int32 is
+var
+    v: Int32;
+begin
+    if not flag then
+        return -1;
+    else
+        v := 55;
+    end if;
+    return v;
+end EarlyReturnInit;
+
+function RepeatInit() return Int32 is
+var
+    acc, step: Int32;
+begin
+    step := 0;
+    repeat
+        step := step + 1;
+        acc := step * 3;
+    until step >= 4;
+    return acc;
+end RepeatInit;
+
+procedure SetOutValue(out dst: Int32) is
+begin
+    dst := 77;
+end SetOutValue;
+
+function OutInitTest() return Int32 is
+var
+    res: Int32;
+begin
+    SetOutValue(out res);
+    return res;
+end OutInitTest;
+
+program Main;
+var
+    uid1, uid2, uid3: UserId;
+    oid: OrderId;
+    port: PortAddr;
+    raw_id: Int64;
+    h: Int32;
+    tok: AuditToken;
+    r: Result<Int32, String>;
+    t: Task<Int32>;
+    dflt, i, loop_sum: Int32;
+    empty_s: String;
+    empty_arr: array of Int32;
+begin
+    // 1. 83.5 @must_use, Result<T, E>, Task<T>, and explicit _ := discard
+    h := CheckHealth(21);
+    Assert(h = 42);
+    _ := CheckHealth(10);
+
+    tok := MakeToken(7);
+    Assert(tok.code = 7);
+    _ := MakeToken(9);
+
+    r := TryDivide(20, 4);
+    Assert(r.is_ok and (r.value = 5));
+    _ := TryDivide(10, 0);
+
+    t := ComputeAsync(5);
+    Assert((await t) = 15);
+    _ := await ComputeAsync(1);
+
+    // 2. 83.6 distinct nominal types (zero-cost ABI identity)
+    uid1 := UserId(100);
+    uid2 := Int64(100) as UserId;
+    uid3 := UserId(250);
+    oid := OrderId(100);
+    port := PortAddr(8080);
+    raw_id := uid1 as Int64;
+    Assert(raw_id = 100);
+    Assert((uid1 = uid2) and (uid1 < uid3));
+    Assert((oid as Int64) = 100);
+    Assert((port as UInt16) = 8080);
+    Assert(SizeOf(UserId) = 8);
+    Assert(SizeOf(PortAddr) = 2);
+
+    // 3. 83.7 Definite initialization across branches, repeat..until, out, for, Default, containers
+    Assert(ClassifyBranch(true) = 100);
+    Assert(ClassifyBranch(false) = 200);
+    Assert(EarlyReturnInit(true) = 55);
+    Assert(EarlyReturnInit(false) = -1);
+    Assert(RepeatInit() = 12);
+    Assert(OutInitTest() = 77);
+
+    dflt := Default(Int32);
+    Assert(dflt = 0);
+
+    loop_sum := 0;
+    for i := 1 to 4 do
+        loop_sum := loop_sum + i;
+    end for;
+    Assert(loop_sum = 10);
+
+    Assert(Length(empty_s) = 0);
+    Assert(Length(empty_arr) = 0);
+
+    PrintLn("=== PHASE 83B SAFETY TEST PASSED ===");
+end phase83b_safety_test.

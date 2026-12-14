@@ -112,6 +112,9 @@ type
     function GetStorageLocalOrigin(Expr: TASTExpr): string;
     function GetExprLocalBorrowOrigin(Expr: TASTExpr): string;
     function IsRecordType(const AType: string): Boolean;
+    function IsAutoInitializedType(const AType: string): Boolean;
+    function IsExhaustiveMatchStmt(MatchStmt: TASTMatchStmt): Boolean;
+    procedure MarkScopeLocalsInitialized;
     function TypeContainsViewOrPtr(const AType: string; Depth: Integer = 0): Boolean;
     procedure MarkViewsInvalidatedBy(const LocalOriginName: string);
     function ResolveAliasType(const AType: string): string;
@@ -127,7 +130,7 @@ type
     procedure RecordBorrowError(E: EDelSafeBorrowError);
 
     procedure CheckExpr(Expr: TASTExpr; Access: TAccessKind);
-    procedure CheckCallArg(Arg: TASTCallArg);
+    procedure CheckCallArg(Arg: TASTCallArg; const CalleeName: string = ''; FormalOwn: TOwnershipKind = owNone);
     function CheckStmtFlow(Stmt: TASTStmt): Boolean;
     function CheckStmtList(List: TASTNodeList): Boolean;
     procedure CheckLoopBody(Body: TASTNodeList; CondAfter: TASTExpr; IsRepeatLoop: Boolean; LoopLine, LoopCol: Integer; out OutLoopDiv: Boolean);
@@ -398,7 +401,9 @@ begin
       V.State := vsMoved;
       V.MovedLine := Snap[I].MovedLine;
       V.MovedCol := Snap[I].MovedCol;
-    end;
+    end
+    else if (Snap[I].State = vsUninitialized) and (V.State = vsOwned) then
+      V.State := vsUninitialized;
     if Assigned(Snap[I].MovedFields) then
     begin
       for J := 0 to Snap[I].MovedFields.Count - 1 do
@@ -808,6 +813,110 @@ begin
   Result := Cur;
 end;
 
+function TDelSafeBorrowChecker.IsAutoInitializedType(const AType: string): Boolean;
+var
+  T: string;
+  Sym: TSymbol;
+begin
+  T := ResolveAliasType(Trim(AType));
+  if (T = 'String') or (Pos('array of ', T) = 1) or (Pos('map[', T) = 1) or (Pos('set of ', T) = 1) then
+    Exit(True);
+  if Assigned(FSymbols) then
+  begin
+    Sym := FSymbols.ResolveTypeSymbol(T);
+    if Assigned(Sym) and (Sym.Kind = skType) and Assigned(Sym.Node) then
+    begin
+      if (Sym.Node is TASTSetDecl) or (Sym.Node is TASTMapDecl) then
+        Exit(True);
+      if (Sym.Node is TASTArrayDecl) and (TASTArrayDecl(Sym.Node).Dims.Count = 0) then
+        Exit(True);
+    end;
+  end;
+  Result := False;
+end;
+
+function TDelSafeBorrowChecker.IsExhaustiveMatchStmt(MatchStmt: TASTMatchStmt): Boolean;
+var
+  I, J: Integer;
+  C: TASTMatchCase;
+  HasTrue, HasFalse, HasSome, HasNone, HasOk, HasErr, AllCovered: Boolean;
+  Pats: TStringList;
+  ArmVal, NormPat: string;
+  EnumDecl: TASTEnumDecl;
+begin
+  Result := False;
+  if not Assigned(MatchStmt) then Exit;
+  HasTrue := False; HasFalse := False;
+  HasSome := False; HasNone := False;
+  HasOk := False; HasErr := False;
+  Pats := TStringList.Create;
+  try
+    for I := 0 to MatchStmt.Cases.Count - 1 do
+    begin
+      C := TASTMatchCase(MatchStmt.Cases[I]);
+      if Assigned(C.Guard) then Continue;
+      ArmVal := Trim(C.Pattern.Value);
+      if ArmVal = '_' then Exit(True);
+      if SameText(ArmVal, 'true') then HasTrue := True
+      else if SameText(ArmVal, 'false') then HasFalse := True
+      else if SameText(ArmVal, 'Some') then HasSome := True
+      else if SameText(ArmVal, 'None') then HasNone := True
+      else if SameText(ArmVal, 'Ok') then HasOk := True
+      else if SameText(ArmVal, 'Err') then HasErr := True;
+      NormPat := LowerCase(ArmVal);
+      if Pos('.', NormPat) > 0 then
+        NormPat := Copy(NormPat, LastDelimiter('.', NormPat) + 1, Length(NormPat));
+      if (NormPat <> '') and (Pats.IndexOf(NormPat) < 0) then
+        Pats.Add(NormPat);
+    end;
+    if (HasTrue and HasFalse) or (HasSome and HasNone) or (HasOk and HasErr) then
+      Exit(True);
+    if Assigned(FModule) and (Pats.Count > 0) then
+    begin
+      for I := 0 to FModule.Types.Count - 1 do
+      begin
+        if TASTNode(FModule.Types[I]) is TASTEnumDecl then
+        begin
+          EnumDecl := TASTEnumDecl(FModule.Types[I]);
+          if EnumDecl.Variants.Count > 0 then
+          begin
+            AllCovered := True;
+            for J := 0 to EnumDecl.Variants.Count - 1 do
+              if Pats.IndexOf(LowerCase(TASTEnumVariant(EnumDecl.Variants[J]).Name)) < 0 then
+              begin
+                AllCovered := False;
+                Break;
+              end;
+            if AllCovered then
+              Exit(True);
+          end;
+        end;
+      end;
+    end;
+  finally
+    Pats.Free;
+  end;
+end;
+
+procedure TDelSafeBorrowChecker.MarkScopeLocalsInitialized;
+var
+  S: TBorrowScope;
+  I: Integer;
+  V: TBorrowVarInfo;
+begin
+  S := FCurrentScope;
+  while Assigned(S) do
+  begin
+    for I := 0 to S.FVars.Count - 1 do
+    begin
+      V := TBorrowVarInfo(S.FVars[I]);
+      if Assigned(V) and V.IsLocalStorage and (V.State = vsUninitialized) then
+        V.State := vsOwned;
+    end;
+    S := S.FParent;
+  end;
+end;
+
 function TDelSafeBorrowChecker.IsPrimitiveType(const AType: string): Boolean;
 var
   T: string;
@@ -1065,6 +1174,9 @@ var
   FieldPath, FieldType, MutRoot, BorrowOrigin: string;
   I, J, K, SavedBorrowTop: Integer;
   TgtInfo: TBorrowVarInfo;
+  CalleeSym: TSymbol;
+  CalleeFunc: TASTFunction;
+  FormalOwn: TOwnershipKind;
   PreSnap, ArmSnap, MergedSnap: TBorrowSnapshot;
   HasMergedSnap: Boolean;
 begin
@@ -1081,6 +1193,9 @@ begin
       if VarInfo.InvalidatedBy <> '' then
         Error('E0310', Format('Borrowed view/Span derived from "%s" was invalidated when "%s" was mutated or reallocated',
           [VarInfo.BorrowedFromLocal, VarInfo.InvalidatedBy]), Id.Line, Id.Col);
+      if VarInfo.State = vsUninitialized then
+        Error('E0381', Format('Use of possibly-uninitialized variable "%s" (assign on all paths or initialize with ":= Default(%s)")',
+          [VarInfo.Name, VarInfo.TypeName]), Id.Line, Id.Col);
       // Primitives (Copy trait) are never moved, but mut/shared borrow still checks aliasing
       if VarInfo.IsPrimitive then
       begin
@@ -1158,6 +1273,9 @@ begin
         if VarInfo.InvalidatedBy <> '' then
           Error('E0310', Format('Borrowed view/Span derived from "%s" was invalidated when "%s" was mutated or reallocated',
             [VarInfo.BorrowedFromLocal, VarInfo.InvalidatedBy]), MemAcc.Line, MemAcc.Col);
+        if VarInfo.State = vsUninitialized then
+          Error('E0381', Format('Use of possibly-uninitialized variable "%s" before reading "%s.%s" (assign on all paths or initialize with ":= Default(%s)")',
+            [VarInfo.Name, VarInfo.Name, FieldPath, VarInfo.TypeName]), MemAcc.Line, MemAcc.Col);
         if VarInfo.State = vsMoved then
           Error('E0382', Format('Use of field "%s.%s" after move of variable "%s"', [VarInfo.Name, FieldPath, VarInfo.Name]),
             MemAcc.Line, MemAcc.Col, VarInfo.MovedLine, VarInfo.MovedCol);
@@ -1227,8 +1345,21 @@ begin
       end
       else
       begin
+        CalleeFunc := nil;
+        if (Call.Callee <> '') and Assigned(FSymbols) then
+        begin
+          CalleeSym := FSymbols.Resolve(Call.Callee);
+          if Assigned(CalleeSym) and (CalleeSym.Kind = skFunction) and
+             Assigned(CalleeSym.Node) and (CalleeSym.Node is TASTFunction) then
+            CalleeFunc := TASTFunction(CalleeSym.Node);
+        end;
         for I := 0 to Call.Args.Count - 1 do
-          CheckCallArg(TASTCallArg(Call.Args[I]));
+        begin
+          FormalOwn := owNone;
+          if Assigned(CalleeFunc) and (I < CalleeFunc.Params.Count) then
+            FormalOwn := TASTParam(CalleeFunc.Params[I]).Ownership;
+          CheckCallArg(TASTCallArg(Call.Args[I]), Call.Callee, FormalOwn);
+        end;
         if (SameText(Call.Callee, 'Push') or SameText(Call.Callee, 'Pop') or
             SameText(Call.Callee, 'Clear') or SameText(Call.Callee, 'Insert') or
             SameText(Call.Callee, 'Delete') or SameText(Call.Callee, 'SetLength')) and
@@ -1236,7 +1367,10 @@ begin
           MarkViewsInvalidatedBy(GetRootVarName(TASTCallArg(Call.Args[0]).Expr));
         for J := 0 to Call.Args.Count - 1 do
         begin
-          if TASTCallArg(Call.Args[J]).Ownership in [owMutBorrow, owOut] then
+          FormalOwn := TASTCallArg(Call.Args[J]).Ownership;
+          if (FormalOwn = owNone) and Assigned(CalleeFunc) and (J < CalleeFunc.Params.Count) then
+            FormalOwn := TASTParam(CalleeFunc.Params[J]).Ownership;
+          if FormalOwn in [owMutBorrow, owOut] then
           begin
             MutRoot := GetRootVarName(TASTCallArg(Call.Args[J]).Expr);
             if MutRoot <> '' then
@@ -1303,6 +1437,16 @@ begin
   if Expr is TASTUnaryExpr then
   begin
     Un := TASTUnaryExpr(Expr);
+    if Un.Op = '@' then
+    begin
+      MutRoot := GetRootVarName(Un.Expr);
+      if MutRoot <> '' then
+      begin
+        TgtInfo := FCurrentScope.Resolve(MutRoot);
+        if Assigned(TgtInfo) and (TgtInfo.State = vsUninitialized) then
+          TgtInfo.State := vsOwned;
+      end;
+    end;
     CheckExpr(Un.Expr, accRead);
     Exit;
   end;
@@ -1430,16 +1574,48 @@ begin
   end;
 end;
 
-procedure TDelSafeBorrowChecker.CheckCallArg(Arg: TASTCallArg);
+procedure TDelSafeBorrowChecker.CheckCallArg(Arg: TASTCallArg; const CalleeName: string; FormalOwn: TOwnershipKind);
 var
   Access: TAccessKind;
+  EffOwn: TOwnershipKind;
+  RootN: string;
+  V: TBorrowVarInfo;
 begin
-  case Arg.Ownership of
+  EffOwn := Arg.Ownership;
+  if EffOwn = owNone then
+    EffOwn := FormalOwn;
+
+  case EffOwn of
     owTake: Access := accMove;
     owBorrow: Access := accBorrowShared;
     owMutBorrow, owOut: Access := accBorrowMut;
   else
     Access := accRead;
+  end;
+
+  if (EffOwn = owOut) or
+     ((EffOwn = owMutBorrow) and
+      (SameText(CalleeName, 'SetLength') or SameText(CalleeName, 'Push') or
+       SameText(CalleeName, 'Insert') or SameText(CalleeName, 'MutexDestroy') or
+       SameText(CalleeName, 'AtomicDestroy'))) then
+  begin
+    RootN := GetRootVarName(Arg.Expr);
+    if RootN <> '' then
+    begin
+      V := FCurrentScope.Resolve(RootN);
+      if Assigned(V) and (V.State = vsUninitialized) then
+        V.State := vsOwned;
+    end;
+  end
+  else if EffOwn = owMutBorrow then
+  begin
+    RootN := GetRootVarName(Arg.Expr);
+    if RootN <> '' then
+    begin
+      V := FCurrentScope.Resolve(RootN);
+      if Assigned(V) and (not V.IsPrimitive) and (V.State = vsUninitialized) then
+        V.State := vsOwned;
+    end;
   end;
 
   CheckExpr(Arg.Expr, Access);
@@ -1572,6 +1748,11 @@ begin
   if Stmt is TASTAssignStmt then
   begin
     Assign := TASTAssignStmt(Stmt);
+    if (Assign.Target is TASTIdentifierExpr) and (TASTIdentifierExpr(Assign.Target).Name = '_') then
+    begin
+      CheckExpr(Assign.Expr, accRead);
+      Exit;
+    end;
     CheckExpr(Assign.Expr, accRead);
     BorrowOrigin := GetExprLocalBorrowOrigin(Assign.Expr);
     if BorrowOrigin <> '' then
@@ -1604,6 +1785,8 @@ begin
       VarInfo := FCurrentScope.Resolve(RootId.Name);
       if Assigned(VarInfo) then
       begin
+        if VarInfo.State = vsUninitialized then
+          VarInfo.State := vsOwned;
         if VarInfo.State <> vsMoved then
           ClearSubFields(VarInfo.MovedFields, FieldPath);
         if (BorrowOrigin <> '') and (VarInfo.BorrowedFromLocal = '') then
@@ -1612,6 +1795,16 @@ begin
     end
     else
     begin
+      if Assign.Target is TASTIndexExpr then
+      begin
+        RootName := GetRootVarName(Assign.Target);
+        if RootName <> '' then
+        begin
+          VarInfo := FCurrentScope.Resolve(RootName);
+          if Assigned(VarInfo) and (VarInfo.State = vsUninitialized) then
+            VarInfo.State := vsOwned;
+        end;
+      end;
       CheckExpr(Assign.Target, accRead);
       if BorrowOrigin <> '' then
       begin
@@ -1731,6 +1924,12 @@ begin
         FCurrentScope.AddVar(ForStmt.VarName, '', vsOwned, ForStmt.Line, ForStmt.Col, True);
         if ForStmt.ValVarName <> '' then
           FCurrentScope.AddVar(ForStmt.ValVarName, '', vsOwned, ForStmt.Line, ForStmt.Col, True);
+      end
+      else
+      begin
+        VarInfo := FCurrentScope.Resolve(ForStmt.VarName);
+        if Assigned(VarInfo) and (VarInfo.State = vsUninitialized) then
+          VarInfo.State := vsOwned;
       end;
       CheckLoopBody(ForStmt.Body, nil, False, ForStmt.Line, ForStmt.Col, LoopDiv);
     finally
@@ -1786,7 +1985,8 @@ begin
   end
   else if Stmt is TASTAsmStmt then
   begin
-    // Assembly block: low-level instructions accepted without borrow violation
+    // Assembly block: low-level instructions may write any local variables
+    MarkScopeLocalsInitialized;
   end
   else if Stmt is TASTDeferStmt then
   begin
@@ -1853,7 +2053,10 @@ begin
         CheckExpr(VarDecl.InitialExpr, accRead);
         BorrowOrigin := GetExprLocalBorrowOrigin(VarDecl.InitialExpr);
       end;
-      FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False);
+      if Assigned(VarDecl.InitialExpr) or IsAutoInitializedType(VarDecl.TypeName) then
+        FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False)
+      else
+        FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsUninitialized, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False);
       if BorrowOrigin <> '' then
       begin
         VarInfo := FCurrentScope.ResolveLocal(VarDecl.Name);
@@ -1937,7 +2140,7 @@ begin
       else if AnyNonDiv then
       begin
         RestoreSnapshot(MergedSnap);
-        if not HasWildcard then
+        if (not HasWildcard) and (not IsExhaustiveMatchStmt(MatchStmt)) then
           MergeSnapshotIntoCurrent(PreSnap);
       end
       else
@@ -1994,7 +2197,10 @@ begin
         CheckExpr(VarDecl.InitialExpr, accRead);
         BorrowOrigin := GetExprLocalBorrowOrigin(VarDecl.InitialExpr);
       end;
-      FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False);
+      if Assigned(VarDecl.InitialExpr) or IsAutoInitializedType(VarDecl.TypeName) then
+        FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False)
+      else
+        FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsUninitialized, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False);
       if BorrowOrigin <> '' then
       begin
         VarInfo := FCurrentScope.ResolveLocal(VarDecl.Name);
@@ -2047,7 +2253,10 @@ begin
           end;
         end;
       end;
-      FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False);
+      if Assigned(VarDecl.InitialExpr) or IsAutoInitializedType(VarDecl.TypeName) then
+        FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False)
+      else
+        FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsUninitialized, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False);
     end;
 
     for I := 0 to Prog.Body.Count - 1 do

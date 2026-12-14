@@ -1,0 +1,25 @@
+// expect-error: E0965
+module soundness_spawn_record_ptr_fail;
+
+type
+    PtrBox = record
+        raw: Pointer;
+    end record;
+
+function ReadRaw(b: PtrBox) return Int32 is
+begin
+    if b.raw = nil then
+        return 0;
+    end if;
+    return 1;
+end ReadRaw;
+
+program Main;
+var
+    box: PtrBox;
+    t: Task<Int32>;
+begin
+    box := PtrBox(raw: nil);
+    t := spawn ReadRaw(box);
+    PrintLn("%d", await t);
+end soundness_spawn_record_ptr_fail.

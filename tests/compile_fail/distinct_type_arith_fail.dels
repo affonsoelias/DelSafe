@@ -1,0 +1,15 @@
+// expect-error: E0369
+module distinct_type_arith_fail;
+
+type
+    UserId = distinct Int64;
+
+program Main;
+var
+    u1, u2, u3: UserId;
+begin
+    u1 := UserId(1);
+    u2 := UserId(2);
+    u3 := u1 + u2;
+    PrintLn("%d", u3 as Int64);
+end distinct_type_arith_fail.

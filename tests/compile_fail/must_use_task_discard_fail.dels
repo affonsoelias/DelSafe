@@ -1,0 +1,13 @@
+// expect-error: E0966
+module must_use_task_discard_fail;
+
+async function WorkAsync() return Int32 is
+begin
+    yield;
+    return 1;
+end WorkAsync;
+
+program Main;
+begin
+    WorkAsync();
+end must_use_task_discard_fail.

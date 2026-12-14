@@ -1,0 +1,9 @@
+// expect-error: E0381
+module definit_uninit_read_fail;
+
+program Main;
+var
+    x: Int32;
+begin
+    PrintLn("%d", x);
+end definit_uninit_read_fail.

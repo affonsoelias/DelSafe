@@ -33,7 +33,7 @@ end ReadLowU32;
 
 program Main;
 var
-    u: TReg64;
+    u: TReg64 := Default(TReg64);
     pd: TPackedDesc;
     au: TAlignedUnion;
     pte: UInt64;

@@ -48,7 +48,7 @@ program Main;
 var
     op: TUnaryOp;
     op2: TUnaryOp;
-    maybeCb: TUnaryOp;
+    maybeCb: TUnaryOp := Default(TUnaryOp);
     slot: THandlerSlot;
     table: array[2] of TUnaryOp;
     addr: USize;

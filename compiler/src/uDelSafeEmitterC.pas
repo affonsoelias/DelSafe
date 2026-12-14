@@ -6109,7 +6109,7 @@ begin
       Exit;
     end;
 
-    // Primitive typecast (e.g., Int32(x), UInt32(x))
+    // Primitive or distinct typecast (e.g., Int32(x), UInt32(x), UserId(x))
     if (Call.Callee = 'Int8') or (Call.Callee = 'Int16') or (Call.Callee = 'Int32') or (Call.Callee = 'Int64') or
        (Call.Callee = 'UInt8') or (Call.Callee = 'UInt16') or (Call.Callee = 'UInt32') or (Call.Callee = 'UInt64') or
        (Call.Callee = 'Float32') or (Call.Callee = 'Float64') or (Call.Callee = 'Bool') then
@@ -6119,6 +6119,16 @@ begin
         Result := '((' + EmitTypeRef(Call.Callee) + ')(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + '))';
         Exit;
       end;
+    end;
+    if (Call.Args.Count = 1) and Assigned(FModule) then
+    begin
+      for I := 0 to FModule.Types.Count - 1 do
+        if (FModule.Types[I] is TASTTypeAliasDecl) and
+           SameText(TASTTypeAliasDecl(FModule.Types[I]).Name, Call.Callee) then
+        begin
+          Result := '((' + EmitTypeRef(Call.Callee) + ')(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + '))';
+          Exit;
+        end;
     end;
 
     // Constructor or normal call
@@ -6672,6 +6682,8 @@ begin
         (Pos('^', VarDecl.TypeName) = 1) or (VarDecl.TypeName = 'Pointer')) and
        ((not Assigned(VarDecl.InitialExpr)) or (VarDecl.InitialExpr is TASTSetLiteralExpr)) then
       Emit(Format('%s %s%s = NULL;', [EmitTypeRef(VarDecl.TypeName), VolQual, VarDecl.Name]))
+    else if (ResolveAliasType(VarDecl.TypeName) = 'String') and (not Assigned(VarDecl.InitialExpr)) then
+      Emit(Format('%s %s%s = "";', [EmitTypeRef(VarDecl.TypeName), VolQual, VarDecl.Name]))
     else if (IsSpanType(ResolveAliasType(VarDecl.TypeName), ValT) or IsUnionType(VarDecl.TypeName)) and (not Assigned(VarDecl.InitialExpr)) then
       Emit(Format('%s %s%s = {0};', [EmitTypeRef(VarDecl.TypeName), VolQual, VarDecl.Name]))
     else
@@ -6728,6 +6740,11 @@ begin
   else if Stmt is TASTAssignStmt then
   begin
     Assign := TASTAssignStmt(Stmt);
+    if (Assign.Target is TASTIdentifierExpr) and (TASTIdentifierExpr(Assign.Target).Name = '_') then
+    begin
+      Emit(Format('(void)(%s);', [EmitExpr(Assign.Expr)]));
+      Exit;
+    end;
     TargetT := GetExprTypeName(Assign.Target);
     if Assign.Expr is TASTMapLiteralExpr then
       EmitMapLiteralAssign(EmitExpr(Assign.Target), TargetT, TASTMapLiteralExpr(Assign.Expr))
