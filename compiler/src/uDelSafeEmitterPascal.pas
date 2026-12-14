@@ -1573,6 +1573,20 @@ Type
                   Exit(True);
               End;
           End;
+
+        If Assigned(FModule) And Assigned(FModule.TransitiveImports) Then
+          Begin
+            For I := 0 To FModule.TransitiveImports.Count - 1 Do
+              Begin
+                Imp := FModule.TransitiveImports[I];
+                LastSeg := Imp;
+                If Pos('.', LastSeg) > 0 Then
+                  LastSeg := Copy(LastSeg, LastDelimiter('.', LastSeg) + 1,
+                             Length(LastSeg));
+                If SameText(AName, Imp) Or SameText(AName, LastSeg) Then
+                  Exit(True);
+              End;
+          End;
       End;
 
       Function TDelSafeEmitterPascal.EscapePascalString(Const S: String): string;

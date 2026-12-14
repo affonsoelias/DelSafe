@@ -113,7 +113,7 @@ Begin
   WriteLn(
       '  pkg <subcommand>  Package manager (add, add-sys, add-fpc, remove, update, publish, search, audit, list, clean)'
   );
-  WriteLn('  publish           Publish package to delsafe-ecosystem PR or --local (--dry-run, --no-verify, --out-entry=<f>)');
+  WriteLn('  publish           Publish package to delsafe-ecosystem PR or --local (--dry-run, --no-verify, --subdir=<p>, --tag=<t>, --out-entry=<f>)');
   WriteLn('  search <query>    Search community packages available in the Registry (--registry=<url>)');
   WriteLn('  test [filter]     Run unit tests from the tests/ directory (--target=all, --sanitize=..., --diff)');
   WriteLn('  config <subcmd>   Configure toolchain paths (set, get, unset, list, show, path) [--project] [--force]');
@@ -1046,6 +1046,23 @@ Begin
           For J := 0 To SubMod.LinkDirectives.Count - 1 Do
             If TargetMod.LinkDirectives.IndexOf(SubMod.LinkDirectives[J]) < 0 Then
               TargetMod.LinkDirectives.Add(SubMod.LinkDirectives[J]);
+          If Not InterfaceOnly Then
+          Begin
+            For J := 0 To SubMod.Imports.Count - 1 Do
+              If (TargetMod.Imports.IndexOf(SubMod.Imports[J]) < 0) And
+                 (TargetMod.TransitiveImports.IndexOf(SubMod.Imports[J]) < 0) Then
+                TargetMod.TransitiveImports.Add(SubMod.Imports[J]);
+            For J := 0 To SubMod.TransitiveImports.Count - 1 Do
+              If (TargetMod.Imports.IndexOf(SubMod.TransitiveImports[J]) < 0) And
+                 (TargetMod.TransitiveImports.IndexOf(SubMod.TransitiveImports[J]) < 0) Then
+                TargetMod.TransitiveImports.Add(SubMod.TransitiveImports[J]);
+            For J := 0 To SubMod.ImportAliases.Count - 1 Do
+            Begin
+              ExpectedName := SubMod.ImportAliases.Names[J];
+              If (ExpectedName <> '') And (TargetMod.ImportAliases.Values[ExpectedName] = '') Then
+                TargetMod.ImportAliases.Values[ExpectedName] := SubMod.ImportAliases.ValueFromIndex[J];
+            End;
+          End;
           For J := 0 To SubMod.ExternClasses.Count - 1 Do
             If SubMod.ExternClasses[J].SourceModule = '' Then
               SubMod.ExternClasses[J].SourceModule := SubMod.Name;
@@ -5172,6 +5189,8 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'pkg') Then
         Else If Pos('--registry=', Arg) = 1 Then PubOpts.RegistryUrl := Copy(Arg, 12, Length(Arg))
         Else If (Arg = '--subdir') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.Subdir := ParamStr(I); End
         Else If Pos('--subdir=', Arg) = 1 Then PubOpts.Subdir := Copy(Arg, 10, Length(Arg))
+        Else If (Arg = '--tag') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.Tag := ParamStr(I); End
+        Else If Pos('--tag=', Arg) = 1 Then PubOpts.Tag := Copy(Arg, 7, Length(Arg))
         Else If (Arg = '--ecosystem-repo') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.EcosystemRepo := ParamStr(I); End
         Else If Pos('--ecosystem-repo=', Arg) = 1 Then PubOpts.EcosystemRepo := Copy(Arg, 18, Length(Arg))
         Else If (Arg = '--out-entry') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.OutEntryFile := ParamStr(I); End
@@ -5224,7 +5243,7 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'pkg') Then
       WriteLn('  add-fpc <pkg>    Install via fppkg / locate FPC/OPM units & add to pascal_packages');
       WriteLn('  remove <package> Remove a dependency from delsafe.json and clean caches (rm)');
       WriteLn('  update [package] Update Git dependencies and synchronize the lockfile (upgrade)');
-      WriteLn('  publish          Validate & publish package to delsafe-ecosystem PR (--local, --dry-run, --no-verify)');
+      WriteLn('  publish          Validate & publish package to delsafe-ecosystem PR (--local, --dry-run, --no-verify, --subdir=<p>, --tag=<t>)');
       WriteLn('  search <query>   Search community packages available in the Registry');
       WriteLn('  audit            Inspect cryptographic integrity and TLS security');
       WriteLn('  list             Display the list of all project dependencies (ls)');
@@ -5492,6 +5511,8 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'publish') Then
         Else If Pos('--registry=', Arg) = 1 Then PubOpts.RegistryUrl := Copy(Arg, 12, Length(Arg))
         Else If (Arg = '--subdir') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.Subdir := ParamStr(I); End
         Else If Pos('--subdir=', Arg) = 1 Then PubOpts.Subdir := Copy(Arg, 10, Length(Arg))
+        Else If (Arg = '--tag') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.Tag := ParamStr(I); End
+        Else If Pos('--tag=', Arg) = 1 Then PubOpts.Tag := Copy(Arg, 7, Length(Arg))
         Else If (Arg = '--ecosystem-repo') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.EcosystemRepo := ParamStr(I); End
         Else If Pos('--ecosystem-repo=', Arg) = 1 Then PubOpts.EcosystemRepo := Copy(Arg, 18, Length(Arg))
         Else If (Arg = '--out-entry') And (I + 1 <= ParamCount) Then Begin Inc(I); PubOpts.OutEntryFile := ParamStr(I); End

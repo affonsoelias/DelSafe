@@ -211,21 +211,24 @@ delsafec pkg publish --local
 **Pre-Publish Validation Gate:**
 Before publishing, `delsafec pkg publish` validates:
 1. Required `delsafe.json` fields (`name`, SemVer `version`, `license`, `description`, `repository` for remote publish, and valid Library Unit `entry` with `interface` and `implementation` sections).
-2. Clean Git working tree (unless `--allow-dirty`) and pushed `v<version>` tag on remote via `git ls-remote` (skipped with `--no-verify` or `--local`).
-3. Compiler check (`delsafec <entry> --check-only`) and multi-backend package tests (`delsafec test --target=all`, skipped with `--no-verify`).
+2. Clean Git working tree (scoped to `.` when `--subdir` is set, unless `--allow-dirty`) and pushed tag on remote via `git ls-remote` (`<name>-v<version>` by default when `--subdir` is set, `v<version>` otherwise, or override with `--tag=<tag>`, skipped with `--no-verify` or `--local`).
+3. Compiler check (`delsafec <entry> --check-only`), canonical LF-normalized directory SHA-256 checksum computation (`SHA256FileCanonical`), and multi-backend package tests (`delsafec test --target=all`, skipped with `--no-verify`).
 
 **Flags & Environment Variables:**
 - `--local` / `--registry=local`: Publish exclusively to `~/.delsafe/registry/` for offline testing.
 - `--dry-run` / `-n`: Run all gates and display checksum/signature without modifying the registry or opening a PR.
 - `--no-verify`: Skip pushed tag `git ls-remote`, `--check-only`, and `delsafec test --target=all`.
 - `--allow-dirty`: Allow uncommitted Git working tree changes during pre-publish checks.
-- `--subdir=<path>`: Publish a package located inside a repository subdirectory.
+- `--subdir=<path>`: Publish a package located inside a repository subdirectory (defaults tag lookup to `<name>-v<version>` and scopes dirty-tree checks to the subdirectory).
+- `--tag=<tag>`: Explicitly override the Git tag expected/recorded in the registry entry (default: `v<version>` for root repos, `<name>-v<version>` for `--subdir` monorepos).
 - `--ecosystem-repo=<owner/repo>`: Override target ecosystem repository (default `affonsoelias/delsafe-ecosystem`).
 - `--out-entry=<file.json>`: Write generated signed registry entry JSON to a custom path (in addition to `.delsafe/publish/<name>-<ver>.json`).
 - `GH_EXE`, `DELSAFE_ECOSYSTEM_LOCAL_REPO`, `DELSAFE_REGISTRY_TOKEN`: Override `gh` executable path, target a local bare/cloned ecosystem repository, or submit PRs via GitHub REST API PAT.
 
+**Library Scaffolding Note:** `delsafec new --lib <pkg-name>` preserves valid lowercase hyphenated package names (e.g., `delsafe-sqlite`) in `delsafe.json` while generating valid snake_case module/file identifiers (`src/delsafe_sqlite.dels`) and a `.gitattributes` (`* text=auto eol=lf`) file for deterministic cross-OS hashing.
+
 **Ecosystem CI Verification:**
-PRs submitted to `delsafe-ecosystem` are automatically verified on Linux and Windows using [`scripts/verify_registry_entry.py`](../../scripts/verify_registry_entry.py) and [`.github/workflows/verify-registry-pr.yml`](../ecosystem/verify-registry-pr.yml) (schema validation, tag clone / tarball extraction, bit-for-bit SHA-256 verification, `--check-only`, and `delsafec test --target=all`).
+PRs submitted to `delsafe-ecosystem` are automatically verified on Linux and Windows using [`scripts/verify_registry_entry.py`](../../scripts/verify_registry_entry.py) (supporting `--repo-override <url>=<local_path>` for local offline verification) and [`.github/workflows/verify-registry-pr.yml`](../ecosystem/verify-registry-pr.yml) (schema validation, tag clone / tarball extraction, bit-for-bit canonical LF-normalized SHA-256 verification, `--check-only`, and `delsafec test --target=all`).
 
 ---
 

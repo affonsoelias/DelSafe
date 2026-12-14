@@ -31,6 +31,7 @@ type
     NoVerify: Boolean;
     AllowDirty: Boolean;
     Subdir: string;
+    Tag: string;
     EcosystemRepo: string;
     OutEntryFile: string;
   end;
@@ -715,6 +716,52 @@ begin
   Result := Length(S1) - Length(S2);
 end;
 
+{ Canonical LF-normalized SHA-256 for text files so package checksums match across Windows CRLF and POSIX LF }
+function SHA256FileCanonical(const FilePath: string): string;
+var
+  FS: TFileStream;
+  RawBytesStr, NormStr: RawByteString;
+  SizeBytes, I, OutLen: SizeInt;
+  HasNull: Boolean;
+begin
+  if not FileExists(FilePath) then
+    Exit('');
+  FS := TFileStream.Create(FilePath, fmOpenRead or fmShareDenyWrite);
+  try
+    SizeBytes := FS.Size;
+    SetLength(RawBytesStr, SizeBytes);
+    if SizeBytes > 0 then
+      FS.ReadBuffer(RawBytesStr[1], SizeBytes);
+  finally
+    FS.Free;
+  end;
+
+  HasNull := False;
+  for I := 1 to SizeBytes do
+  begin
+    if RawBytesStr[I] = #0 then
+    begin
+      HasNull := True;
+      Break;
+    end;
+  end;
+
+  if HasNull then
+    Exit(LowerCase(SHA256String(RawBytesStr)));
+
+  SetLength(NormStr, SizeBytes);
+  OutLen := 0;
+  for I := 1 to SizeBytes do
+  begin
+    if (RawBytesStr[I] = #13) and (I < SizeBytes) and (RawBytesStr[I + 1] = #10) then
+      Continue;
+    Inc(OutLen);
+    NormStr[OutLen] := RawBytesStr[I];
+  end;
+  SetLength(NormStr, OutLen);
+  Result := LowerCase(SHA256String(NormStr));
+end;
+
 function ComputePackageChecksum(const PkgDir: string): string;
 var
   FilesList: TStringList;
@@ -765,7 +812,7 @@ begin
       begin
         RelPath := Copy(Entry, 1, SepPos - 1);
         FullPath := Copy(Entry, SepPos + 1, Length(Entry));
-        CombinedHashes := CombinedHashes + RelPath + ':' + LowerCase(SHA256File(FullPath)) + ';';
+        CombinedHashes := CombinedHashes + RelPath + ':' + LowerCase(SHA256FileCanonical(FullPath)) + ';';
       end;
     end;
     Result := LowerCase(SHA256String(CombinedHashes));
@@ -1189,7 +1236,7 @@ var
   Obj, IdxObj, NewPkgObj: TJSONObject;
   PackagesArr: TJSONArray;
   PkgName, PkgVer, PkgDesc, PkgAuthor, PkgLicense, PkgEntry, PkgRepo, LowEntrySrc, FullEntryPath: string;
-  Checksum, Signature, TargetVerDir, TargetIdxFile, SrcDesc, EntryBackupPath: string;
+  Checksum, Signature, TargetVerDir, TargetIdxFile, SrcDesc, EntryBackupPath, EffectiveTag: string;
   RemoteTagCommit, LocalHeadCommit, EcoRepo, LocalEcoRepo, GhExe, RegToken, PrUrl: string;
   Major, Minor, Patch, I, Code: Integer;
   IdxFileForDup: string;
@@ -1242,14 +1289,26 @@ begin
     if not IsSafeRelativeSubdir(Opts.Subdir) then
       raise Exception.CreateFmt('Pre-publish validation failed: invalid --subdir "%s".', [Opts.Subdir]);
 
-    // Clean git tree & pushed v<version> tag checks (in remote mode)
+    EffectiveTag := Trim(Opts.Tag);
+    if EffectiveTag = '' then
+    begin
+      if Trim(Opts.Subdir) <> '' then
+        EffectiveTag := PkgName + '-v' + PkgVer
+      else
+        EffectiveTag := 'v' + PkgVer;
+    end;
+
+    // Clean git tree & pushed tag checks (in remote mode)
     RemoteTagCommit := '';
     LocalHeadCommit := '';
     if not Opts.LocalMode then
     begin
       if not Opts.AllowDirty then
       begin
-        Code := RunExeArgsInDir('git', ['-C', CurDir, 'status', '--porcelain'], '', OutLog);
+        if Trim(Opts.Subdir) <> '' then
+          Code := RunExeArgsInDir('git', ['-C', CurDir, 'status', '--porcelain', '--', '.'], '', OutLog)
+        else
+          Code := RunExeArgsInDir('git', ['-C', CurDir, 'status', '--porcelain'], '', OutLog);
         if Code <> 0 then
           raise Exception.CreateFmt('Pre-publish validation failed: "%s" is not a valid Git repository (use --local for offline testing).', [CurDir]);
         if Trim(OutLog) <> '' then
@@ -1258,12 +1317,12 @@ begin
 
       if not Opts.NoVerify then
       begin
-        Code := RunExeArgsInDir('git', ['-C', CurDir, 'ls-remote', '--tags', PkgRepo, 'refs/tags/v' + PkgVer, 'refs/tags/v' + PkgVer + '^{}'], '', OutLog);
+        Code := RunExeArgsInDir('git', ['-C', CurDir, 'ls-remote', '--tags', PkgRepo, 'refs/tags/' + EffectiveTag, 'refs/tags/' + EffectiveTag + '^{}'], '', OutLog);
         if Code <> 0 then
           raise Exception.CreateFmt('Pre-publish validation failed: could not query remote repository "%s": %s', [PkgRepo, OutLog]);
-        RemoteTagCommit := ParseLsRemoteTagCommit(OutLog, 'v' + PkgVer);
+        RemoteTagCommit := ParseLsRemoteTagCommit(OutLog, EffectiveTag);
         if RemoteTagCommit = '' then
-          raise Exception.CreateFmt('Pre-publish validation failed: pushed tag "v%s" not found on "%s". Run "git tag v%s && git push origin v%s".', [PkgVer, PkgRepo, PkgVer, PkgVer]);
+          raise Exception.CreateFmt('Pre-publish validation failed: pushed tag "%s" not found on "%s". Run "git tag %s && git push origin %s".', [EffectiveTag, PkgRepo, EffectiveTag, EffectiveTag]);
       end;
     end;
 
@@ -1349,7 +1408,7 @@ begin
     if PkgRepo <> '' then
     begin
       NewPkgObj.Add('git', PkgRepo);
-      NewPkgObj.Add('tag', 'v' + PkgVer);
+      NewPkgObj.Add('tag', EffectiveTag);
     end;
     if RemoteTagCommit <> '' then
       NewPkgObj.Add('commit', RemoteTagCommit)
@@ -1562,7 +1621,12 @@ begin
         if (SR.Attr and faDirectory) <> 0 then
           RemoveDirTreeReg(ItemPath)
         else
+        begin
+          {$IFDEF MSWINDOWS}
+          FileSetAttr(ItemPath, 0);
+          {$ENDIF}
           DeleteFile(ItemPath);
+        end;
       until SysUtils.FindNext(SR) <> 0;
     finally
       SysUtils.FindClose(SR);
@@ -1682,7 +1746,8 @@ begin
     begin
       ForceDirectories(CachePkgRoot);
       RepoDir := CachePkgRoot + PathDelim + 'repo';
-      if DirectoryExists(RepoDir + PathDelim + '.git') then
+      if DirectoryExists(RepoDir + PathDelim + '.git') and
+         FileExists(RepoDir + PathDelim + '.git' + PathDelim + 'HEAD') then
       begin
         Code := RunCommandCapture('git', '-C "' + RepoDir + '" fetch --all --tags --quiet', '', OutLog);
       end

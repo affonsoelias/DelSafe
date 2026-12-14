@@ -27,7 +27,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y fp-compiler gcc clang libcurl4-openssl-dev pkg-config git tar
+          sudo apt-get install -y fp-compiler gcc clang libcurl4-openssl-dev libsqlite3-dev pkg-config git tar
 
       - name: Setup compiler toolchain (Windows)
         if: runner.os == 'Windows'
@@ -38,6 +38,7 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-sqlite3
 
       - name: Install Free Pascal (Windows)
         if: runner.os == 'Windows'

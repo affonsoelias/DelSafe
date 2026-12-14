@@ -277,7 +277,12 @@ begin
           else
           begin
             if not SameText(ExpandFileName(DirPath + PathDelim + Info.Name), CurrentExe) then
+            begin
+              {$IFDEF MSWINDOWS}
+              FileSetAttr(DirPath + PathDelim + Info.Name, 0);
+              {$ENDIF}
               DeleteFile(DirPath + PathDelim + Info.Name);
+            end;
           end;
         end;
       until FindNext(Info) <> 0;
@@ -1499,6 +1504,39 @@ begin
   end;
 end;
 
+procedure SanitizePackageManifestName(const RawName, Fallback: string; out PkgManifestName: string);
+var
+  I: Integer;
+  C: Char;
+  Clean: string;
+  HasAlphaNum: Boolean;
+begin
+  Clean := '';
+  HasAlphaNum := False;
+  for I := 1 to Length(RawName) do
+  begin
+    C := RawName[I];
+    if C in ['a'..'z', 'A'..'Z'] then
+    begin
+      Clean := Clean + LowerCase(C);
+      HasAlphaNum := True;
+    end
+    else if C in ['0'..'9'] then
+    begin
+      Clean := Clean + C;
+      HasAlphaNum := True;
+    end
+    else if (C = '-') or (C = '_') then
+      Clean := Clean + C
+    else
+      Clean := Clean + '-';
+  end;
+  if (Clean = '') or (not HasAlphaNum) or (not (Clean[1] in ['a'..'z', '0'..'9'])) then
+    PkgManifestName := Fallback
+  else
+    PkgManifestName := Clean;
+end;
+
 procedure SanitizeProjectIdent(const RawName: string; out FileBase, ModName: string);
 var
   I: Integer;
@@ -1629,9 +1667,9 @@ procedure HandleProjectInit(const ProjectName: string; AsLibrary: Boolean = Fals
                             const Author: string = ''; const LicenseName: string = '';
                             const RepoUrl: string = '');
 var
-  TargetDir, EffectiveName, FileBase, ModName, EffAuthor, EffLicense: string;
+  TargetDir, EffectiveName, FileBase, ModName, PkgManifestName, EffAuthor, EffLicense: string;
   SrcDir, TestsDir, BinDir: string;
-  ConfigFile, MainFile, TestFile, GitignoreFile, ReadmeFile, ChangelogFile, LicenseFile: string;
+  ConfigFile, MainFile, TestFile, GitignoreFile, GitattributesFile, ReadmeFile, ChangelogFile, LicenseFile: string;
   ConfigObj, PathsObj, OutputsObj: TJSONObject;
   ArrDelSafe: TJSONArray;
 begin
@@ -1656,6 +1694,10 @@ begin
   end;
 
   SanitizeProjectIdent(EffectiveName, FileBase, ModName);
+  if AsLibrary then
+    SanitizePackageManifestName(EffectiveName, FileBase, PkgManifestName)
+  else
+    PkgManifestName := FileBase;
   EffAuthor := Trim(Author);
   if EffAuthor = '' then EffAuthor := 'DelSafe Developer';
   EffLicense := Trim(LicenseName);
@@ -1676,11 +1718,11 @@ begin
   // 1. Generate delsafe.json
   ConfigObj := TJSONObject.Create;
   try
-    ConfigObj.Add('name', FileBase);
+    ConfigObj.Add('name', PkgManifestName);
     ConfigObj.Add('version', '0.1.0');
     if AsLibrary then
     begin
-      ConfigObj.Add('description', 'Reusable DelSafe library package (' + FileBase + ')');
+      ConfigObj.Add('description', 'Reusable DelSafe library package (' + PkgManifestName + ')');
       ConfigObj.Add('type', 'lib');
       ConfigObj.Add('author', EffAuthor);
       ConfigObj.Add('license', EffLicense);
@@ -1864,6 +1906,14 @@ begin
     '*.vsix' + LineEnding
   );
 
+  // 5b. Generate .gitattributes (LF normalization for cross-OS checksums in libraries)
+  if AsLibrary then
+  begin
+    GitattributesFile := TargetDir + PathDelim + '.gitattributes';
+    if not FileExists(GitattributesFile) then
+      WriteStringToFile(GitattributesFile, '* text=auto eol=lf' + #10);
+  end;
+
   // 6. Generate README.md
   ReadmeFile := TargetDir + PathDelim + 'README.md';
   if AsLibrary then
@@ -1934,7 +1984,7 @@ begin
 
   WriteLn('--------------------------------------------------------');
   if AsLibrary then
-    WriteLn(Format(' DelSafe library "%s" created successfully!', [FileBase]))
+    WriteLn(Format(' DelSafe library "%s" (module %s) created successfully!', [PkgManifestName, FileBase]))
   else
     WriteLn(Format(' DelSafe project "%s" created successfully!', [EffectiveName]));
   WriteLn('--------------------------------------------------------');
@@ -1947,7 +1997,10 @@ begin
     WriteLn('   ├── src/' + FileBase + '.dels');
   WriteLn('   ├── tests/' + FileBase + '_test.dels');
   if AsLibrary then
+  begin
     WriteLn('   ├── LICENSE');
+    WriteLn('   ├── .gitattributes');
+  end;
   WriteLn('   ├── .gitignore');
   WriteLn('   ├── README.md');
   WriteLn('   └── CHANGELOG.md');
@@ -2161,7 +2214,7 @@ begin
     WriteLn(' Version: ' + ResolvedVer + ' (SHA-256: ' + Copy(ResolvedSha, 1, 16) + '...)');
   WriteLn(' [OK] Integrity recorded in "delsafe.lock"');
   WriteLn(' Ready to import in your project:');
-  WriteLn(Format('   import %s;', [EffectivePkg]));
+  WriteLn(Format('   import %s;', [StringReplace(EffectivePkg, '-', '_', [rfReplaceAll])]));
   WriteLn('--------------------------------------------------------');
 end;
 

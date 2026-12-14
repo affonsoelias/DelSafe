@@ -39,6 +39,15 @@ def sha256_file(path: str) -> str:
     return h.hexdigest().lower()
 
 
+def sha256_file_canonical(path: str) -> str:
+    """Canonical LF-normalized SHA-256 for text files (matching SHA256FileCanonical)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if b"\x00" not in data:
+        data = data.replace(b"\r\n", b"\n")
+    return hashlib.sha256(data).hexdigest().lower()
+
+
 def compute_package_checksum(pkg_dir: str) -> str:
     """Must match ComputePackageChecksum in uDelSafeRegistry.pas bit-for-bit."""
     entries = []
@@ -50,7 +59,7 @@ def compute_package_checksum(pkg_dir: str) -> str:
             rel_path = os.path.relpath(full_path, root).replace("\\", "/")
             entries.append((rel_path, full_path))
     entries.sort(key=lambda item: item[0])
-    combined = "".join(f"{rel}:{sha256_file(full)};" for rel, full in entries)
+    combined = "".join(f"{rel}:{sha256_file_canonical(full)};" for rel, full in entries)
     return hashlib.sha256(combined.encode("utf-8")).hexdigest().lower()
 
 
@@ -91,7 +100,7 @@ def validate_schema_all(packages: list) -> None:
         seen.add(key)
 
 
-def verify_entry(pkg: dict, delsafec_exe: str, skip_tests: bool) -> None:
+def verify_entry(pkg: dict, delsafec_exe: str, skip_tests: bool, repo_overrides: dict = None) -> None:
     name = str(pkg.get("name", "")).strip()
     ver = str(pkg.get("version", "")).strip()
     desc = str(pkg.get("description", "")).strip()
@@ -117,8 +126,9 @@ def verify_entry(pkg: dict, delsafec_exe: str, skip_tests: bool) -> None:
     tmp = tempfile.mkdtemp(prefix=f"delsafe_verify_{name}_")
     try:
         if git_url:
+            clone_source = (repo_overrides or {}).get(git_url, git_url)
             repo_dir = os.path.join(tmp, "repo")
-            subprocess.run(["git", "clone", git_url, repo_dir], check=True)
+            subprocess.run(["git", "clone", clone_source, repo_dir], check=True)
             ref = commit or tag
             subprocess.run(["git", "-C", repo_dir, "checkout", "--quiet", ref], check=True)
             pkg_dir = os.path.join(repo_dir, subdir.replace("/", os.sep)) if subdir else repo_dir
@@ -180,7 +190,21 @@ def main() -> int:
     ap.add_argument("--entry", help="Path to a single registry package entry JSON file")
     ap.add_argument("--delsafec", required=True, help="Path to delsafec executable")
     ap.add_argument("--skip-tests", action="store_true", help="Skip running package tests (still runs --check-only)")
+    ap.add_argument(
+        "--repo-override",
+        action="append",
+        default=[],
+        help="Map remote git URL to a local repository path (<url>=<local_path>) for offline testing",
+    )
     args = ap.parse_args()
+
+    repo_overrides = {}
+    for ov in args.repo_override:
+        if "=" not in ov:
+            print(f"Error: invalid --repo-override (expected <url>=<path>): {ov}", file=sys.stderr)
+            return 1
+        src_url, dst_path = ov.split("=", 1)
+        repo_overrides[src_url.strip()] = os.path.abspath(dst_path.strip())
 
     delsafec_exe = os.path.abspath(args.delsafec)
     if not os.path.isfile(delsafec_exe):
@@ -191,7 +215,7 @@ def main() -> int:
         with open(args.entry, "r", encoding="utf-8") as f:
             pkg = json.load(f)
         validate_schema_all([pkg])
-        verify_entry(pkg, delsafec_exe, args.skip_tests)
+        verify_entry(pkg, delsafec_exe, args.skip_tests, repo_overrides)
         return 0
 
     if not args.index:
@@ -223,7 +247,7 @@ def main() -> int:
 
     print(f"Schema OK ({len(packages)} total packages). Verifying {len(targets)} target entry(ies)...")
     for pkg in targets:
-        verify_entry(pkg, delsafec_exe, args.skip_tests)
+        verify_entry(pkg, delsafec_exe, args.skip_tests, repo_overrides)
     print("ALL REGISTRY VERIFICATIONS PASSED!")
     return 0
 

@@ -628,12 +628,14 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 78: Real-World Ecosystem Dogfooding (`delsafe-ecosystem`) (Planned)
+### ✅ Phase 78: Real-World Ecosystem Dogfooding (`delsafe-ecosystem`) (Completed)
 
 > **Goal**: Validate the complete library authoring, publishing, and verification pipeline with real community packages before `v0.6.0`.
 
-- [ ] **78.1 Official Reference Community Packages**:
-  - Scaffold, verify, and publish 2–3 real production packages (e.g., `delsafe-sqlite`, `delsafe-jwt`, `delsafe-raylib`) to `affonsoelias/delsafe-ecosystem` via `delsafec new --lib` -> `delsafec pkg publish` -> `verify-registry-pr.yml`, feeding any ergonomic friction back into the toolchain before freezing `v0.6.0`.
+- [x] **78.1 Official Reference Community Packages (`delsafe-sqlite`, `delsafe-jwt`, `delsafe-dotenv`)**:
+  - Scaffolded, implemented, and tested 3 real reference library packages inside `DelSafe-ecosystem` (`packages/delsafe-sqlite`, `packages/delsafe-jwt`, `packages/delsafe-dotenv`) with local annotated tags (`<pkg>-v0.1.0`), `.github/workflows/verify-registry-pr.yml`, and `registry/index.json` signed entries (`delsafec pkg publish --dry-run` + `verify_registry_entry.py --repo-override` passing 3/3 across Free Pascal and C99).
+  - Validated full consumer workflow end-to-end (`delsafec new` -> `pkg search` -> `pkg add` -> `pkg audit` -> multi-package consumer build/run across both `--target=pascal` and `--target=c` with transitive `libsqlite3-0.dll` bundling).
+  - Fed real-world dogfooding fixes directly back into the toolchain: preserved hyphenated manifest package names alongside `snake_case` module identifiers + `.gitattributes` LF rules in `new --lib` (`uDelSafeProject.pas`), added `--tag` / monorepo `--subdir` tag & clean-tree scoping + canonical LF-normalized SHA-256 hashing (`SHA256FileCanonical` in `uDelSafeRegistry.pas` & `verify_registry_entry.py`), cleared Windows read-only `.git` attributes in `pkg clean` / cache removal (`uDelSafeProject.pas`, `uDelSafeRegistry.pas`), and added `TASTModule.TransitiveImports` propagation (`uDelSafeAST.pas`, `delsafec.lpr`, `uDelSafeTypeChecker.pas`, `uDelSafeEmitterPascal.pas`, `uDelSafeEmitterC.pas`) so multi-hop qualified module calls resolve cleanly in downstream consumers.
 
 ---
 
@@ -764,7 +766,7 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
 | Scope | Phases | Focus |
 | :--- | :--- | :--- |
 | **Core, Stdlib, Config & APIs** | Phases 75–77, 79–80 *(Done)* | Production stdlib (`path`, `env`, `url`, `random`, generic `collections`, `bytes`, `crypto`, `process`, `cli`, `log`, `testing`), LSP & workspaces, branch-sensitive borrow flow, static contract/subrange proofs, shared `TDelSafeLowering`, configurable toolchain paths (`delsafec config`) |
-| **Community Ecosystem** | Phase 78 *(Planned)* | Official `delsafe-ecosystem` reference packages (`delsafe-sqlite`, `delsafe-jwt`, `delsafe-raylib`) |
+| **Community Ecosystem** | Phase 78 *(Done)* | Official `delsafe-ecosystem` reference packages (`delsafe-sqlite`, `delsafe-jwt`, `delsafe-dotenv`), monorepo publish/checksum polish, transitive qualifiers & consumer dogfooding |
 | **ABI Stability & Real-World Stress** | Phase 81 *(Done)* | Unified typed monads, `E0960` FFI boundary guards, ABI golden tests, compiler edge-case polish & **Kernel Safira** dual-backend validation |
 | **Distribution & Release Readiness** | Phase 82 *(Planned)* | Installers (`winget`/PowerShell, `curl | sh`), VS Code Marketplace, multi-OS CI & `v0.6.0` readiness review |
 | **High-Assurance Safety & Verification** | Phase 83 *(Done)* | `Send`/`Sync` thread isolation for `spawn`, configurable overflow checks, `Span<T>`/record provenance, intervals & static contracts, `@must_use` for `Result`/`Task`, `distinct type`, definite initialization & soundness/TSan hardening (ABI-neutral) |

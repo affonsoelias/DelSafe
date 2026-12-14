@@ -4077,6 +4077,22 @@ begin
       end;
     end;
   end;
+
+  if Assigned(FModule) and Assigned(FModule.TransitiveImports) then
+  begin
+    for I := 0 to FModule.TransitiveImports.Count - 1 do
+    begin
+      Imp := FModule.TransitiveImports[I];
+      LastSeg := Imp;
+      if Pos('.', LastSeg) > 0 then
+        LastSeg := Copy(LastSeg, LastDelimiter('.', LastSeg) + 1, Length(LastSeg));
+      if SameText(APrefix, Imp) or SameText(APrefix, LastSeg) then
+      begin
+        AModName := Imp;
+        Exit(True);
+      end;
+    end;
+  end;
 end;
 
 function TDelSafeTypeChecker.IsPascalUnitPrefix(const APrefix: string; out AUnitName: string): Boolean;

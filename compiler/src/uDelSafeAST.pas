@@ -672,6 +672,7 @@ type
     HasExplicitPub: Boolean;
     IsUnit: Boolean;
     Imports: TStringList;
+    TransitiveImports: TStringList;
     ImportAliases: TStringList;
     PascalImports: TStringList;
     PascalImportAliases: TStringList;
@@ -2318,6 +2319,7 @@ begin
   HasExplicitPub := False;
   IsUnit := False;
   Imports := TStringList.Create;
+  TransitiveImports := TStringList.Create;
   ImportAliases := TStringList.Create;
   PascalImports := TStringList.Create;
   PascalImportAliases := TStringList.Create;
@@ -2345,6 +2347,7 @@ end;
 destructor TASTModule.Destroy;
 begin
   Imports.Free;
+  TransitiveImports.Free;
   ImportAliases.Free;
   PascalImports.Free;
   PascalImportAliases.Free;

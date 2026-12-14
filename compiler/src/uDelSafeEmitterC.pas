@@ -388,6 +388,19 @@ begin
         Exit(True);
     end;
   end;
+
+  if Assigned(FModule) and Assigned(FModule.TransitiveImports) then
+  begin
+    for I := 0 to FModule.TransitiveImports.Count - 1 do
+    begin
+      Imp := FModule.TransitiveImports[I];
+      LastSeg := Imp;
+      if Pos('.', LastSeg) > 0 then
+        LastSeg := Copy(LastSeg, LastDelimiter('.', LastSeg) + 1, Length(LastSeg));
+      if SameText(AName, Imp) or SameText(AName, LastSeg) then
+        Exit(True);
+    end;
+  end;
 end;
 
 function TDelSafeEmitterC.ResolveAliasType(const AType: string): string;
