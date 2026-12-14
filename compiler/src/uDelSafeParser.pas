@@ -595,9 +595,10 @@ end;
 function TDelSafeParser.ParseRecordDecl(const AName: string; ALine, ACol: Integer; IsUnion: Boolean): TASTRecordDecl;
 var
   FieldName, FieldType, FDoc: string;
-  FLine, FCol: Integer;
+  FLine, FCol, FieldBitWidth: Integer;
   FieldNode: TASTRecordField;
   FHasVis, FIsPub: Boolean;
+  WidthTok: TToken;
 begin
   if IsUnion then
   begin
@@ -631,8 +632,20 @@ begin
       FieldName := Expect(tokIdentifier, 'Expected record field name').Value;
       Expect(tokColon, 'Expected ":" after field name');
       FieldType := ParseTypeRef;
+      FieldBitWidth := 0;
+      if Check(tokColon) then
+      begin
+        Advance;
+        if not Check(tokIntLiteral) then
+          raise EDelSafeParserError.Create('Expected positive integer bitfield width after ":"', FCurTok.Line, FCurTok.Col);
+        WidthTok := Expect(tokIntLiteral, 'Expected bitfield width integer literal');
+        FieldBitWidth := StrToIntDef(WidthTok.Value, -1);
+        if FieldBitWidth <= 0 then
+          raise EDelSafeParserError.Create(Format('Bitfield "%s" width must be a positive integer literal, got "%s"', [FieldName, WidthTok.Value]), WidthTok.Line, WidthTok.Col);
+        Result.HasBitfields := True;
+      end;
       Expect(tokSemicolon, 'Expected ";" after field definition');
-      FieldNode := TASTRecordField.Create(FLine, FCol, FieldName, FieldType);
+      FieldNode := TASTRecordField.Create(FLine, FCol, FieldName, FieldType, FieldBitWidth);
       FieldNode.DocComment := FDoc;
       FieldNode.HasExplicitVis := FHasVis;
       FieldNode.IsPublic := FIsPub;
@@ -2523,11 +2536,16 @@ end;
 function TDelSafeParser.ParseDeferStmt: TASTDeferStmt;
 var
   DLine, DCol: Integer;
+  IsErr: Boolean;
 begin
   DLine := FCurTok.Line;
   DCol := FCurTok.Col;
-  Expect(tokDefer);
-  Result := TASTDeferStmt.Create(DLine, DCol, ParseStatement);
+  IsErr := Check(tokErrDefer);
+  if IsErr then
+    Expect(tokErrDefer)
+  else
+    Expect(tokDefer);
+  Result := TASTDeferStmt.Create(DLine, DCol, ParseStatement, IsErr);
 end;
 
 function TDelSafeParser.ParseTryStmt: TASTTryStmt;
@@ -2738,7 +2756,7 @@ begin
     Result := ParseReturnStmt
   else if Check(tokAsm) then
     Result := ParseAsmStmt
-  else if Check(tokDefer) then
+  else if Check(tokDefer) or Check(tokErrDefer) then
     Result := ParseDeferStmt
   else if Check(tokTry) then
     Result := ParseTryStmt

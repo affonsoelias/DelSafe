@@ -1,0 +1,15 @@
+// expect-error: E0968
+module errdefer_return_fail;
+
+function Bad() return Result<Int32, String> is
+begin
+    errdefer return Err("bad");
+    return Ok(1);
+end Bad;
+
+program Main;
+var
+    r: Result<Int32, String>;
+begin
+    r := Bad();
+end errdefer_return_fail.

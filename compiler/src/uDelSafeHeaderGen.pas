@@ -472,7 +472,9 @@ begin
 
   if Rec.IsUnion then Keyword := 'union' else Keyword := 'struct';
   AttrStr := '';
-  if Rec.IsPacked then
+  if Rec.IsPacked and Rec.HasBitfields then
+    AttrStr := AttrStr + ' DELSAFE_BITPACKED'
+  else if Rec.IsPacked then
     AttrStr := AttrStr + ' DELSAFE_PACKED';
   if Rec.AlignBytes > 0 then
     AttrStr := AttrStr + Format(' DELSAFE_ALIGNED(%d)', [Rec.AlignBytes]);
@@ -481,7 +483,10 @@ begin
   for I := 0 to Rec.Fields.Count - 1 do
   begin
     Field := TASTRecordField(Rec.Fields[I]);
-    Emit('    ' + FormatCDeclarator(Field.TypeName, Field.Name) + ';');
+    if Field.BitWidth > 0 then
+      Emit('    ' + FormatCDeclarator(Field.TypeName, Field.Name) + Format(' : %d;', [Field.BitWidth]))
+    else
+      Emit('    ' + FormatCDeclarator(Field.TypeName, Field.Name) + ';');
   end;
   if AttrStr <> '' then
     Emit(Format('}%s %s;', [AttrStr, Rec.Name]))
@@ -656,6 +661,13 @@ begin
   Emit('  #define DELSAFE_PACKED');
   Emit('  #define DELSAFE_ALIGNED(n)');
   Emit('  #define DELSAFE_NORETURN');
+  Emit('#endif');
+  Emit('#if defined(_WIN32) && defined(__GNUC__) && !defined(__clang__)');
+  Emit('  #define DELSAFE_BITPACKED __attribute__((packed, gcc_struct))');
+  Emit('#elif defined(__GNUC__) || defined(__clang__)');
+  Emit('  #define DELSAFE_BITPACKED __attribute__((packed))');
+  Emit('#else');
+  Emit('  #define DELSAFE_BITPACKED');
   Emit('#endif');
   Emit('');
 

@@ -1,0 +1,220 @@
+module phase84b_systems_polish_test;
+
+type
+    CtrlReg8 = packed record
+        enable: Bool : 1;
+        mode: UInt8 : 3;
+        level: UInt8 : 4;
+    end record;
+
+    CtrlReg8Union = union
+        bits: CtrlReg8;
+        raw: UInt8;
+    end union;
+
+    PageEntry64 = packed record
+        present: Bool : 1;
+        writable: Bool : 1;
+        user: Bool : 1;
+        flags: UInt64 : 9;
+        pfn: UInt64 : 40;
+        avail: UInt64 : 11;
+        nx: Bool : 1;
+    end record;
+
+    PageEntry64Union = union
+        bits: PageEntry64;
+        raw: UInt64;
+    end union;
+
+    MixedDesc32 = packed record
+        limit_lo: UInt16;
+        flags: UInt8 : 4;
+        access: UInt8 : 4;
+        high: UInt8;
+    end record;
+
+    MixedDesc32Union = union
+        bits: MixedDesc32;
+        raw: UInt32;
+    end union;
+
+var
+    g_log: String;
+
+procedure AppendLog(s: String) is
+begin
+    if g_log = "" then
+        g_log := s;
+    else
+        g_log := g_log + "," + s;
+    end if;
+end AppendLog;
+
+function HelperMayFail(should_fail: Bool) return Result<Int32, String> is
+begin
+    if should_fail then
+        return Err("helper failed");
+    end if;
+    return Ok(7);
+end HelperMayFail;
+
+function TestDirectResult(fail_early: Bool) return Result<Int32, String> is
+begin
+    defer AppendLog("d1");
+    errdefer AppendLog("e1");
+    defer AppendLog("d2");
+    errdefer AppendLog("e2");
+    if fail_early then
+        return Err("boom");
+    end if;
+    return Ok(42);
+end TestDirectResult;
+
+function TestTryProp(fail_step: Bool) return Result<Int32, String> is
+var
+    v: Int32;
+begin
+    errdefer AppendLog("try_err");
+    defer AppendLog("try_always");
+    v := HelperMayFail(fail_step)?;
+    return Ok(v + 1);
+end TestTryProp;
+
+function TestDynamicReturn(fail_dyn: Bool) return Result<Int32, String> is
+var
+    res: Result<Int32, String>;
+begin
+    errdefer AppendLog("dyn_err");
+    defer AppendLog("dyn_always");
+    res := HelperMayFail(fail_dyn);
+    return res;
+end TestDynamicReturn;
+
+function TestOptionReturn(ret_none: Bool) return Option<Int32> is
+begin
+    errdefer AppendLog("opt_err");
+    defer AppendLog("opt_always");
+    if ret_none then
+        return None;
+    end if;
+    return Some(99);
+end TestOptionReturn;
+
+procedure TestTryExceptErrdefer(do_raise: Bool) is
+begin
+    errdefer AppendLog("outer_should_not_run");
+    try
+        errdefer AppendLog("inner_err");
+        defer AppendLog("inner_always");
+        if do_raise then
+            raise "boom_exc";
+        end if;
+        AppendLog("no_raise");
+    except
+        AppendLog("caught");
+    end try;
+end TestTryExceptErrdefer;
+
+program Main;
+var
+    r1, r2, r3, r4, r5, r6: Result<Int32, String>;
+    o1, o2: Option<Int32>;
+    u8: CtrlReg8Union;
+    u64: PageEntry64Union;
+    u32: MixedDesc32Union;
+    pte, pte2: PageEntry64;
+begin
+    g_log := "";
+    r1 := TestDirectResult(true);
+    Assert(r1.is_err, "direct result should be err");
+    Assert(g_log = "e2,d2,e1,d1", "LIFO errdefer + defer on Err: " + g_log);
+
+    g_log := "";
+    r2 := TestDirectResult(false);
+    Assert(r2.is_ok and (r2.value = 42), "direct result should be ok");
+    Assert(g_log = "d2,d1", "errdefer skipped on Ok: " + g_log);
+
+    g_log := "";
+    r3 := TestTryProp(true);
+    Assert(r3.is_err, "try prop fail");
+    Assert(g_log = "try_always,try_err", "errdefer runs on ? failure: " + g_log);
+
+    g_log := "";
+    r4 := TestTryProp(false);
+    Assert(r4.is_ok and (r4.value = 8), "try prop ok");
+    Assert(g_log = "try_always", "errdefer skipped on ? ok: " + g_log);
+
+    g_log := "";
+    r5 := TestDynamicReturn(true);
+    Assert(r5.is_err, "dynamic fail");
+    Assert(g_log = "dyn_always,dyn_err", "errdefer runs on dynamic Err: " + g_log);
+
+    g_log := "";
+    r6 := TestDynamicReturn(false);
+    Assert(r6.is_ok and (r6.value = 7), "dynamic ok");
+    Assert(g_log = "dyn_always", "errdefer skipped on dynamic Ok: " + g_log);
+
+    g_log := "";
+    o1 := TestOptionReturn(true);
+    Assert(o1.is_none, "option none");
+    Assert(g_log = "opt_always,opt_err", "errdefer runs on None: " + g_log);
+
+    g_log := "";
+    o2 := TestOptionReturn(false);
+    Assert(o2.is_some and (o2.value = 99), "option some");
+    Assert(g_log = "opt_always", "errdefer skipped on Some: " + g_log);
+
+    g_log := "";
+    TestTryExceptErrdefer(true);
+    Assert(g_log = "inner_always,inner_err,caught", "try..except errdefer on raise: " + g_log);
+
+    g_log := "";
+    TestTryExceptErrdefer(false);
+    Assert(g_log = "no_raise,inner_always", "try..except errdefer skipped without raise: " + g_log);
+
+    // 84.5 Bitfields checks
+    Assert(SizeOf(CtrlReg8) = 1, "SizeOf CtrlReg8 = 1");
+    Assert(SizeOf(PageEntry64) = 8, "SizeOf PageEntry64 = 8");
+    Assert(SizeOf(MixedDesc32) = 4, "SizeOf MixedDesc32 = 4");
+
+    u8.raw := 0;
+    u8.bits := CtrlReg8(true, 5, 10);
+    unsafe
+        Assert(u8.raw = $AB, "CtrlReg8 raw = $AB");
+        Assert(u8.bits.enable = true, "CtrlReg8 enable = true");
+        Assert(u8.bits.mode = 5, "CtrlReg8 mode = 5");
+        Assert(u8.bits.level = 10, "CtrlReg8 level = 10");
+    end unsafe;
+
+    u64.raw := 0;
+    pte := PageEntry64(true, true, false, 3, $123456789A, 42, true);
+    u64.bits := pte;
+    unsafe
+        Assert(u64.raw = $82A123456789A01B, "PageEntry64 exact raw parity");
+        Assert(u64.bits.present, "pte present");
+        Assert(u64.bits.writable, "pte writable");
+        Assert(not u64.bits.user, "pte not user");
+        Assert(u64.bits.flags = 3, "pte flags = 3");
+        Assert(u64.bits.pfn = $123456789A, "pte pfn readback");
+        Assert(u64.bits.avail = 42, "pte avail readback");
+        Assert(u64.bits.nx, "pte nx");
+    end unsafe;
+
+    pte2 := pte with (writable: false, user: true, pfn: $555);
+    Assert(pte2.present and (not pte2.writable) and pte2.user, "pte2 with flags");
+    Assert(pte2.pfn = $555, "pte2 pfn updated");
+    Assert(pte.pfn = $123456789A, "original pte unchanged");
+
+    u32.raw := 0;
+    u32.bits := MixedDesc32($1234, $5, $A, $BC);
+    unsafe
+        Assert(u32.raw = $BCA51234, "MixedDesc32 exact raw parity");
+        Assert(u32.bits.limit_lo = $1234, "MixedDesc32 limit_lo");
+        Assert(u32.bits.flags = $5, "MixedDesc32 flags");
+        Assert(u32.bits.access = $A, "MixedDesc32 access");
+        Assert(u32.bits.high = $BC, "MixedDesc32 high");
+    end unsafe;
+
+    PrintLn("PASS: Phase 84B errdefer + packed bitfields");
+end phase84b_systems_polish_test.

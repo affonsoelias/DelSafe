@@ -16,18 +16,23 @@ function LowerIsNonBorrowArgCapture(AModule: TASTModule; Call: TASTCallExpr; Arg
 function LowerIsVarEscapedInStmts(AModule: TASTModule; const AVarName: string; Stmts: TASTNodeList): Boolean;
 
 type
+  TReturnErrKind = (rekSuccess, rekError, rekDynamicResult, rekDynamicOption);
+
   TCleanupFrame = class
   public
     Defers: TFPList;          // Non-owning during accumulation; cloned before splicing, freed on frame pop
+    DeferIsErr: array of Boolean;
     DropVarNames: TStringList;
     DropFuncNames: TStringList;
     DropOwnerships: array of TOwnershipKind;
     IsLoopBoundary: Boolean;
-    constructor Create(AIsLoopBoundary: Boolean = False);
+    IsTryBoundary: Boolean;
+    constructor Create(AIsLoopBoundary: Boolean = False; AIsTryBoundary: Boolean = False);
     destructor Destroy; override;
-    procedure AddDefer(AStmt: TASTStmt);
+    procedure AddDefer(AStmt: TASTStmt; AIsErrDefer: Boolean = False);
     procedure AddDrop(const AVarName, AFuncName: string; AOwnership: TOwnershipKind);
-    function HasCleanups: Boolean;
+    function HasErrDefers: Boolean;
+    function HasCleanups(IncludeErrDefers: Boolean = False): Boolean;
   end;
 
   TDelSafeLowering = class
@@ -47,12 +52,16 @@ type
     function IsFixed1DOrDynOrSpan(const CollType: string): Boolean;
     function ShouldHoistReturnExpr(Expr: TASTExpr): Boolean;
 
-    procedure PushFrame(IsLoop: Boolean = False);
+    function ClassifyReturnExpr(RetExpr: TASTExpr): TReturnErrKind;
+
+    procedure PushFrame(IsLoop: Boolean = False; IsTry: Boolean = False);
     procedure PopFrame;
     function TopFrame: TCleanupFrame;
-    function HasAnyCleanupsTo(BottomFrameIdx: Integer): Boolean;
+    function HasAnyErrDefersTo(BottomFrameIdx: Integer): Boolean;
+    function HasAnyCleanupsTo(BottomFrameIdx: Integer; IncludeErrDefers: Boolean = False): Boolean;
     function FindLoopBoundaryFrameIndex: Integer;
-    procedure SpliceCleanupsRange(OutList: TASTNodeList; InsertAt: Integer; FromFrame, ToFrame: Integer; Line, Col: Integer; out InsertedCount: Integer);
+    function FindTryBoundaryFrameIndex: Integer;
+    procedure SpliceCleanupsRange(OutList: TASTNodeList; InsertAt: Integer; FromFrame, ToFrame: Integer; Line, Col: Integer; ErrMode: TReturnErrKind; const DynRetVar: string; out InsertedCount: Integer);
     procedure RegisterLocalDropIfEligible(VD: TASTVarDecl; RemainingStmts: TASTNodeList);
 
     procedure LowerExprInPlace(var ExprRef: TASTExpr; PreStmts: TASTNodeList; InNoHoist: Boolean);
@@ -60,7 +69,7 @@ type
     procedure LowerAssignTargetExpr(Expr: TASTExpr; PreStmts: TASTNodeList);
     procedure LowerForInToIndexed(ForStmt: TASTForStmt; PreStmts: TASTNodeList);
     procedure LowerPassAStmtList(Stmts: TASTNodeList);
-    procedure LowerPassBStmtList(Stmts: TASTNodeList; IsLoopBody: Boolean; ExtraLocalVars: TASTNodeList = nil);
+    procedure LowerPassBStmtList(Stmts: TASTNodeList; IsLoopBody: Boolean; ExtraLocalVars: TASTNodeList = nil; IsTryBody: Boolean = False);
     procedure LowerFunction(Func: TASTFunction);
     procedure LowerProgramBlock(Prog: TASTProgramBlock);
   public
@@ -395,14 +404,16 @@ end;
 
 { TCleanupFrame }
 
-constructor TCleanupFrame.Create(AIsLoopBoundary: Boolean);
+constructor TCleanupFrame.Create(AIsLoopBoundary: Boolean; AIsTryBoundary: Boolean);
 begin
   inherited Create;
   Defers := TFPList.Create;
+  SetLength(DeferIsErr, 0);
   DropVarNames := TStringList.Create;
   DropFuncNames := TStringList.Create;
   SetLength(DropOwnerships, 0);
   IsLoopBoundary := AIsLoopBoundary;
+  IsTryBoundary := AIsTryBoundary;
 end;
 
 destructor TCleanupFrame.Destroy;
@@ -412,16 +423,24 @@ begin
   for I := 0 to Defers.Count - 1 do
     TObject(Defers[I]).Free;
   Defers.Free;
+  SetLength(DeferIsErr, 0);
   DropVarNames.Free;
   DropFuncNames.Free;
   SetLength(DropOwnerships, 0);
   inherited Destroy;
 end;
 
-procedure TCleanupFrame.AddDefer(AStmt: TASTStmt);
+procedure TCleanupFrame.AddDefer(AStmt: TASTStmt; AIsErrDefer: Boolean);
+var
+  N: Integer;
 begin
   if Assigned(AStmt) then
+  begin
     Defers.Add(AStmt);
+    N := Length(DeferIsErr);
+    SetLength(DeferIsErr, N + 1);
+    DeferIsErr[N] := AIsErrDefer;
+  end;
 end;
 
 procedure TCleanupFrame.AddDrop(const AVarName, AFuncName: string; AOwnership: TOwnershipKind);
@@ -435,9 +454,26 @@ begin
   DropOwnerships[N] := AOwnership;
 end;
 
-function TCleanupFrame.HasCleanups: Boolean;
+function TCleanupFrame.HasErrDefers: Boolean;
+var
+  I: Integer;
 begin
-  Result := (Defers.Count > 0) or (DropVarNames.Count > 0);
+  Result := False;
+  for I := 0 to High(DeferIsErr) do
+    if DeferIsErr[I] then
+      Exit(True);
+end;
+
+function TCleanupFrame.HasCleanups(IncludeErrDefers: Boolean): Boolean;
+var
+  I: Integer;
+begin
+  if DropVarNames.Count > 0 then Exit(True);
+  if IncludeErrDefers then Exit(Defers.Count > 0);
+  for I := 0 to High(DeferIsErr) do
+    if not DeferIsErr[I] then
+      Exit(True);
+  Result := False;
 end;
 
 { TDelSafeLowering }
@@ -538,9 +574,36 @@ begin
   Result := True;
 end;
 
-procedure TDelSafeLowering.PushFrame(IsLoop: Boolean);
+function TDelSafeLowering.ClassifyReturnExpr(RetExpr: TASTExpr): TReturnErrKind;
+var
+  ResolvedRet: string;
 begin
-  FFrames.Add(TCleanupFrame.Create(IsLoop));
+  Result := rekSuccess;
+  if (not Assigned(FCurrentFunc)) or FCurrentFunc.IsProcedure or
+     (FCurrentFunc.ReturnType = '') or SameText(FCurrentFunc.ReturnType, 'Void') then
+    Exit;
+  if RetExpr is TASTCallExpr then
+  begin
+    if SameText(TASTCallExpr(RetExpr).Callee, 'Err') then Exit(rekError);
+    if SameText(TASTCallExpr(RetExpr).Callee, 'Ok') or SameText(TASTCallExpr(RetExpr).Callee, 'Some') then
+      Exit(rekSuccess);
+  end;
+  if RetExpr is TASTIdentifierExpr then
+  begin
+    if SameText(TASTIdentifierExpr(RetExpr).Name, 'None') or
+       SameText(TASTIdentifierExpr(RetExpr).Name, '__ValueNone') then
+      Exit(rekError);
+  end;
+  ResolvedRet := LowerResolveAliasType(FModule, FCurrentFunc.ReturnType);
+  if Pos('Result<', ResolvedRet) = 1 then
+    Exit(rekDynamicResult);
+  if Pos('Option<', ResolvedRet) = 1 then
+    Exit(rekDynamicOption);
+end;
+
+procedure TDelSafeLowering.PushFrame(IsLoop: Boolean; IsTry: Boolean);
+begin
+  FFrames.Add(TCleanupFrame.Create(IsLoop, IsTry));
 end;
 
 procedure TDelSafeLowering.PopFrame;
@@ -561,14 +624,25 @@ begin
     Result := nil;
 end;
 
-function TDelSafeLowering.HasAnyCleanupsTo(BottomFrameIdx: Integer): Boolean;
+function TDelSafeLowering.HasAnyErrDefersTo(BottomFrameIdx: Integer): Boolean;
 var
   I: Integer;
 begin
   Result := False;
   if BottomFrameIdx < 0 then BottomFrameIdx := 0;
   for I := FFrames.Count - 1 downto BottomFrameIdx do
-    if TCleanupFrame(FFrames[I]).HasCleanups then
+    if TCleanupFrame(FFrames[I]).HasErrDefers then
+      Exit(True);
+end;
+
+function TDelSafeLowering.HasAnyCleanupsTo(BottomFrameIdx: Integer; IncludeErrDefers: Boolean): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if BottomFrameIdx < 0 then BottomFrameIdx := 0;
+  for I := FFrames.Count - 1 downto BottomFrameIdx do
+    if TCleanupFrame(FFrames[I]).HasCleanups(IncludeErrDefers) then
       Exit(True);
 end;
 
@@ -582,13 +656,27 @@ begin
       Exit(I);
 end;
 
+function TDelSafeLowering.FindTryBoundaryFrameIndex: Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := FFrames.Count - 1 downto 0 do
+    if TCleanupFrame(FFrames[I]).IsTryBoundary then
+      Exit(I);
+end;
+
 procedure TDelSafeLowering.SpliceCleanupsRange(OutList: TASTNodeList; InsertAt: Integer;
-  FromFrame, ToFrame: Integer; Line, Col: Integer; out InsertedCount: Integer);
+  FromFrame, ToFrame: Integer; Line, Col: Integer; ErrMode: TReturnErrKind; const DynRetVar: string;
+  out InsertedCount: Integer);
 var
   FIdx, I, CurPos: Integer;
   Frame: TCleanupFrame;
   ClonedStmt: TASTStmt;
   CallExpr: TASTCallExpr;
+  IfStmt: TASTIfStmt;
+  RetIdExpr: TASTIdentifierExpr;
+  CheckMember: string;
 begin
   InsertedCount := 0;
   CurPos := InsertAt;
@@ -599,12 +687,39 @@ begin
     Frame := TCleanupFrame(FFrames[FIdx]);
     for I := Frame.Defers.Count - 1 downto 0 do
     begin
-      ClonedStmt := TASTStmt(CloneASTNode(TASTStmt(Frame.Defers[I])));
-      if Assigned(ClonedStmt) then
+      if Frame.DeferIsErr[I] then
       begin
-        OutList.Insert(CurPos, ClonedStmt);
-        Inc(CurPos);
-        Inc(InsertedCount);
+        if ErrMode = rekSuccess then
+          Continue;
+        ClonedStmt := TASTStmt(CloneASTNode(TASTStmt(Frame.Defers[I])));
+        if Assigned(ClonedStmt) then
+        begin
+          if (ErrMode = rekDynamicResult) or (ErrMode = rekDynamicOption) then
+          begin
+            if ErrMode = rekDynamicResult then CheckMember := 'is_err' else CheckMember := 'is_none';
+            RetIdExpr := TASTIdentifierExpr.Create(Line, Col, DynRetVar);
+            if Assigned(FCurrentFunc) then
+              RetIdExpr.ResolvedMonadType := FCurrentFunc.ReturnType;
+            IfStmt := TASTIfStmt.Create(Line, Col,
+              TASTMemberAccessExpr.Create(Line, Col, RetIdExpr, CheckMember));
+            IfStmt.ThenBranch.Add(ClonedStmt);
+            OutList.Insert(CurPos, IfStmt);
+          end
+          else
+            OutList.Insert(CurPos, ClonedStmt);
+          Inc(CurPos);
+          Inc(InsertedCount);
+        end;
+      end
+      else
+      begin
+        ClonedStmt := TASTStmt(CloneASTNode(TASTStmt(Frame.Defers[I])));
+        if Assigned(ClonedStmt) then
+        begin
+          OutList.Insert(CurPos, ClonedStmt);
+          Inc(CurPos);
+          Inc(InsertedCount);
+        end;
       end;
     end;
     for I := Frame.DropVarNames.Count - 1 downto 0 do
@@ -1122,16 +1237,18 @@ begin
   end;
 end;
 
-procedure TDelSafeLowering.LowerPassBStmtList(Stmts: TASTNodeList; IsLoopBody: Boolean; ExtraLocalVars: TASTNodeList);
+procedure TDelSafeLowering.LowerPassBStmtList(Stmts: TASTNodeList; IsLoopBody: Boolean; ExtraLocalVars: TASTNodeList; IsTryBody: Boolean);
 var
-  I, J, K, Inserted, LoopBaseIdx, EndLine, EndCol: Integer;
+  I, J, K, Inserted, LoopBaseIdx, TryBaseIdx, EndLine, EndCol: Integer;
   S, DeferredInner: TASTStmt;
   DeferNode: TASTDeferStmt;
   RetNode: TASTReturnStmt;
   RestView, HoistTmp: TASTNodeList;
   VD: TASTVarDecl;
   RetTmpName: string;
-  EndsWithDivergence: Boolean;
+  RetIdExpr: TASTIdentifierExpr;
+  ErrKind: TReturnErrKind;
+  NeedErrHoist, EndsWithDivergence: Boolean;
 begin
   if not Assigned(Stmts) then Exit;
   EndsWithDivergence := False;
@@ -1143,7 +1260,7 @@ begin
     EndCol := FCurrentFunc.Col;
   end;
 
-  PushFrame(IsLoopBody);
+  PushFrame(IsLoopBody, IsTryBody);
   try
     if Assigned(ExtraLocalVars) then
       for I := 0 to ExtraLocalVars.Count - 1 do
@@ -1178,7 +1295,7 @@ begin
         DeferredInner := DeferNode.Stmt;
         DeferNode.Stmt := nil;
         if Assigned(DeferredInner) and Assigned(TopFrame) then
-          TopFrame.AddDefer(DeferredInner)
+          TopFrame.AddDefer(DeferredInner, DeferNode.IsErrDefer)
         else
           DeferredInner.Free;
         Stmts.Delete(I);
@@ -1186,18 +1303,23 @@ begin
       else if S is TASTReturnStmt then
       begin
         RetNode := TASTReturnStmt(S);
-        if HasAnyCleanupsTo(0) then
+        ErrKind := ClassifyReturnExpr(RetNode.Expr);
+        NeedErrHoist := (ErrKind in [rekDynamicResult, rekDynamicOption]) and HasAnyErrDefersTo(0);
+        if HasAnyCleanupsTo(0, ErrKind <> rekSuccess) then
         begin
+          RetTmpName := '';
           if Assigned(RetNode.Expr) and Assigned(FCurrentFunc) and
              (not FCurrentFunc.IsProcedure) and (FCurrentFunc.ReturnType <> '') and
              (not SameText(FCurrentFunc.ReturnType, 'Void')) and
-             ShouldHoistReturnExpr(RetNode.Expr) then
+             (ShouldHoistReturnExpr(RetNode.Expr) or NeedErrHoist) then
           begin
             RetTmpName := '__l_ret_' + NextSuffix;
             HoistTmp := TASTNodeList.Create;
             try
               DeclareTempVar(HoistTmp, RetTmpName, FCurrentFunc.ReturnType, RetNode.Line, RetNode.Col, RetNode.Expr);
-              RetNode.Expr := TASTIdentifierExpr.Create(RetNode.Line, RetNode.Col, RetTmpName);
+              RetIdExpr := TASTIdentifierExpr.Create(RetNode.Line, RetNode.Col, RetTmpName);
+              RetIdExpr.ResolvedMonadType := FCurrentFunc.ReturnType;
+              RetNode.Expr := RetIdExpr;
               K := 0;
               while HoistTmp.Count > 0 do
               begin
@@ -1209,7 +1331,7 @@ begin
               HoistTmp.Free;
             end;
           end;
-          SpliceCleanupsRange(Stmts, I, 0, FFrames.Count - 1, RetNode.Line, RetNode.Col, Inserted);
+          SpliceCleanupsRange(Stmts, I, 0, FFrames.Count - 1, RetNode.Line, RetNode.Col, ErrKind, RetTmpName, Inserted);
           Inc(I, Inserted);
         end;
         EndsWithDivergence := True;
@@ -1218,9 +1340,9 @@ begin
       else if (S is TASTBreakStmt) or (S is TASTContinueStmt) then
       begin
         LoopBaseIdx := FindLoopBoundaryFrameIndex;
-        if HasAnyCleanupsTo(LoopBaseIdx) then
+        if HasAnyCleanupsTo(LoopBaseIdx, False) then
         begin
-          SpliceCleanupsRange(Stmts, I, LoopBaseIdx, FFrames.Count - 1, S.Line, S.Col, Inserted);
+          SpliceCleanupsRange(Stmts, I, LoopBaseIdx, FFrames.Count - 1, S.Line, S.Col, rekSuccess, '', Inserted);
           Inc(I, Inserted);
         end;
         EndsWithDivergence := (I = Stmts.Count - 1);
@@ -1228,6 +1350,12 @@ begin
       end
       else if S is TASTRaiseStmt then
       begin
+        TryBaseIdx := FindTryBoundaryFrameIndex;
+        if HasAnyCleanupsTo(TryBaseIdx, True) then
+        begin
+          SpliceCleanupsRange(Stmts, I, TryBaseIdx, FFrames.Count - 1, S.Line, S.Col, rekError, '', Inserted);
+          Inc(I, Inserted);
+        end;
         EndsWithDivergence := (I = Stmts.Count - 1);
         Inc(I);
       end
@@ -1264,8 +1392,8 @@ begin
       end
       else if S is TASTTryStmt then
       begin
-        LowerPassBStmtList(TASTTryStmt(S).TryBody, False);
-        LowerPassBStmtList(TASTTryStmt(S).ExceptBody, False);
+        LowerPassBStmtList(TASTTryStmt(S).TryBody, False, nil, True);
+        LowerPassBStmtList(TASTTryStmt(S).ExceptBody, False, nil, False);
         EndsWithDivergence := False;
         Inc(I);
       end
@@ -1283,8 +1411,8 @@ begin
       end;
     end;
 
-    if (not EndsWithDivergence) and Assigned(TopFrame) and TopFrame.HasCleanups then
-      SpliceCleanupsRange(Stmts, Stmts.Count, FFrames.Count - 1, FFrames.Count - 1, EndLine, EndCol, Inserted);
+    if (not EndsWithDivergence) and Assigned(TopFrame) and TopFrame.HasCleanups(False) then
+      SpliceCleanupsRange(Stmts, Stmts.Count, FFrames.Count - 1, FFrames.Count - 1, EndLine, EndCol, rekSuccess, '', Inserted);
   finally
     PopFrame;
   end;

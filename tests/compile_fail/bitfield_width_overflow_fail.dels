@@ -1,0 +1,16 @@
+// expect-error: E0967
+module bitfield_width_overflow_fail;
+
+type
+    Reg8 = packed record
+        a: UInt8 : 3;
+        b: UInt8 : 5;
+    end record;
+
+program Main;
+var
+    r: Reg8;
+begin
+    r := Reg8(0, 0);
+    r.a := 8;
+end bitfield_width_overflow_fail.

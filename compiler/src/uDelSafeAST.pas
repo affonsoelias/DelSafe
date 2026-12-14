@@ -361,7 +361,8 @@ type
   TASTDeferStmt = class(TASTStmt)
   public
     Stmt: TASTStmt;
-    constructor Create(ALine, ACol: Integer; AStmt: TASTStmt);
+    IsErrDefer: Boolean;
+    constructor Create(ALine, ACol: Integer; AStmt: TASTStmt; AIsErrDefer: Boolean = False);
     destructor Destroy; override;
     function Dump(Indent: Integer = 0): string; override;
   end;
@@ -447,7 +448,8 @@ type
     Name: string;
     TypeName: string;
     DocComment: string;
-    constructor Create(ALine, ACol: Integer; const AName, AType: string);
+    BitWidth: Integer;
+    constructor Create(ALine, ACol: Integer; const AName, AType: string; ABitWidth: Integer = 0);
     function Dump(Indent: Integer = 0): string; override;
   end;
 
@@ -462,6 +464,7 @@ type
     ConcreteGenericArgs: TStringList;
     CfgCondition: string;
     IsPacked: Boolean;
+    HasBitfields: Boolean;
     IsUnion: Boolean;
     IsReprC: Boolean;
     IsMustUse: Boolean;
@@ -1634,10 +1637,11 @@ end;
 
 { TASTDeferStmt }
 
-constructor TASTDeferStmt.Create(ALine, ACol: Integer; AStmt: TASTStmt);
+constructor TASTDeferStmt.Create(ALine, ACol: Integer; AStmt: TASTStmt; AIsErrDefer: Boolean);
 begin
   inherited Create(ALine, ACol);
   Stmt := AStmt;
+  IsErrDefer := AIsErrDefer;
 end;
 
 destructor TASTDeferStmt.Destroy;
@@ -1648,7 +1652,10 @@ end;
 
 function TASTDeferStmt.Dump(Indent: Integer): string;
 begin
-  Result := MakeIndent(Indent) + 'Defer:';
+  if IsErrDefer then
+    Result := MakeIndent(Indent) + 'ErrDefer:'
+  else
+    Result := MakeIndent(Indent) + 'Defer:';
   if Assigned(Stmt) then
     Result := Result + LineEnding + Stmt.Dump(Indent + 1);
 end;
@@ -1808,16 +1815,20 @@ end;
 
 { TASTRecordField }
 
-constructor TASTRecordField.Create(ALine, ACol: Integer; const AName, AType: string);
+constructor TASTRecordField.Create(ALine, ACol: Integer; const AName, AType: string; ABitWidth: Integer);
 begin
   inherited Create(ALine, ACol);
   Name := AName;
   TypeName := AType;
+  BitWidth := ABitWidth;
 end;
 
 function TASTRecordField.Dump(Indent: Integer): string;
 begin
-  Result := MakeIndent(Indent) + Format('Field: %s : %s', [Name, TypeName]);
+  if BitWidth > 0 then
+    Result := MakeIndent(Indent) + Format('Field: %s : %s : %d', [Name, TypeName, BitWidth])
+  else
+    Result := MakeIndent(Indent) + Format('Field: %s : %s', [Name, TypeName]);
 end;
 
 { TASTRecordDecl }
@@ -1833,6 +1844,7 @@ begin
   ConcreteGenericArgs := TStringList.Create;
   CfgCondition := '';
   IsPacked := False;
+  HasBitfields := False;
   IsUnion := False;
   IsReprC := False;
   IsMustUse := False;
@@ -2658,7 +2670,7 @@ begin
   else if Node is TASTAsmStmt then
     Exit(TASTAsmStmt.Create(Node.Line, Node.Col, TASTAsmStmt(Node).AsmCode))
   else if Node is TASTDeferStmt then
-    Exit(TASTDeferStmt.Create(Node.Line, Node.Col, TASTStmt(CloneASTNode(TASTDeferStmt(Node).Stmt))))
+    Exit(TASTDeferStmt.Create(Node.Line, Node.Col, TASTStmt(CloneASTNode(TASTDeferStmt(Node).Stmt)), TASTDeferStmt(Node).IsErrDefer))
   else if Node is TASTYieldStmt then
     Exit(TASTYieldStmt.Create(Node.Line, Node.Col))
   else if Node is TASTExprStmt then

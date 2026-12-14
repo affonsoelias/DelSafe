@@ -7192,7 +7192,16 @@ var
   HasFixedArr: Boolean;
 begin
   if Rec.IsUnion then Keyword := 'union' else Keyword := 'struct';
-  RecAttr := BuildCAttributes(Rec.IsPacked, Rec.AlignBytes, '');
+  if Rec.IsPacked and Rec.HasBitfields then
+  begin
+    RecAttr := BuildCAttributes(False, Rec.AlignBytes, '');
+    if RecAttr <> '' then
+      RecAttr := 'DELSAFE_BITPACKED ' + RecAttr
+    else
+      RecAttr := 'DELSAFE_BITPACKED';
+  end
+  else
+    RecAttr := BuildCAttributes(Rec.IsPacked, Rec.AlignBytes, '');
   if RecAttr <> '' then
     Emit(Format('%s %s T%s {', [Keyword, RecAttr, Rec.Name]))
   else
@@ -7201,7 +7210,9 @@ begin
   for I := 0 to Rec.Fields.Count - 1 do
   begin
     Field := TASTRecordField(Rec.Fields[I]);
-    if Pos('array[', Field.TypeName) = 1 then
+    if Field.BitWidth > 0 then
+      Emit(Format('%s %s : %d;', [EmitTypeRef(Field.TypeName), Field.Name, Field.BitWidth]))
+    else if Pos('array[', Field.TypeName) = 1 then
       Emit(Trim(FormatCArrayVar(Field.TypeName, Field.Name)))
     else
       Emit(Format('%s %s;', [EmitTypeRef(Field.TypeName), Field.Name]));
@@ -9094,6 +9105,17 @@ begin
     Emit('');
   end;
   end; // not FFreestanding
+
+  Emit('#ifndef DELSAFE_BITPACKED');
+  Emit('#if defined(_WIN32) && defined(__GNUC__) && !defined(__clang__)');
+  Emit('  #define DELSAFE_BITPACKED __attribute__((packed, gcc_struct))');
+  Emit('#elif defined(__GNUC__) || defined(__clang__)');
+  Emit('  #define DELSAFE_BITPACKED __attribute__((packed))');
+  Emit('#else');
+  Emit('  #define DELSAFE_BITPACKED');
+  Emit('#endif');
+  Emit('#endif');
+  Emit('');
 
   if (not (FFreestanding and FAsUnit)) and (HasExports or (Pos('DELSAFE_EXPORT', ReachText) > 0)) then
   begin

@@ -7717,12 +7717,15 @@ Procedure TDelSafeEmitterPascal.EmitRecordType(Rec: TASTRecordDecl);
 Var 
   I: Integer;
   Field: TASTRecordField;
+  Mask: QWord;
 Begin
   If Rec.IsReprC And (Not Rec.IsPacked) Then
     Emit('{$PUSH}{$PACKRECORDS C}');
   If Rec.AlignBytes > 0 Then
     Emit(Format('{$PUSH}{$CODEALIGN RECORDMIN=%d}', [Rec.AlignBytes]));
-  If Rec.IsPacked Then
+  If Rec.IsPacked And Rec.HasBitfields Then
+    Emit(Format('T%s = bitpacked record', [Rec.Name]))
+  Else If Rec.IsPacked Then
     Emit(Format('T%s = packed record', [Rec.Name]))
   Else
     Emit(Format('T%s = record', [Rec.Name]));
@@ -7742,7 +7745,20 @@ Begin
     For I := 0 To Rec.Fields.Count - 1 Do
       Begin
         Field := TASTRecordField(Rec.Fields[I]);
-        Emit(Format('%s: %s;', [Field.Name, EmitTypeRef(Field.TypeName)]));
+        If Rec.IsPacked And Rec.HasBitfields And (Field.BitWidth > 0) Then
+          Begin
+            If SameText(ResolveAliasType(Field.TypeName), 'Bool') Then
+              Emit(Format('%s: Boolean;', [Field.Name]))
+            Else If Field.BitWidth = 64 Then
+                   Emit(Format('%s: QWord;', [Field.Name]))
+            Else
+              Begin
+                Mask := (QWord(1) shl Field.BitWidth) - 1;
+                Emit(Format('%s: 0..$%s;', [Field.Name, IntToHex(Mask, 1)]));
+              End;
+          End
+        Else
+          Emit(Format('%s: %s;', [Field.Name, EmitTypeRef(Field.TypeName)]));
       End;
   DecIndent;
   Emit('end;');

@@ -1,0 +1,12 @@
+// expect-error: E0967
+module bitfield_non_packed_fail;
+
+type
+    Flags = record
+        a: Bool : 1;
+        b: UInt8 : 7;
+    end record;
+
+program Main;
+begin
+end bitfield_non_packed_fail.

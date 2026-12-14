@@ -89,6 +89,7 @@ type
     tokReturn,
     tokAsm,
     tokDefer,
+    tokErrDefer,
     tokTry,
     tokExcept,
     tokRaise,
@@ -231,6 +232,7 @@ begin
     tokReturn:        Result := 'return';
     tokAsm:           Result := 'asm';
     tokDefer:         Result := 'defer';
+    tokErrDefer:      Result := 'errdefer';
     tokTry:           Result := 'try';
     tokExcept:        Result := 'except';
     tokRaise:         Result := 'raise';
@@ -354,6 +356,7 @@ begin
   else if Lower = 'return' then Result := tokReturn
   else if Lower = 'asm' then Result := tokAsm
   else if Lower = 'defer' then Result := tokDefer
+  else if Lower = 'errdefer' then Result := tokErrDefer
   else if Lower = 'try' then Result := tokTry
   else if Lower = 'except' then Result := tokExcept
   else if Lower = 'raise' then Result := tokRaise

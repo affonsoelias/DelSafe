@@ -1,0 +1,12 @@
+// expect-error: E0967
+module bitfield_unaligned_total_fail;
+
+type
+    UnalignedBits = packed record
+        a: Bool : 1;
+        b: UInt8 : 4;
+    end record;
+
+program Main;
+begin
+end bitfield_unaligned_total_fail.

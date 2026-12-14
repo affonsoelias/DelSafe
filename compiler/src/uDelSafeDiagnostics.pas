@@ -1061,6 +1061,33 @@ begin
         end;
       end;
     end
+    // 6f. Packed bitfield layout / width / addressability error (`E0967`)
+    else if ACode = 'E0967' then
+    begin
+      if Pos('mark "', CleanMsg) > 0 then
+      begin
+        Result.AddHelp('Declare the record as `packed record` (or `@packed type ... = record`) so bitfields have exact byte/bit layout across FPC and C99.');
+        if (ALine >= 1) and (ALine <= Lines.Count) then
+        begin
+          LineText := Lines[ALine - 1];
+          TokCol := FindWordColumnOnLine(LineText, 'record');
+          if TokCol > 0 then
+            Result.AddSingleEditSuggestion(
+              'Mark record as "packed record"',
+              daMachineApplicable,
+              AFilePath, ALine, TokCol, ALine, TokCol + Length('record'), 'packed record');
+        end;
+      end
+      else if Pos('multiple of 8', CleanMsg) > 0 then
+        Result.AddHelp('Add explicit reserved padding bitfields (e.g., `_reserved: UInt8 : <bits>;`) so total bit width is a multiple of 8.')
+      else
+        Result.AddHelp('Bitfields require `packed record` with unsigned integer (`UInt8`..`UInt64`) or `Bool : 1` fields and cannot have their address taken with `@`.');
+    end
+    // 6g. errdefer scope / control-flow violation (`E0968`)
+    else if ACode = 'E0968' then
+    begin
+      Result.AddHelp('Keep `errdefer` cleanup statements self-contained: do not use `return`, `?`, or escaping `break`/`continue` inside `errdefer` or `defer`.');
+    end
     // 7. Syntax Errors (`E0001`)
     else if ACode = 'E0001' then
     begin
@@ -1674,6 +1701,33 @@ begin
       'Fixed examples:' + LineEnding +
       '  let res := TryConnect();' + LineEnding +
       '  _ := TryConnect(); // explicit intentional discard'
+  else if C = 'E0967' then
+    Result :=
+      'E0967: Packed Bitfield Layout, Width, or Addressability Error' + LineEnding + LineEnding +
+      'Typed bitfields (`field: Type : Width;`) are allowed only inside `packed record` (not regular `record` or `union`), ' +
+      'must use `Bool` (`: 1`) or unsigned fixed-width integers (`UInt8`, `UInt16`, `UInt32`, `UInt64`), ' +
+      'cannot exceed base type width, and the total bit width of the record must be a multiple of 8 bits so Free Pascal and C99 match bit-for-bit.' + LineEnding + LineEnding +
+      'Failing example:' + LineEnding +
+      '  type Flags = record' + LineEnding +
+      '      ready: Bool : 1;' + LineEnding +
+      '      mode: UInt8 : 3;' + LineEnding +
+      '  end record; // E0967: not packed and total bits = 4 (not multiple of 8)' + LineEnding + LineEnding +
+      'Fixed example:' + LineEnding +
+      '  type Flags = packed record' + LineEnding +
+      '      ready: Bool : 1;' + LineEnding +
+      '      mode: UInt8 : 3;' + LineEnding +
+      '      _resv: UInt8 : 4;' + LineEnding +
+      '  end record;'
+  else if C = 'E0968' then
+    Result :=
+      'E0968: Invalid Control Flow in `errdefer` / `defer` Cleanup Statement' + LineEnding + LineEnding +
+      '`errdefer` runs cleanup only when a routine exits with an error (`Err(...)`, `None`, `?`, or `raise`), whereas `defer` runs on every exit. ' +
+      'Cleanup statements cannot transfer control outward via `return`, `?`, or unenclosed `break`/`continue`, ' +
+      'and in `--freestanding` mode `errdefer` requires a routine returning `Result<T, E>` or `Option<T>`.' + LineEnding + LineEnding +
+      'Failing example:' + LineEnding +
+      '  errdefer return Err("aborted"); // E0968!' + LineEnding + LineEnding +
+      'Fixed example:' + LineEnding +
+      '  errdefer FreeBuffer(buf);'
   else
     Result := '';
 end;
@@ -1722,7 +1776,9 @@ begin
     '  E0951  Unsupported inline assembly in --freestanding' + LineEnding +
     '  E0960  Non-C-ABI type crossing export cdecl / extern c boundary' + LineEnding +
     '  E0965  Non-Send or unsynchronized capture crossing spawn thread boundary' + LineEnding +
-    '  E0966  Unused @must_use, Result<T, E>, or Task<T> return value';
+    '  E0966  Unused @must_use, Result<T, E>, or Task<T> return value' + LineEnding +
+    '  E0967  Packed bitfield layout, width, or addressability error' + LineEnding +
+    '  E0968  Invalid control flow or scope in errdefer / defer';
 end;
 
 end.

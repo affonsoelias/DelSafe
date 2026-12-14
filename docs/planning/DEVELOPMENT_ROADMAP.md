@@ -716,7 +716,7 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-### 📋 Phase 84: Ergonomic Value Semantics, Zero-Copy Views & Systems Polish (`v0.6.0` Target) (In Progress — Block A Done)
+### ✅ Phase 84: Ergonomic Value Semantics, Zero-Copy Views & Systems Polish (`v0.6.0` Target) (Done)
 
 > **Goal**: Adopt the highest-leverage zero-GC ergonomics from modern C# and Zig/Ada (`ReadOnlySpan<T>`, `record with`, UFCS collection pipelines, `errdefer`, and exact `packed` bitfields) while preserving DelSafe's lean Pascal/Ada DNA and **zero ABI changes**. Every new check (`ReadOnlySpan<T>` mutation, `record with` unknown fields, `errdefer` scope rules, and `packed` bitfield width mismatches) must include clear didactic diagnostics, `--explain` documentation, and LSP/`delsafec fix` quick-fixes.
 
@@ -726,9 +726,9 @@ This document tracks the official development status of the compiler toolchain a
   - Support `let prod := dev with (host: "0.0.0.0", port: 443);` reusing DelSafe's named record constructor syntax, desugared purely in `TDelSafeLowering` to a value copy plus field overrides (works in hosted and `--freestanding`, zero ABI impact).
 - [x] **84.3 Lightweight UFCS Functional Helpers in `std/collections.dels`**:
   - Add generic zero-syntax-overhead collection helpers (`Filter`, `Map`, `Find`, `Any`, `All`, `Fold`) over arrays and `Span<T>`/`ReadOnlySpan<T>` usable via UFCS without adding SQL-like query syntax or expression trees.
-- [ ] **84.4 Error-Path Cleanup (`errdefer`)**:
+- [x] **84.4 Error-Path Cleanup (`errdefer`)**:
   - Add Zig/Swift-style `errdefer <stmt>;` executing LIFO cleanup statements only when a routine exits via `Err(...)`, `None`, or `raise` (skipped on `Ok(...)` / `Some(...)` / normal return), lowered cleanly in `TDelSafeLowering` alongside `defer` with zero ABI impact.
-- [ ] **84.5 Declarative Typed Bitfields in `packed record`**:
+- [x] **84.5 Declarative Typed Bitfields in `packed record`**:
   - Support exact bit-width fields in `packed record` (Zig/Ada-inspired) with compile-time total-width verification for hardware registers, GDT/IDT descriptors, and page-table entries (`PTE`) in bare-metal systems like **Kernel Safira**, eliminating error-prone manual bit shifts/masks across FPC (`bitpacked record`) and C99 (`uint64_t field : N`).
 
 ---

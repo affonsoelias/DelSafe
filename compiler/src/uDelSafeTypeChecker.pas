@@ -173,6 +173,9 @@ type
     function TryEvalIntInterval(Expr: TASTExpr; out Iv: TIntInterval; const Bindings: TConstBindingArray; Depth: Integer = 0): Boolean;
     function TryEvalConstBool(Expr: TASTExpr; out Val: Boolean; const Bindings: TConstBindingArray; Depth: Integer = 0): Boolean;
     procedure CheckSubrangeBounds(const TargetType: string; Expr: TASTExpr; ALine, ACol: Integer);
+    function FindBitfieldMember(Expr: TASTExpr; out RecName, FieldName: string; out BitWidth: Integer): Boolean;
+    procedure CheckBitfieldConstBounds(const RecName, FieldName: string; BitWidth: Integer; Expr: TASTExpr; ALine, ACol: Integer);
+    procedure CheckDeferBodyControlFlow(Stmt: TASTStmt; InNestedLoop: Boolean);
     function FinalizeResolvedExprType(const AType: string): string;
     function IsModulePrefix(const APrefix: string; out AModName: string): Boolean;
     function IsPascalUnitPrefix(const APrefix: string; out AUnitName: string): Boolean;
@@ -2476,6 +2479,11 @@ begin
     MonoRec.ConcreteGenericArgs.AddStrings(NormArgs);
     MonoRec.IsPublic := RecDecl.IsPublic;
     MonoRec.SourceModule := RecDecl.SourceModule;
+    MonoRec.IsPacked := RecDecl.IsPacked;
+    MonoRec.HasBitfields := RecDecl.HasBitfields;
+    MonoRec.IsUnion := RecDecl.IsUnion;
+    MonoRec.IsReprC := RecDecl.IsReprC;
+    MonoRec.AlignBytes := RecDecl.AlignBytes;
 
     // Define symbol in global scope before field normalization to break pointer self-cycles
     NewSym := TSymbol.Create(Mangled, skType, Mangled, RecDecl.Line, RecDecl.Col, True, owNone, MonoRec);
@@ -2489,7 +2497,7 @@ begin
       FieldType := NormalizeTypeName(SubstituteGenericType(SrcField.TypeName, RecDecl.GenericParams, NormArgs));
       if not FSymbols.ResolveType(FieldType) then
         Error('E0412', Format('Unknown type "%s" while instantiating "%s"', [FieldType, Mangled]), ALine, ACol);
-      NewField := TASTRecordField.Create(SrcField.Line, SrcField.Col, SrcField.Name, FieldType);
+      NewField := TASTRecordField.Create(SrcField.Line, SrcField.Col, SrcField.Name, FieldType, SrcField.BitWidth);
       NewField.IsPublic := SrcField.IsPublic;
       NewField.HasExplicitVis := SrcField.HasExplicitVis;
       NewField.SourceModule := SrcField.SourceModule;
@@ -3018,6 +3026,9 @@ begin
     if not TypesAreCompatible(ExpectedType, ArgType) then
       Error('E0308', Format('Field "%s" of %s "%s" expects "%s", but got "%s"',
         [TASTRecordField(Fields[I]).Name, LowerCase(KindLabel), TargetName, ExpectedType, ArgType]), Arg.Line, Arg.Col);
+    if TASTRecordField(Fields[I]).BitWidth > 0 then
+      CheckBitfieldConstBounds(TargetName, TASTRecordField(Fields[I]).Name,
+        TASTRecordField(Fields[I]).BitWidth, Arg.Expr, Arg.Line, Arg.Col);
   end;
 end;
 
@@ -3559,6 +3570,8 @@ end;
 function TDelSafeTypeChecker.CheckUnary(Un: TASTUnaryExpr): string;
 var
   OperandType, FuncRet, ValType, ErrType, FuncValType, FuncErrType: string;
+  BfRec, BfField: string;
+  BfWidth: Integer;
   Sym: TSymbol;
 begin
   if Un.Op = '?' then
@@ -3610,6 +3623,8 @@ begin
         Exit('Pointer');
       end;
     end;
+    if FindBitfieldMember(Un.Expr, BfRec, BfField, BfWidth) then
+      Error('E0967', Format('Cannot take the address ("@") of packed bitfield "%s.%s"', [BfRec, BfField]), Un.Line, Un.Col);
     OperandType := CheckExpr(Un.Expr);
     Exit('^' + OperandType);
   end
@@ -5395,6 +5410,9 @@ begin
       end;
       if ValType = '' then
         Error('E0599', Format('Record "%s" has no field named "%s"', [TASTRecordDecl(Sym.Node).Name, ArgType]), Call.Line, Call.Col);
+      if TASTRecordField(TASTRecordDecl(Sym.Node).Fields[I]).BitWidth > 0 then
+        Error('E0967', Format('Cannot compute byte OffsetOf on packed bitfield "%s.%s" (%d bits)',
+          [TASTRecordDecl(Sym.Node).Name, ValType, TASTRecordField(TASTRecordDecl(Sym.Node).Fields[I]).BitWidth]), Call.Line, Call.Col);
       Exit('USize');
     end;
 
@@ -5563,6 +5581,8 @@ begin
     begin
       if Call.Args.Count <> 1 then
         Error('E0061', 'AddrOf expects 1 pointer argument', Call.Line, Call.Col);
+      if FindBitfieldMember(TASTCallArg(Call.Args[0]).Expr, T1, T2, K) then
+        Error('E0967', Format('Cannot take the address of packed bitfield "%s.%s"', [T1, T2]), Call.Line, Call.Col);
       ArgType := NormalizeTypeName(ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr)));
       if (Pos('^', ArgType) <> 1) and (ArgType <> 'Pointer') and (ArgType <> 'CStr') and (ArgType <> 'NilLiteral') then
         Error('E0308', Format('Argument to "AddrOf" must be a pointer or CStr, got: "%s"', [ArgType]), Call.Line, Call.Col);
@@ -6311,6 +6331,13 @@ begin
           AnnotateMonadExpr(Arg.Expr, ExpectedType);
           ArgType := CheckExpr(Arg.Expr);
           AnnotateMonadExpr(Arg.Expr, ExpectedType);
+          if (TASTParam(FuncNode.Params[I]).Ownership in [owMutBorrow, owOut]) or
+             (Arg.Ownership in [owMutBorrow, owOut]) then
+          begin
+            if FindBitfieldMember(Arg.Expr, T1, T2, G) then
+              Error('E0967', Format('Cannot pass packed bitfield "%s.%s" by "mut borrow" or "out" reference',
+                [T1, T2]), Arg.Line, Arg.Col);
+          end;
           if (TASTParam(FuncNode.Params[I]).Ownership in [owMutBorrow, owOut]) and
              (Arg.Expr is TASTIdentifierExpr) then
           begin
@@ -6810,6 +6837,8 @@ begin
           [RecDecl.Name, Field.Name, Field.TypeName, ValT, DistinctHintSuffix(Field.TypeName, ValT)]), FieldExpr.Line, FieldExpr.Col);
       if (not Assigned(FCurrentFunction)) or ((FCurrentFunction.GenericParams.Count = 0) and (FCurrentFunction.GenericParam = '')) then
         CheckSubrangeBounds(Field.TypeName, FieldExpr, FieldExpr.Line, FieldExpr.Col);
+      if Field.BitWidth > 0 then
+        CheckBitfieldConstBounds(RecDecl.Name, Field.Name, Field.BitWidth, FieldExpr, FieldExpr.Line, FieldExpr.Col);
     end;
   finally
     SeenFields.Free;
@@ -7111,6 +7140,8 @@ begin
   begin
     if IsSpanType(NormalizeTypeName(ResolveAliasType(CheckExpr(TASTMemberAccessExpr(Assign.Target).Target))), ElemType) then
       Error('E0308', Format('Span fields "ptr" and "len" are read-only (cannot assign to "%s")', [TASTMemberAccessExpr(Assign.Target).Member]), Assign.Line, Assign.Col);
+    if FindBitfieldMember(Assign.Target, TargetType, ValueType, DimN) then
+      CheckBitfieldConstBounds(TargetType, ValueType, DimN, Assign.Expr, Assign.Line, Assign.Col);
   end;
 end;
 
@@ -7732,6 +7763,169 @@ begin
   CheckMatchInternal(MatchStmt.Expr, MatchStmt.Cases, False, MatchStmt.Line, MatchStmt.Col);
 end;
 
+function TDelSafeTypeChecker.FindBitfieldMember(Expr: TASTExpr; out RecName, FieldName: string; out BitWidth: Integer): Boolean;
+var
+  Acc: TASTMemberAccessExpr;
+  TgtT: string;
+  Sym: TSymbol;
+  RecDecl: TASTRecordDecl;
+  I: Integer;
+  F: TASTRecordField;
+begin
+  Result := False;
+  RecName := '';
+  FieldName := '';
+  BitWidth := 0;
+  if not (Expr is TASTMemberAccessExpr) then Exit;
+  Acc := TASTMemberAccessExpr(Expr);
+  TgtT := NormalizeTypeName(ResolveAliasType(CheckExpr(Acc.Target)));
+  if Pos('^', TgtT) = 1 then
+    TgtT := NormalizeTypeName(ResolveAliasType(Copy(TgtT, 2, Length(TgtT))));
+  Sym := FSymbols.ResolveTypeSymbol(TgtT);
+  if (not Assigned(Sym)) or (Sym.Kind <> skType) or (not (Sym.Node is TASTRecordDecl)) then Exit;
+  RecDecl := TASTRecordDecl(Sym.Node);
+  if not RecDecl.HasBitfields then Exit;
+  for I := 0 to RecDecl.Fields.Count - 1 do
+  begin
+    F := TASTRecordField(RecDecl.Fields[I]);
+    if SameText(F.Name, Acc.Member) and (F.BitWidth > 0) then
+    begin
+      RecName := RecDecl.Name;
+      FieldName := F.Name;
+      BitWidth := F.BitWidth;
+      Exit(True);
+    end;
+  end;
+end;
+
+procedure TDelSafeTypeChecker.CheckBitfieldConstBounds(const RecName, FieldName: string; BitWidth: Integer;
+  Expr: TASTExpr; ALine, ACol: Integer);
+var
+  EmptyB: TConstBindingArray;
+  ConstV: Int64;
+  MaxV: QWord;
+begin
+  if (BitWidth <= 0) or (BitWidth >= 64) or (not Assigned(Expr)) then Exit;
+  SetLength(EmptyB, 0);
+  if TryEvalConstInt(Expr, ConstV, EmptyB) then
+  begin
+    MaxV := (QWord(1) shl BitWidth) - 1;
+    if (ConstV < 0) or (QWord(ConstV) > MaxV) then
+      Error('E0967', Format('Constant value %d overflows %d-bit field "%s.%s" (valid range: 0..%u)',
+        [ConstV, BitWidth, RecName, FieldName, MaxV]), ALine, ACol);
+  end;
+end;
+
+procedure TDelSafeTypeChecker.CheckDeferBodyControlFlow(Stmt: TASTStmt; InNestedLoop: Boolean);
+
+  function ExprContainsTryOp(E: TASTExpr): Boolean;
+  var
+    K: Integer;
+  begin
+    Result := False;
+    if not Assigned(E) then Exit;
+    if E is TASTUnaryExpr then
+    begin
+      if TASTUnaryExpr(E).Op = '?' then Exit(True);
+      Exit(ExprContainsTryOp(TASTUnaryExpr(E).Expr));
+    end;
+    if E is TASTBinaryExpr then
+      Exit(ExprContainsTryOp(TASTBinaryExpr(E).Left) or ExprContainsTryOp(TASTBinaryExpr(E).Right));
+    if E is TASTCastExpr then
+      Exit(ExprContainsTryOp(TASTCastExpr(E).Expr));
+    if E is TASTMemberAccessExpr then
+      Exit(ExprContainsTryOp(TASTMemberAccessExpr(E).Target));
+    if E is TASTCallExpr then
+    begin
+      if ExprContainsTryOp(TASTCallExpr(E).CalleeExpr) then Exit(True);
+      for K := 0 to TASTCallExpr(E).Args.Count - 1 do
+        if ExprContainsTryOp(TASTCallArg(TASTCallExpr(E).Args[K]).Expr) then Exit(True);
+    end;
+    if E is TASTIndexExpr then
+    begin
+      if ExprContainsTryOp(TASTIndexExpr(E).Target) then Exit(True);
+      for K := 0 to TASTIndexExpr(E).Indices.Count - 1 do
+        if ExprContainsTryOp(TASTExpr(TASTIndexExpr(E).Indices[K])) then Exit(True);
+    end;
+    if E is TASTIfExpr then
+      Exit(ExprContainsTryOp(TASTIfExpr(E).Condition) or
+           ExprContainsTryOp(TASTIfExpr(E).ThenExpr) or
+           ExprContainsTryOp(TASTIfExpr(E).ElseExpr));
+  end;
+
+var
+  K, J: Integer;
+  CaseN: TASTMatchCase;
+begin
+  if not Assigned(Stmt) then Exit;
+  if Stmt is TASTReturnStmt then
+    Error('E0968', '"return" is not allowed inside "errdefer"/"defer" cleanup statement', Stmt.Line, Stmt.Col)
+  else if ((Stmt is TASTBreakStmt) or (Stmt is TASTContinueStmt)) and (not InNestedLoop) then
+    Error('E0968', '"break"/"continue" cannot escape an "errdefer"/"defer" cleanup statement', Stmt.Line, Stmt.Col)
+  else if Stmt is TASTAssignStmt then
+  begin
+    if ExprContainsTryOp(TASTAssignStmt(Stmt).Target) or ExprContainsTryOp(TASTAssignStmt(Stmt).Expr) then
+      Error('E0968', 'Error-propagation operator "?" is not allowed inside "errdefer"/"defer" cleanup statement', Stmt.Line, Stmt.Col);
+  end
+  else if Stmt is TASTCallStmt then
+  begin
+    if ExprContainsTryOp(TASTCallStmt(Stmt).CallExpr) then
+      Error('E0968', 'Error-propagation operator "?" is not allowed inside "errdefer"/"defer" cleanup statement', Stmt.Line, Stmt.Col);
+  end
+  else if Stmt is TASTExprStmt then
+  begin
+    if ExprContainsTryOp(TASTExprStmt(Stmt).Expr) then
+      Error('E0968', 'Error-propagation operator "?" is not allowed inside "errdefer"/"defer" cleanup statement', Stmt.Line, Stmt.Col);
+  end
+  else if Stmt is TASTIfStmt then
+  begin
+    if ExprContainsTryOp(TASTIfStmt(Stmt).Condition) then
+      Error('E0968', 'Error-propagation operator "?" is not allowed inside "errdefer"/"defer" cleanup statement', Stmt.Line, Stmt.Col);
+    for K := 0 to TASTIfStmt(Stmt).ThenBranch.Count - 1 do
+      CheckDeferBodyControlFlow(TASTStmt(TASTIfStmt(Stmt).ThenBranch[K]), InNestedLoop);
+    for K := 0 to TASTIfStmt(Stmt).ElseBranch.Count - 1 do
+      CheckDeferBodyControlFlow(TASTStmt(TASTIfStmt(Stmt).ElseBranch[K]), InNestedLoop);
+  end
+  else if Stmt is TASTWhileStmt then
+  begin
+    for K := 0 to TASTWhileStmt(Stmt).Body.Count - 1 do
+      CheckDeferBodyControlFlow(TASTStmt(TASTWhileStmt(Stmt).Body[K]), True);
+  end
+  else if Stmt is TASTForStmt then
+  begin
+    for K := 0 to TASTForStmt(Stmt).Body.Count - 1 do
+      CheckDeferBodyControlFlow(TASTStmt(TASTForStmt(Stmt).Body[K]), True);
+  end
+  else if Stmt is TASTRepeatStmt then
+  begin
+    for K := 0 to TASTRepeatStmt(Stmt).Body.Count - 1 do
+      CheckDeferBodyControlFlow(TASTStmt(TASTRepeatStmt(Stmt).Body[K]), True);
+  end
+  else if Stmt is TASTUnsafeStmt then
+  begin
+    for K := 0 to TASTUnsafeStmt(Stmt).Body.Count - 1 do
+      CheckDeferBodyControlFlow(TASTStmt(TASTUnsafeStmt(Stmt).Body[K]), InNestedLoop);
+  end
+  else if Stmt is TASTTryStmt then
+  begin
+    for K := 0 to TASTTryStmt(Stmt).TryBody.Count - 1 do
+      CheckDeferBodyControlFlow(TASTStmt(TASTTryStmt(Stmt).TryBody[K]), InNestedLoop);
+    for K := 0 to TASTTryStmt(Stmt).ExceptBody.Count - 1 do
+      CheckDeferBodyControlFlow(TASTStmt(TASTTryStmt(Stmt).ExceptBody[K]), InNestedLoop);
+  end
+  else if Stmt is TASTMatchStmt then
+  begin
+    for K := 0 to TASTMatchStmt(Stmt).Cases.Count - 1 do
+    begin
+      CaseN := TASTMatchCase(TASTMatchStmt(Stmt).Cases[K]);
+      for J := 0 to CaseN.Body.Count - 1 do
+        CheckDeferBodyControlFlow(TASTStmt(CaseN.Body[J]), InNestedLoop);
+    end;
+  end
+  else if Stmt is TASTDeferStmt then
+    CheckDeferBodyControlFlow(TASTDeferStmt(Stmt).Stmt, InNestedLoop);
+end;
+
 procedure TDelSafeTypeChecker.CheckStmt(Stmt: TASTStmt);
 var
   I: Integer;
@@ -7777,8 +7971,18 @@ begin
     // Low-level assembly block: accepted without semantic type checking
   else if Stmt is TASTDeferStmt then
   begin
+    if TASTDeferStmt(Stmt).IsErrDefer and FFreestanding then
+    begin
+      if (not Assigned(FCurrentFunction)) or
+         ((Pos('Result<', NormalizeTypeName(ResolveAliasType(FCurrentFunction.ReturnType))) <> 1) and
+          (Pos('Option<', NormalizeTypeName(ResolveAliasType(FCurrentFunction.ReturnType))) <> 1)) then
+        Error('E0968', '"errdefer" in --freestanding mode requires a function returning Result<T, E> or Option<T> (exceptions are unavailable in freestanding mode)', Stmt.Line, Stmt.Col);
+    end;
     if Assigned(TASTDeferStmt(Stmt).Stmt) then
+    begin
+      CheckDeferBodyControlFlow(TASTDeferStmt(Stmt).Stmt, False);
       CheckStmt(TASTDeferStmt(Stmt).Stmt);
+    end;
   end
   else if Stmt is TASTTryStmt then
   begin
@@ -7894,6 +8098,10 @@ var
   I, J: Integer;
   Node: TASTNode;
   Rec: TASTRecordDecl;
+  Fld: TASTRecordField;
+  BaseT: string;
+  TotalBits, MaxTypeBits, FieldBits: Integer;
+  HasBf: Boolean;
   Enm: TASTEnumDecl;
   Arr: TASTArrayDecl;
   SetD: TASTSetDecl;
@@ -7911,6 +8119,10 @@ begin
       Rec := TASTRecordDecl(Node);
       if Rec.IsUnion then
       begin
+        for J := 0 to Rec.Fields.Count - 1 do
+          if TASTRecordField(Rec.Fields[J]).BitWidth > 0 then
+            Error('E0967', Format('Bitfields are not allowed in union "%s"; wrap a packed bitfield record inside the union instead', [Rec.Name]),
+              TASTRecordField(Rec.Fields[J]).Line, TASTRecordField(Rec.Fields[J]).Col);
         if Rec.Fields.Count = 0 then
           Error('E0308', Format('Union "%s" must declare at least one field', [Rec.Name]), Rec.Line, Rec.Col);
         if Rec.Derives.Count > 0 then
@@ -7920,6 +8132,69 @@ begin
             Error('E0308', Format('Union "%s" field "%s" has non-POD/managed type "%s"',
               [Rec.Name, TASTRecordField(Rec.Fields[J]).Name, TASTRecordField(Rec.Fields[J]).TypeName]),
               TASTRecordField(Rec.Fields[J]).Line, TASTRecordField(Rec.Fields[J]).Col);
+      end;
+      HasBf := False;
+      for J := 0 to Rec.Fields.Count - 1 do
+        if TASTRecordField(Rec.Fields[J]).BitWidth > 0 then
+        begin
+          HasBf := True;
+          Break;
+        end;
+      Rec.HasBitfields := HasBf;
+      if Rec.HasBitfields then
+      begin
+        if not Rec.IsPacked then
+          Error('E0967', Format('Bitfields are only allowed in "packed record" declarations; mark "%s" as "packed record"', [Rec.Name]), Rec.Line, Rec.Col);
+        TotalBits := 0;
+        for J := 0 to Rec.Fields.Count - 1 do
+        begin
+          Fld := TASTRecordField(Rec.Fields[J]);
+          BaseT := NormalizeTypeName(ResolveAliasType(Fld.TypeName));
+          if Fld.BitWidth > 0 then
+          begin
+            if SameText(BaseT, 'Bool') then MaxTypeBits := 1
+            else if SameText(BaseT, 'UInt8') or SameText(BaseT, 'Byte') then MaxTypeBits := 8
+            else if SameText(BaseT, 'UInt16') then MaxTypeBits := 16
+            else if SameText(BaseT, 'UInt32') then MaxTypeBits := 32
+            else if SameText(BaseT, 'UInt64') then MaxTypeBits := 64
+            else
+            begin
+              MaxTypeBits := 0;
+              Error('E0967', Format('Bitfield "%s.%s" has unsupported type "%s"; bitfields must use Bool, UInt8, UInt16, UInt32, or UInt64',
+                [Rec.Name, Fld.Name, Fld.TypeName]), Fld.Line, Fld.Col);
+            end;
+            if (Fld.BitWidth < 1) or (Fld.BitWidth > MaxTypeBits) then
+              Error('E0967', Format('Bitfield "%s.%s" width %d exceeds base type "%s" capacity (%d bits)',
+                [Rec.Name, Fld.Name, Fld.BitWidth, BaseT, MaxTypeBits]), Fld.Line, Fld.Col);
+            if (Fld.BitWidth = 62) or (Fld.BitWidth = 63) then
+              Error('E0967', Format('Bitfield "%s.%s" width %d is not supported for FPC/C99 ABI parity (valid UInt64 bitfield widths are 1..61 or 64); split into two smaller fields',
+                [Rec.Name, Fld.Name, Fld.BitWidth]), Fld.Line, Fld.Col);
+            Inc(TotalBits, Fld.BitWidth);
+          end
+          else
+          begin
+            if SameText(BaseT, 'Bool') then
+              Error('E0967', Format('Field "%s.%s" of type Bool inside a bitfield packed record must specify ": 1" for FPC/C99 layout parity',
+                [Rec.Name, Fld.Name]), Fld.Line, Fld.Col);
+            if (TotalBits mod 8) <> 0 then
+              Error('E0967', Format('Non-bitfield "%s.%s" starts at bit offset %d (not byte-aligned); add ": <width>" or %d padding bit(s) before it for FPC/C99 layout parity',
+                [Rec.Name, Fld.Name, TotalBits, 8 - (TotalBits mod 8)]), Fld.Line, Fld.Col);
+            if SameText(BaseT, 'UInt8') or SameText(BaseT, 'Byte') or SameText(BaseT, 'Int8') then FieldBits := 8
+            else if SameText(BaseT, 'UInt16') or SameText(BaseT, 'Int16') then FieldBits := 16
+            else if SameText(BaseT, 'UInt32') or SameText(BaseT, 'Int32') then FieldBits := 32
+            else if SameText(BaseT, 'UInt64') or SameText(BaseT, 'Int64') then FieldBits := 64
+            else
+            begin
+              FieldBits := 0;
+              Error('E0967', Format('Non-bitfield "%s.%s" inside a bitfield packed record has unsupported type "%s"; use fixed-width integers (UInt8..UInt64, Int8..Int64)',
+                [Rec.Name, Fld.Name, Fld.TypeName]), Fld.Line, Fld.Col);
+            end;
+            Inc(TotalBits, FieldBits);
+          end;
+        end;
+        if (TotalBits = 0) or ((TotalBits mod 8) <> 0) then
+          Error('E0967', Format('Packed bitfield record "%s" total width is %d bits (not a multiple of 8); add %d reserved padding bit(s) to reach %d bits (%d bytes)',
+            [Rec.Name, TotalBits, 8 - (TotalBits mod 8), TotalBits + (8 - (TotalBits mod 8)), (TotalBits + (8 - (TotalBits mod 8))) div 8]), Rec.Line, Rec.Col);
       end;
       if FFreestanding then
         for J := 0 to Rec.Fields.Count - 1 do
