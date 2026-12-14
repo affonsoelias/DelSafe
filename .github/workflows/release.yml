@@ -150,10 +150,14 @@ jobs:
           cp *.vsix ../../dist-vscode/
 
       - name: Publish to VS Code Marketplace (if VSCE_PAT set on stable tag)
-        if: startsWith(github.ref, 'refs/tags/v') && secrets.VSCE_PAT != ''
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: |
+          if [[ -z "$VSCE_PAT" ]]; then
+            echo "VSCE_PAT secret is not configured; skipping VS Code Marketplace publish."
+            exit 0
+          fi
           cd editors/vscode
           npx --yes @vscode/vsce publish --no-dependencies -p "$VSCE_PAT"
 

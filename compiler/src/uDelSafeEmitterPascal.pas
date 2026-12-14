@@ -10523,7 +10523,7 @@ Begin
       Emit('{$ELSE}');
       Emit('var TV: BaseUnix.TTimeVal;');
       Emit('begin');
-      Emit('  BaseUnix.fpGetTimeOfDay(@TV, nil);');
+      Emit('  Unix.fpGetTimeOfDay(@TV, nil);');
       Emit('  Result := Int64(TV.tv_sec) * 1000 + Int64(TV.tv_usec div 1000);');
       Emit('end;');
       Emit('{$ENDIF}');
@@ -12784,7 +12784,7 @@ Begin
            (Pos('DelSafeGetUnixTimestampMs', ReachText) > 0) Or
            (Pos('DelSafeOsRandomBytes', ReachText) > 0) Then
           UsesClause := UsesClause +
-                        '{$IFNDEF PAS2JS}{$IFDEF WINDOWS}, Windows{$ELSE}{$IFDEF UNIX}, BaseUnix{$ENDIF}{$ENDIF}{$ENDIF}';
+                        '{$IFNDEF PAS2JS}{$IFDEF WINDOWS}, Windows{$ELSE}{$IFDEF UNIX}, BaseUnix, Unix{$ENDIF}{$ENDIF}{$ENDIF}';
         For I := 0 To AModule.PascalImports.Count - 1 Do
           Begin
             If Pos(LowerCase(AModule.PascalImports[I]), LowerCase(UsesClause)) = 0
@@ -13983,7 +13983,7 @@ Class Function TDelSafeEmitterPascal.GenerateRuntimeUnit: string;
       Em.Emit('uses');
       Em.Emit(
 
-'  SysUtils, Math{$IFNDEF PAS2JS}, Sockets, Process{$IFDEF WINDOWS}, Windows{$ELSE}{$IFDEF UNIX}, BaseUnix{$ENDIF}{$ENDIF}{$ENDIF};'
+'  SysUtils, Math{$IFNDEF PAS2JS}, Sockets, Process{$IFDEF WINDOWS}, Windows{$ELSE}{$IFDEF UNIX}, BaseUnix, Unix{$ENDIF}{$ENDIF}{$ENDIF};'
       );
       Em.Emit('');
       Em.EmitRuntimeTypeDecls(AllRuntimeRef, EmptyTags, EmptyKeys, EmptyVals,
