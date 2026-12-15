@@ -8406,6 +8406,17 @@ begin
       Emit('');
     end;
 
+    Emit('#ifndef DELSAFE_BITPACKED');
+    Emit('#if defined(_WIN32) && defined(__GNUC__) && !defined(__clang__)');
+    Emit('  #define DELSAFE_BITPACKED __attribute__((packed, gcc_struct))');
+    Emit('#elif defined(__GNUC__) || defined(__clang__)');
+    Emit('  #define DELSAFE_BITPACKED __attribute__((packed))');
+    Emit('#else');
+    Emit('  #define DELSAFE_BITPACKED');
+    Emit('#endif');
+    Emit('#endif');
+    Emit('');
+
     HasPubConst := False;
     for I := 0 to AModule.Constants.Count - 1 do
     begin
