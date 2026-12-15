@@ -8375,13 +8375,15 @@ Emit('begin');
 IncIndent;
 If Not FFreestanding Then
   Begin
-    Emit('{$IFDEF WINDOWS}{$IFNDEF PAS2JS}');
+    Emit('{$IFNDEF PAS2JS}');
     Emit('SetMultiByteConversionCodePage(CP_UTF8);');
     Emit('SetTextCodePage(Output, CP_UTF8);');
     Emit('SetTextCodePage(Input, CP_UTF8);');
+    Emit('{$IFDEF WINDOWS}');
     Emit('DelSafeSetConsoleOutputCP(65001);');
     Emit('DelSafeSetConsoleCP(65001);');
-    Emit('{$ENDIF}{$ENDIF}');
+    Emit('{$ENDIF}');
+    Emit('{$ENDIF}');
   End;
 If Assigned(FModule) Then
   Begin
