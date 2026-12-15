@@ -9036,7 +9036,7 @@ begin
       Emit('#include <poll.h>');
       Emit('#include <errno.h>');
     end;
-    if Pos('DelSafeOsRandomBytes', ReachText) > 0 then
+    if (Pos('DelSafeOsRandomBytes', ReachText) > 0) or (Pos('DelSafeExecProcess', ReachText) > 0) then
       Emit('#include <fcntl.h>');
     Emit('#include <unistd.h>');
     Emit('#endif');
@@ -10741,13 +10741,17 @@ begin
     Emit('    return res;');
     Emit('#else');
     Emit('    if (!prog || !prog[0]) return res;');
-    Emit('    int outP[2], errP[2];');
+    Emit('    int outP[2], errP[2], execP[2];');
     Emit('    if (pipe(outP) != 0) return res;');
     Emit('    if (pipe(errP) != 0) { close(outP[0]); close(outP[1]); return res; }');
+    Emit('    if (pipe(execP) != 0) { close(outP[0]); close(outP[1]); close(errP[0]); close(errP[1]); return res; }');
+    Emit('    fcntl(execP[0], F_SETFD, FD_CLOEXEC);');
+    Emit('    fcntl(execP[1], F_SETFD, FD_CLOEXEC);');
     Emit('    pid_t pid = fork();');
-    Emit('    if (pid < 0) { close(outP[0]); close(outP[1]); close(errP[0]); close(errP[1]); return res; }');
+    Emit('    if (pid < 0) { close(outP[0]); close(outP[1]); close(errP[0]); close(errP[1]); close(execP[0]); close(execP[1]); return res; }');
     Emit('    if (pid == 0) {');
-    Emit('        if (cwd && cwd[0]) { if (chdir(cwd) != 0) _exit(127); }');
+    Emit('        close(execP[0]);');
+    Emit('        if (cwd && cwd[0]) { if (chdir(cwd) != 0) { int e = errno ? errno : 1; ssize_t _wr = write(execP[1], &e, sizeof(e)); (void)_wr; close(execP[1]); _exit(127); } }');
     Emit('        dup2(outP[1], STDOUT_FILENO); dup2(errP[1], STDERR_FILENO);');
     Emit('        close(outP[0]); close(outP[1]); close(errP[0]); close(errP[1]);');
     Emit('        size_t argc = DelSafeDynLen(args);');
@@ -10756,9 +10760,19 @@ begin
     Emit('        for (size_t i = 0; i < argc; i++) argv[i + 1] = (char*)(args[i] ? args[i] : "");');
     Emit('        argv[argc + 1] = NULL;');
     Emit('        execvp(prog, argv);');
+    Emit('        int e = errno ? errno : 1; ssize_t _wr = write(execP[1], &e, sizeof(e)); (void)_wr; close(execP[1]);');
     Emit('        _exit(127);');
     Emit('    }');
-    Emit('    close(outP[1]); close(errP[1]);');
+    Emit('    close(outP[1]); close(errP[1]); close(execP[1]);');
+    Emit('    int spawn_err = 0; ssize_t er;');
+    Emit('    do { er = read(execP[0], &spawn_err, sizeof(spawn_err)); } while (er < 0 && errno == EINTR);');
+    Emit('    close(execP[0]);');
+    Emit('    if (er > 0) {');
+    Emit('        close(outP[0]); close(errP[0]);');
+    Emit('        int st = 0; waitpid(pid, &st, 0);');
+    Emit('        free((void*)res[2]); res[2] = DelSafeBufDupN("Failed to spawn process", 23);');
+    Emit('        return res;');
+    Emit('    }');
     Emit('    char* outB = NULL; size_t outL = 0, outC = 0; char* errB = NULL; size_t errL = 0, errC = 0;');
     Emit('    bool oOpen = true, eOpen = true; char tmp[4096];');
     Emit('    while (oOpen || eOpen) {');
