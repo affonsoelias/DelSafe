@@ -13606,10 +13606,7 @@ Begin
         If FFreestanding Then
           Emit('{$mode fpc}{$modeswitch result}{$H-}{$asmmode intel}{$assertions off}{$implicitexceptions off}')
         Else
-          Begin
-            Emit('{$mode objfpc}{$H+}{$assertions on}');
-            Emit('{$codepage utf8}');
-          End;
+          Emit('{$mode objfpc}{$H+}{$assertions on}');
         Emit('');
         If UsesClause <> '' Then
           Begin
