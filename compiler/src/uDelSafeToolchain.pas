@@ -2785,8 +2785,99 @@ begin
 end;
 
 procedure PrintDoctorReport;
+  function FindBinaryOnPath(const ExeBase: string): string;
+  var
+    PathEnv, Entry, Cand: string;
+    Dirs: TStringList;
+    I: Integer;
+  begin
+    Result := '';
+    PathEnv := SysUtils.GetEnvironmentVariable('PATH');
+    if PathEnv = '' then Exit;
+    Dirs := TStringList.Create;
+    try
+      Dirs.Delimiter := PathSeparator;
+      Dirs.StrictDelimiter := True;
+      Dirs.DelimitedText := PathEnv;
+      for I := 0 to Dirs.Count - 1 do
+      begin
+        Entry := Trim(Dirs[I]);
+        if Entry = '' then Continue;
+        Entry := IncludeTrailingPathDelimiter(Entry);
+        {$IFDEF MSWINDOWS}
+        Cand := Entry + ExeBase + '.exe';
+        if FileExists(Cand) and (not DirectoryExists(Cand)) then Exit(Cand);
+        {$ENDIF}
+        Cand := Entry + ExeBase;
+        if FileExists(Cand) and (not DirectoryExists(Cand)) then Exit(Cand);
+      end;
+    finally
+      Dirs.Free;
+    end;
+  end;
+
+  function FirstLineOf(const Text: string): string;
+  var
+    SL: TStringList;
+    I: Integer;
+  begin
+    Result := '';
+    SL := TStringList.Create;
+    try
+      SL.Text := Text;
+      for I := 0 to SL.Count - 1 do
+        if Trim(SL[I]) <> '' then
+          Exit(Trim(SL[I]));
+    finally
+      SL.Free;
+    end;
+  end;
+
+  function ProbeSmtSolver(const Env1, Env2, ExeBase: string;
+    out FoundPath, VersionLine, SourceTag: string): Boolean;
+  var
+    Cand, OutText: string;
+    Code: Integer;
+  begin
+    Result := False;
+    FoundPath := '';
+    VersionLine := '';
+    SourceTag := '';
+    Cand := Trim(SysUtils.GetEnvironmentVariable(Env1));
+    if (Cand <> '') and FileExists(Cand) and (not DirectoryExists(Cand)) then
+    begin
+      FoundPath := Cand;
+      SourceTag := 'env:' + Env1;
+    end;
+    if FoundPath = '' then
+    begin
+      Cand := Trim(SysUtils.GetEnvironmentVariable(Env2));
+      if (Cand <> '') and FileExists(Cand) and (not DirectoryExists(Cand)) then
+      begin
+        FoundPath := Cand;
+        SourceTag := 'env:' + Env2;
+      end;
+    end;
+    if FoundPath = '' then
+    begin
+      FoundPath := FindBinaryOnPath(ExeBase);
+      if FoundPath <> '' then
+        SourceTag := 'auto';
+    end;
+    if FoundPath = '' then Exit(False);
+
+    OutText := '';
+    Code := RunCommandCapture(FoundPath, '--version', '', OutText);
+    if Code = 0 then
+    begin
+      VersionLine := FirstLineOf(OutText);
+      Exit(True);
+    end;
+  end;
+
 var
   Info: TToolchainInfo;
+  SmtPath, SmtVer, SmtSrc: string;
 begin
   WriteLn('--------------------------------------------------------');
   WriteLn('   DelSafe Environment Diagnostics (delsafec --doctor)     ');
@@ -2930,6 +3021,17 @@ begin
     WriteLn(Format('     docker  : %s (%s) %s', [Info.DockerPath, Info.DockerVersion, FormatSourceTag(Info.DockerSource)]))
   else
     WriteLn('     docker  : not found');
+
+  WriteLn('');
+  WriteLn('[INFO] Formal Verification Solvers (delsafec verify / --verify):');
+  if ProbeSmtSolver('DELSAFE_Z3', 'Z3_EXE', 'z3', SmtPath, SmtVer, SmtSrc) then
+    WriteLn(Format('     z3      : %s (%s) %s', [SmtPath, SmtVer, FormatSourceTag(SmtSrc)]))
+  else
+    WriteLn('     z3      : not found (optional: winget install Microsoft.Z3 / brew install z3 / apt install z3, or set DELSAFE_Z3)');
+  if ProbeSmtSolver('DELSAFE_CVC5', 'CVC5_EXE', 'cvc5', SmtPath, SmtVer, SmtSrc) then
+    WriteLn(Format('     cvc5    : %s (%s) %s', [SmtPath, SmtVer, FormatSourceTag(SmtSrc)]))
+  else
+    WriteLn('     cvc5    : not found (optional: install cvc5 from https://cvc5.github.io/, or set DELSAFE_CVC5)');
 
   WriteLn('--------------------------------------------------------');
   if Info.FPCFound and Info.GCCFound and Info.ClangFound and Info.Pas2JSFound then

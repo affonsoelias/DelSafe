@@ -203,6 +203,8 @@ Type
                                               TStrings; Const ResUsed: Array Of
                                               Boolean);
       Function IsTypeIdentifier(Const AName: String): Boolean;
+      Function IsDefaultCallExpr(Expr: TASTExpr): Boolean;
+      Function EmitSizeOfTypeExpr(Const ATypeStr: String): string;
       Function EmitMonadFieldExtract(Const ExprStr, FieldType, NumField,
                                      StrField: String): string;
       Procedure EmitArrayLiteralAssign(Const TargetStr, TargetType: String;
@@ -2936,7 +2938,13 @@ Begin
      'CUInt') Or (AName = 'CLong') Or (AName = 'CULong') Or
      (AName = 'Float32') Or (AName = 'Float64') Or (AName = 'Bool') Or (AName =
      'Char') Or
-     (AName = 'String') Or (AName = 'CStr') Or (AName = 'Pointer') Then
+     (AName = 'String') Or (AName = 'CStr') Or (AName = 'Pointer') Or
+     (Pos('^', Trim(AName)) = 1) Or
+     (Pos('array[', LowerCase(Trim(AName))) = 1) Or
+     (Pos('Span<', Trim(AName)) = 1) Or
+     (Pos('ReadOnlySpan<', Trim(AName)) = 1) Or
+     (Pos('Option<', Trim(AName)) = 1) Or
+     (Pos('Result<', Trim(AName)) = 1) Then
     Exit(True);
   If Assigned(FModule) Then
     Begin
@@ -2960,6 +2968,53 @@ Begin
         End;
     End;
   Result := False;
+End;
+
+Function TDelSafeEmitterPascal.IsDefaultCallExpr(Expr: TASTExpr): Boolean;
+Begin
+  Result := (Expr is TASTCallExpr) And SameText(TASTCallExpr(Expr).Callee, 'Default');
+End;
+
+Function TDelSafeEmitterPascal.EmitSizeOfTypeExpr(Const ATypeStr: String): string;
+Var
+  T, DimsPart, ElemPart, DimExpr, Tok: string;
+  P1, P2, I: Integer;
+  Parts: TStringList;
+Begin
+  T := Trim(ATypeStr);
+  If Pos('^', T) = 1 Then
+    Exit('Int32(SizeOf(Pointer))');
+  If Pos('array[', LowerCase(T)) = 1 Then
+    Begin
+      P1 := Pos('[', T);
+      P2 := Pos('] of ', LowerCase(T));
+      If (P1 > 0) And (P2 > P1) Then
+        Begin
+          DimsPart := Trim(Copy(T, P1 + 1, P2 - P1 - 1));
+          ElemPart := Trim(Copy(T, P2 + 5, Length(T)));
+          Parts := TStringList.Create;
+          Try
+            Parts.StrictDelimiter := True;
+            Parts.Delimiter := ',';
+            Parts.DelimitedText := DimsPart;
+            DimExpr := '';
+            For I := 0 To Parts.Count - 1 Do
+              Begin
+                Tok := Trim(Parts[I]);
+                If Tok = '' Then Continue;
+                If DimExpr = '' Then
+                  DimExpr := Tok
+                Else
+                  DimExpr := DimExpr + ' * ' + Tok;
+              End;
+          Finally
+            Parts.Free;
+          End;
+          If DimExpr <> '' Then
+            Exit(Format('Int32((%s) * %s)', [DimExpr, EmitSizeOfTypeExpr(ElemPart)]));
+        End;
+    End;
+  Result := 'Int32(SizeOf(' + EmitTypeRef(T) + '))';
 End;
 
 Function TDelSafeEmitterPascal.EmitMonadFieldExtract(Const ExprStr, FieldType,
@@ -5834,8 +5889,8 @@ Begin
           If (TASTCallArg(Call.Args[0]).Expr is TASTIdentifierExpr) And
              IsTypeIdentifier(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr)
              .Name) Then
-            Result := 'Int32(SizeOf(' + EmitTypeRef(TASTIdentifierExpr(
-                      TASTCallArg(Call.Args[0]).Expr).Name) + '))'
+            Result := EmitSizeOfTypeExpr(TASTIdentifierExpr(
+                      TASTCallArg(Call.Args[0]).Expr).Name)
           Else
             Result := 'Int32(SizeOf(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr)
                       + '))';
@@ -5849,6 +5904,8 @@ Begin
           Else
             TargetT := TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name;
           SrcT := ResolveAliasType(TargetT);
+          While (Pos('array[', LowerCase(SrcT)) = 1) And (Pos('] of ', LowerCase(SrcT)) > 0) Do
+            SrcT := ResolveAliasType(Trim(Copy(SrcT, Pos('] of ', LowerCase(SrcT)) + 5, Length(SrcT))));
           Rec := Nil;
           If Assigned(FModule) Then
             For I := 0 To FModule.Types.Count - 1 Do
@@ -7331,6 +7388,9 @@ Begin
                       VD.TypeName)) Then
                      EmitArrayLiteralAssign(VD.Name, VD.TypeName,
                                             TASTSetLiteralExpr(VD.InitialExpr))
+              Else If IsDefaultCallExpr(VD.InitialExpr) And
+                      (Pos('array[', LowerCase(ResolveAliasType(VD.TypeName))) = 1) Then
+                     Emit(Format('FillChar(%s, SizeOf(%s), 0);', [VD.Name, VD.Name]))
               Else
                 Emit(Format('%s := %s;', [VD.Name, EmitExpr(VD.InitialExpr)]));
             End
@@ -7363,6 +7423,10 @@ Begin
                    TargetT)) Then
                   EmitArrayLiteralAssign(EmitExpr(Assign.Target), TargetT,
                   TASTSetLiteralExpr(Assign.Expr))
+           Else If IsDefaultCallExpr(Assign.Expr) And
+                   (Pos('array[', LowerCase(ResolveAliasType(TargetT))) = 1) Then
+                  Emit(Format('FillChar(%s, SizeOf(%s), 0);',
+                       [EmitExpr(Assign.Target), EmitExpr(Assign.Target)]))
            Else If (Assign.Target is TASTIndexExpr) And IsMapType(
                    GetExprTypeName(TASTIndexExpr(Assign.Target).Target), KeyT,
                    ValT) Then
@@ -7738,7 +7802,16 @@ Begin
   If VarDecl.SectionName <> '' Then
     Emit(Format('// @section(%s) (honored natively by C99 backend)', [VarDecl.SectionName]));
   If VarDecl.AlignBytes > 0 Then
-    Emit(Format('{$PUSH}{$CODEALIGN VARMIN=%d}{$CODEALIGN VARMAX=%d}', [VarDecl.AlignBytes, VarDecl.AlignBytes]));
+    Begin
+      If VarDecl.AlignBytes > 16 Then
+        Begin
+          Emit(Format('// Note: Free Pascal 3.2.2 caps global .bss/.data alignment at 16 bytes; @align(%d) on "%s" requires --target=c or linker-script placement for >16B global alignment.',
+            [VarDecl.AlignBytes, VarDecl.Name]));
+          WriteLn(StdErr, Format('Warning: @align(%d) on global variable "%s" exceeds Free Pascal 3.2.2 .bss alignment limit (16 bytes); use --target=c or a linker script section for >16-byte global alignment.',
+            [VarDecl.AlignBytes, VarDecl.Name]));
+        End;
+      Emit(Format('{$PUSH}{$CODEALIGN VARMIN=%d}{$CODEALIGN VARMAX=%d}', [VarDecl.AlignBytes, VarDecl.AlignBytes]));
+    End;
   Emit(Format('%s: %s;', [VarDecl.Name, EmitTypeRef(VarDecl.TypeName)]));
   If VarDecl.AlignBytes > 0 Then
     Emit('{$POP}');
@@ -8245,6 +8318,9 @@ For I := 0 To Func.LocalVars.Count - 1 Do
                 VarDecl.TypeName)) Then
                EmitArrayLiteralAssign(VarDecl.Name, VarDecl.TypeName,
                                       TASTSetLiteralExpr(VarDecl.InitialExpr))
+        Else If IsDefaultCallExpr(VarDecl.InitialExpr) And
+                (Pos('array[', LowerCase(ResolveAliasType(VarDecl.TypeName))) = 1) Then
+               Emit(Format('FillChar(%s, SizeOf(%s), 0);', [VarDecl.Name, VarDecl.Name]))
         Else
           Emit(Format('%s := %s;', [VarDecl.Name, EmitExpr(VarDecl.InitialExpr)]
           ));
@@ -8400,6 +8476,9 @@ If Assigned(FModule) Then
                    EmitArrayLiteralAssign(VarDecl.Name, VarDecl.TypeName,
                                           TASTSetLiteralExpr(VarDecl.InitialExpr
                    ))
+            Else If IsDefaultCallExpr(VarDecl.InitialExpr) And
+                    (Pos('array[', LowerCase(ResolveAliasType(VarDecl.TypeName))) = 1) Then
+                   Emit(Format('FillChar(%s, SizeOf(%s), 0);', [VarDecl.Name, VarDecl.Name]))
             Else
               Emit(Format('%s := %s;', [VarDecl.Name, EmitExpr(VarDecl.
                    InitialExpr)]));
@@ -8428,6 +8507,9 @@ For I := 0 To Prog.LocalVars.Count - 1 Do
                 VarDecl.TypeName)) Then
                EmitArrayLiteralAssign(VarDecl.Name, VarDecl.TypeName,
                                       TASTSetLiteralExpr(VarDecl.InitialExpr))
+        Else If IsDefaultCallExpr(VarDecl.InitialExpr) And
+                (Pos('array[', LowerCase(ResolveAliasType(VarDecl.TypeName))) = 1) Then
+               Emit(Format('FillChar(%s, SizeOf(%s), 0);', [VarDecl.Name, VarDecl.Name]))
         Else
           Emit(Format('%s := %s;', [VarDecl.Name, EmitExpr(VarDecl.InitialExpr)]
           ));

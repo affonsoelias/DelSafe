@@ -4923,7 +4923,7 @@ begin
         Error('E0061', 'Function "Default" expects 1 argument (TypeName)', Call.Line, Call.Col);
       if not (TASTCallArg(Call.Args[0]).Expr is TASTIdentifierExpr) then
         Error('E0308', 'Argument to "Default" must be a valid type name', Call.Line, Call.Col);
-      ExpectedType := TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name;
+      ExpectedType := NormalizeTypeName(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name);
       if not FSymbols.ResolveType(ExpectedType) then
         Error('E0412', Format('Unknown type in "Default": "%s"', [ExpectedType]), Call.Line, Call.Col);
       Exit(ExpectedType);

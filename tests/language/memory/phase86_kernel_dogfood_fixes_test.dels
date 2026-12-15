@@ -1,0 +1,68 @@
+module phase86_kernel_dogfood_fixes_test;
+
+var
+    gCallbackSum: USize := 0;
+
+cdecl procedure KernelTaskEntry(arg: USize) is
+begin
+    gCallbackSum := gCallbackSum + arg;
+end KernelTaskEntry;
+
+procedure RunNamedFnPtr(entry: cdecl procedure(arg: USize); arg: USize) is
+var
+    fn: cdecl procedure(arg: USize);
+begin
+    fn := entry;
+    fn(arg);
+end RunNamedFnPtr;
+
+function ApplyLambda(x: Int32; op: function(Int32): Int32) return Int32 is
+begin
+    return op(x);
+end ApplyLambda;
+
+program Main;
+var
+    fn: cdecl procedure(arg: USize);
+    toFree: array[16] of USize := Default(array[16] of USize);
+    i: Int32;
+    sum: USize;
+    doubled, blocked: Int32;
+begin
+    // 1. Local variable named "fn" holding a cdecl procedure pointer must be callable without colliding with fn(...) lambdas
+    gCallbackSum := 0;
+    fn := KernelTaskEntry;
+    fn(42);
+    RunNamedFnPtr(KernelTaskEntry, 8);
+    Assert(gCallbackSum = 50, "Calling local cdecl variable named fn must execute callback");
+
+    // 2. Real fn(...) lambdas (both => and begin ... end fn forms) must continue to parse and run cleanly
+    doubled := ApplyLambda(21, fn(v: Int32): Int32 => v * 2);
+    blocked := ApplyLambda(10, fn(v: Int32): Int32 is
+    begin
+        return v + 5;
+    end fn);
+    Assert(doubled = 42, "Arrow lambda must still parse cleanly");
+    Assert(blocked = 15, "Block lambda must still parse cleanly");
+
+    // 3. Default(array[N] of T) in declaration & reassignment + SizeOf/AlignOf(array[N] of T)
+    sum := 0;
+    for i := 0 to 15 do
+        sum := sum + toFree[i];
+        toFree[i] := USize(i + 1);
+    end for;
+    Assert(sum = 0, "Default(array[16] of USize) must zero-initialize all 16 elements");
+    Assert(toFree[15] = 16, "Array elements must be writable after Default init");
+
+    toFree := Default(array[16] of USize);
+    sum := 0;
+    for i := 0 to 15 do
+        sum := sum + toFree[i];
+    end for;
+    Assert(sum = 0, "Reassigning array with Default(array[16] of USize) must zero all elements");
+
+    Assert(SizeOf(array[16] of USize) = 16 * SizeOf(USize), "SizeOf(array[16] of USize) must match 16 * SizeOf(USize)");
+    Assert(AlignOf(array[16] of USize) = AlignOf(USize), "AlignOf(array[16] of USize) must match AlignOf(USize)");
+
+    PrintLn("=== PHASE 86 KERNEL DOGFOOD FIXES TEST PASSED ===");
+end phase86_kernel_dogfood_fixes_test.

@@ -176,9 +176,14 @@ Opt-in mathematical contract verification powered by an external SMT solver (**Z
 delsafec verify src/math_safe.dels                   # auto-detects z3 or cvc5
 delsafec verify src/math_safe.dels --solver=cvc5     # select solver explicitly
 delsafec verify src/math_safe.dels --emit-smt        # print generated SMT-LIB 2 queries
+delsafec verify src/math_safe.dels --timeout=5000    # per-obligation solver timeout (ms)
+delsafec verify src/math_safe.dels --overflow-checks=on
+delsafec verify src/math_safe.dels --freestanding    # verify bare-metal unit routines
 delsafec verify src/math_safe.dels --json            # structured JSON summary
 delsafec src/main.dels --verify                      # verify before backend codegen
 ```
+- **Installing a solver (optional):** `winget install Microsoft.Z3` (Windows), `brew install z3` (macOS), `sudo apt install z3` (Ubuntu/Debian), or install `cvc5`.
+- **Custom paths & diagnostics:** set `DELSAFE_Z3` / `Z3_EXE` or `DELSAFE_CVC5` / `CVC5_EXE` if the solver binary is not on `PATH`, and run `delsafec --doctor` to inspect detected `z3` / `cvc5` versions.
 
 ### `delsafec lint [path] [options]`
 Runs DelSafe's static code quality analyzer recursively across a file or directory (skipping build/generated/VCS folders):

@@ -179,6 +179,8 @@ type
     procedure BuildMatchCaseCond(CaseNode: TASTMatchCase; const ExprStr, MatchedType: string;
       out CondStr, BindStmt, BindVarType: string; out IsWildcardArm: Boolean);
     procedure EmitLocalVarDecl(VarDecl: TASTVarDecl; InTryBody: TASTNodeList);
+    function IsDefaultCallExpr(Expr: TASTExpr): Boolean;
+    function EmitSizeOfTypeExpr(const ATypeStr: string): string;
 
     function EmitTypeRef(const AType: string): string;
     function EmitExpr(Expr: TASTExpr): string;
@@ -2294,8 +2296,11 @@ begin
             ParamList := 'void* _env';
             for J := 0 to FnParams.Count - 1 do
               ParamList := ParamList + ', ' + EmitTypeRef(FnParams[J]);
+            Emit(Format('#ifndef DELSAFE_FN_%s_DEFINED', [FFnTags[ItemIdx[ReadyIdx]]]));
+            Emit(Format('#define DELSAFE_FN_%s_DEFINED', [FFnTags[ItemIdx[ReadyIdx]]]));
             Emit(Format('typedef struct { %s (*fn)(%s); void* env; } DelSafeFn_%s;',
               [CRet, ParamList, FFnTags[ItemIdx[ReadyIdx]]]));
+            Emit('#endif');
           end;
         finally
           FnParams.Free;
@@ -2318,8 +2323,11 @@ begin
               ParamList := ParamList + EmitTypeRef(FnParams[J]);
             end;
             if ParamList = '' then ParamList := 'void';
+            Emit(Format('#ifndef DELSAFE_CFN_%s_DEFINED', [FCFnTags[ItemIdx[ReadyIdx]]]));
+            Emit(Format('#define DELSAFE_CFN_%s_DEFINED', [FCFnTags[ItemIdx[ReadyIdx]]]));
             Emit(Format('typedef %s (*DelSafeCFn_%s)(%s);',
               [CRet, FCFnTags[ItemIdx[ReadyIdx]], ParamList]));
+            Emit('#endif');
           end;
         finally
           FnParams.Free;
@@ -2329,8 +2337,11 @@ begin
       begin
         if (not FInHeaderEmit) and (FHeaderSpanTags.IndexOf(FSpanTags[ItemIdx[ReadyIdx]]) >= 0) then
           Continue;
+        Emit(Format('#ifndef DELSAFE_SPAN_%s_DEFINED', [FSpanTags[ItemIdx[ReadyIdx]]]));
+        Emit(Format('#define DELSAFE_SPAN_%s_DEFINED', [FSpanTags[ItemIdx[ReadyIdx]]]));
         Emit(Format('typedef struct { %s* ptr; size_t len; } DelSafeSpan_%s;',
           [EmitTypeRef(FSpanElems[ItemIdx[ReadyIdx]]), FSpanTags[ItemIdx[ReadyIdx]]]));
+        Emit('#endif');
       end
       else if ItemKind[ReadyIdx] = 5 then
       begin
@@ -3024,7 +3035,13 @@ begin
      (AName = 'CChar') or (AName = 'CShort') or (AName = 'CInt') or (AName = 'CUInt') or
      (AName = 'CLong') or (AName = 'CULong') or
      (AName = 'Float32') or (AName = 'Float64') or (AName = 'Bool') or (AName = 'Char') or
-     (AName = 'String') or (AName = 'CStr') or (AName = 'Pointer') then
+     (AName = 'String') or (AName = 'CStr') or (AName = 'Pointer') or
+     (Pos('^', Trim(AName)) = 1) or
+     (Pos('array[', LowerCase(Trim(AName))) = 1) or
+     (Pos('Span<', Trim(AName)) = 1) or
+     (Pos('ReadOnlySpan<', Trim(AName)) = 1) or
+     (Pos('Option<', Trim(AName)) = 1) or
+     (Pos('Result<', Trim(AName)) = 1) then
     Exit(True);
   if Assigned(FModule) then
   begin
@@ -3041,6 +3058,51 @@ begin
     end;
   end;
   Result := False;
+end;
+
+function TDelSafeEmitterC.IsDefaultCallExpr(Expr: TASTExpr): Boolean;
+begin
+  Result := (Expr is TASTCallExpr) and SameText(TASTCallExpr(Expr).Callee, 'Default');
+end;
+
+function TDelSafeEmitterC.EmitSizeOfTypeExpr(const ATypeStr: string): string;
+var
+  T, DimsPart, ElemPart, DimExpr, Tok: string;
+  P1, P2, I: Integer;
+  Parts: TStringList;
+begin
+  T := Trim(ATypeStr);
+  if Pos('array[', LowerCase(T)) = 1 then
+  begin
+    P1 := Pos('[', T);
+    P2 := Pos('] of ', LowerCase(T));
+    if (P1 > 0) and (P2 > P1) then
+    begin
+      DimsPart := Trim(Copy(T, P1 + 1, P2 - P1 - 1));
+      ElemPart := Trim(Copy(T, P2 + 5, Length(T)));
+      Parts := TStringList.Create;
+      try
+        Parts.StrictDelimiter := True;
+        Parts.Delimiter := ',';
+        Parts.DelimitedText := DimsPart;
+        DimExpr := '';
+        for I := 0 to Parts.Count - 1 do
+        begin
+          Tok := Trim(Parts[I]);
+          if Tok = '' then Continue;
+          if DimExpr = '' then
+            DimExpr := Tok
+          else
+            DimExpr := DimExpr + ' * ' + Tok;
+        end;
+      finally
+        Parts.Free;
+      end;
+      if DimExpr <> '' then
+        Exit(Format('((int32_t)((%s) * %s))', [DimExpr, EmitSizeOfTypeExpr(ElemPart)]));
+    end;
+  end;
+  Result := '((int32_t)sizeof(' + EmitTypeRef(T) + '))';
 end;
 
 function TDelSafeEmitterC.EmitMonadFieldExtract(const ExprStr, FieldType, NumField, StrField: string): string;
@@ -5108,7 +5170,7 @@ begin
     if SameText(Call.Callee, 'SizeOf') then
     begin
       if (TASTCallArg(Call.Args[0]).Expr is TASTIdentifierExpr) and IsTypeIdentifier(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name) then
-        Result := '((int32_t)sizeof(' + EmitTypeRef(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name) + '))'
+        Result := EmitSizeOfTypeExpr(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name)
       else
       begin
         ArgType := GetExprTypeName(TASTCallArg(Call.Args[0]).Expr);
@@ -5126,7 +5188,10 @@ begin
         TargetT := Call.GenericArgs[0]
       else
         TargetT := TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name;
-      Result := Format('((size_t)__alignof__(%s))', [EmitTypeRef(TargetT)]);
+      TargetStr := ResolveAliasType(TargetT);
+      while (Pos('array[', LowerCase(TargetStr)) = 1) and (Pos('] of ', LowerCase(TargetStr)) > 0) do
+        TargetStr := ResolveAliasType(Trim(Copy(TargetStr, Pos('] of ', LowerCase(TargetStr)) + 5, Length(TargetStr))));
+      Result := Format('((size_t)__alignof__(%s))', [EmitTypeRef(TargetStr)]);
       Exit;
     end;
 
@@ -6737,7 +6802,7 @@ begin
       Emit(FormatCArrayVar(VarDecl.TypeName, VarDecl.Name));
       Emit(Format('memset(&%s, 0, sizeof(%s));', [VarDecl.Name, VarDecl.Name]));
     end;
-    if Assigned(VarDecl.InitialExpr) then
+    if Assigned(VarDecl.InitialExpr) and (not IsDefaultCallExpr(VarDecl.InitialExpr)) then
     begin
       if (VarDecl.InitialExpr is TASTSetLiteralExpr) and (not IsSetType(VarDecl.TypeName)) then
         EmitArrayLiteralAssign(VarDecl.Name, VarDecl.TypeName, TASTSetLiteralExpr(VarDecl.InitialExpr))
@@ -6766,6 +6831,13 @@ begin
         EmitMapLiteralAssign(VarDecl.Name, VarDecl.TypeName, TASTMapLiteralExpr(VarDecl.InitialExpr))
       else if (VarDecl.InitialExpr is TASTSetLiteralExpr) and (not IsSetType(VarDecl.TypeName)) then
         EmitArrayLiteralAssign(VarDecl.Name, VarDecl.TypeName, TASTSetLiteralExpr(VarDecl.InitialExpr))
+      else if IsDefaultCallExpr(VarDecl.InitialExpr) and IsFixedArrayType(VarDecl.TypeName) then
+      begin
+        if FFreestanding then
+          Emit(Format('{ size_t _zi; for (_zi = 0; _zi < sizeof(%s); _zi++) ((uint8_t*)&%s)[_zi] = 0; }', [VarDecl.Name, VarDecl.Name]))
+        else
+          Emit(Format('memset(&%s, 0, sizeof(%s));', [VarDecl.Name, VarDecl.Name]));
+      end
       else
         Emit(Format('%s = %s;', [VarDecl.Name, EmitExpr(VarDecl.InitialExpr)]));
     end;
@@ -6822,6 +6894,14 @@ begin
       EmitMapLiteralAssign(EmitExpr(Assign.Target), TargetT, TASTMapLiteralExpr(Assign.Expr))
     else if (Assign.Expr is TASTSetLiteralExpr) and (not IsSetType(TargetT)) then
       EmitArrayLiteralAssign(EmitExpr(Assign.Target), TargetT, TASTSetLiteralExpr(Assign.Expr))
+    else if IsDefaultCallExpr(Assign.Expr) and (Pos('array[', LowerCase(ResolveAliasType(TargetT))) = 1) then
+    begin
+      if FFreestanding then
+        Emit(Format('{ size_t _zi; for (_zi = 0; _zi < sizeof(%s); _zi++) ((uint8_t*)&(%s))[_zi] = 0; }',
+          [EmitExpr(Assign.Target), EmitExpr(Assign.Target)]))
+      else
+        Emit(Format('memset(&(%s), 0, sizeof(%s));', [EmitExpr(Assign.Target), EmitExpr(Assign.Target)]));
+    end
     else if (Assign.Target is TASTIndexExpr) and IsMapType(GetExprTypeName(TASTIndexExpr(Assign.Target).Target), KeyT, ValT) then
       Emit(Format('DelSafeMapSet_%s(&(%s), %s, %s);', [
         MapTag(KeyT, ValT),

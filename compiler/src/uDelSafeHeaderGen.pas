@@ -456,9 +456,12 @@ begin
     IsUserType := FUserTypeNames.IndexOf(Trim(CleanElem)) >= 0;
     if IsUserType = EmitUserTypedSpans then
     begin
+      Emit(Format('#ifndef DELSAFE_SPAN_%s_DEFINED', [FSpanTags[I]]));
+      Emit(Format('#define DELSAFE_SPAN_%s_DEFINED', [FSpanTags[I]]));
       Line := Format('typedef struct { %s* ptr; size_t len; } DelSafeSpan_%s;',
         [MapTypeToC(ElemT), FSpanTags[I]]);
       Emit(Line);
+      Emit('#endif');
       EmittedAny := True;
     end;
   end;

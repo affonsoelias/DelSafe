@@ -138,7 +138,7 @@ Begin
   WriteLn('  pkg clean            Clean the global package cache (~/.delsafe/cache)');
   WriteLn('');
   WriteLn('Main Options:');
-  WriteLn('  --doctor          Verify and diagnose the environment (FPC, GCC, Clang, and Pas2JS)');
+  WriteLn('  --doctor          Verify and diagnose the environment (FPC, GCC, Clang, Pas2JS, and optional Z3/cvc5)');
   WriteLn('  --target=pascal   Compile generating Object Pascal and invoke FPC (Default)');
   WriteLn('  --target=c        Compile generating C99 and invoke GCC or Clang');
   WriteLn('  --target=wasm     Compile generating WebAssembly binary (.wasm) via Clang');

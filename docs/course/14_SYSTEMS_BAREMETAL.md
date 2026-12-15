@@ -91,6 +91,8 @@ const
 
 Use `SizeOf(T)`, `AlignOf<T>()`, and `OffsetOf(Rec, field)` to verify layout invariants statically or in `contract` checks.
 
+> **Backend alignment note (Free Pascal vs. C99):** Free Pascal 3.2.2 internally caps global `.bss`/`.data` alignment (`$CODEALIGN VARMIN`) at **16 bytes** (`2^4`), and emits a compiler warning if you put `@align(N)` with `N > 16` (such as `@align(4096)` for page tables) on a global variable. When building page-aligned global hardware tables, use `--target=c` (where `_Alignas(N)` / `__attribute__((aligned(N)))` honors arbitrary powers of two) or place symbols via `@section("...")` and a linker script.
+
 ---
 
 ## 4. `unsafe`, MMIO, Inline Assembly & Atomics
@@ -174,6 +176,8 @@ Build this bare-metal unit for either backend:
 delsafec emit pascal pte_demo.dels --unit --freestanding --out-dir=build_pas
 delsafec emit c pte_demo.dels --unit --freestanding --out-dir=build_c
 ```
+
+> **Optional formal proof tip:** If you have **Z3** or **cvc5** installed (check with `delsafec --doctor`), you can mathematically prove `contract require` / `contract ensure` invariants, subrange bounds, and arithmetic safety on critical freestanding routines (like page allocators or index math) with `delsafec verify my_kernel_unit.dels --freestanding`.
 
 ---
 

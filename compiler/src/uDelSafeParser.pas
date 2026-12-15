@@ -88,6 +88,7 @@ type
     procedure ParseAttribute(var Attrs: TParsedAttributes);
     procedure ParseImport(AModule: TASTModule; const ACfgCond: string = '');
     function LookaheadIsExternClass: Boolean;
+    function LookaheadIsLambda: Boolean;
     function ParseExternPascalClass(const Attrs: TParsedAttributes; FIsPub, FHasVis: Boolean): TASTExternClassDecl;
     procedure ParseConstSection(AModule: TASTModule; var SectionAttrs: TParsedAttributes); overload;
     procedure ParseConstSection(AModule: TASTModule); overload;
@@ -469,6 +470,44 @@ begin
     Advance; // extern
     if Match(tokPascal) and Check(tokIdentifier) and SameText(FCurTok.Value, 'class') then
       Result := True;
+  finally
+    RestoreParserState(S);
+  end;
+end;
+
+function TDelSafeParser.LookaheadIsLambda: Boolean;
+var
+  S: TParserState;
+  Depth: Integer;
+begin
+  Result := False;
+  if not (Check(tokIdentifier) and SameText(FCurTok.Value, 'fn') and (FPeekTok.Kind = tokLParen)) then
+    Exit;
+  S := SaveParserState;
+  try
+    Advance; // 'fn'
+    Advance; // '('
+    Depth := 1;
+    while (Depth > 0) and (not Check(tokEOF)) do
+    begin
+      if Check(tokLParen) then
+        Inc(Depth)
+      else if Check(tokRParen) then
+        Dec(Depth);
+      Advance;
+    end;
+    if Depth <> 0 then Exit(False);
+    if Check(tokFatArrow) or Check(tokBegin) or Check(tokIs) or Check(tokReturn) then
+      Exit(True);
+    if Match(tokColon) then
+    begin
+      try
+        ParseTypeRef;
+        Result := Check(tokFatArrow) or Check(tokBegin) or Check(tokIs);
+      except
+        Result := False;
+      end;
+    end;
   finally
     RestoreParserState(S);
   end;
@@ -2918,8 +2957,8 @@ end;
 
 function TDelSafeParser.ParsePrimaryExpr: TASTExpr;
 var
-  Id, PartA, PartB, FloatVal, PName, PType, CloseKw, FieldNameW: string;
-  Line, Col, DotPos, I, PLine, PCol: Integer;
+  Id, PartA, PartB, FloatVal, PName, PType, CloseKw, FieldNameW, TypeStr: string;
+  Line, Col, DotPos, I, PLine, PCol, ArgLine, ArgCol: Integer;
   CallExpr: TASTCallExpr;
   RWExpr: TASTRecordWithExpr;
   ArgExpr, CondExpr, ThenExpr, ElseExpr: TASTExpr;
@@ -2949,7 +2988,7 @@ begin
     Exit(ParseMatchExpr);
 
   // Lambda / closure expression: fn(params) [return Type | : Type] => expr  OR  begin ... end fn
-  if Check(tokIdentifier) and SameText(FCurTok.Value, 'fn') and (FPeekTok.Kind = tokLParen) then
+  if Check(tokIdentifier) and SameText(FCurTok.Value, 'fn') and (FPeekTok.Kind = tokLParen) and LookaheadIsLambda then
   begin
     Advance; // consume 'fn'
     Expect(tokLParen, 'Expected "(" after "fn"');
@@ -3162,7 +3201,53 @@ begin
         CallExpr := TASTCallExpr.Create(Line, Col, Id);
         if TryGenOk then
           CallExpr.GenericArgs.AddStrings(GenArgs);
-        ParseCallArgs(CallExpr);
+        if SameText(Id, 'Default') and (not Check(tokRParen)) then
+        begin
+          ArgLine := FCurTok.Line;
+          ArgCol := FCurTok.Col;
+          TypeStr := ParseTypeRef;
+          CallExpr.Args.Add(TASTCallArg.Create(ArgLine, ArgCol, owNone, TASTIdentifierExpr.Create(ArgLine, ArgCol, TypeStr)));
+          if Match(tokComma) then
+            ParseCallArgs(CallExpr);
+        end
+        else if (SameText(Id, 'SizeOf') or SameText(Id, 'AlignOf')) and (not Check(tokRParen)) then
+        begin
+          if Check(tokArray) or Check(tokCaret) or Check(tokMap) then
+          begin
+            ArgLine := FCurTok.Line;
+            ArgCol := FCurTok.Col;
+            TypeStr := ParseTypeRef;
+            CallExpr.Args.Add(TASTCallArg.Create(ArgLine, ArgCol, owNone, TASTIdentifierExpr.Create(ArgLine, ArgCol, TypeStr)));
+            if Match(tokComma) then
+              ParseCallArgs(CallExpr);
+          end
+          else if Check(tokIdentifier) and (FPeekTok.Kind = tokLess) then
+          begin
+            SavedState := SaveParserState;
+            ArgLine := FCurTok.Line;
+            ArgCol := FCurTok.Col;
+            TryGenOk := False;
+            try
+              TypeStr := ParseTypeRef;
+              if Check(tokRParen) then
+              begin
+                CallExpr.Args.Add(TASTCallArg.Create(ArgLine, ArgCol, owNone, TASTIdentifierExpr.Create(ArgLine, ArgCol, TypeStr)));
+                TryGenOk := True;
+              end
+              else
+                RestoreParserState(SavedState);
+            except
+              RestoreParserState(SavedState);
+              TryGenOk := False;
+            end;
+            if not TryGenOk then
+              ParseCallArgs(CallExpr);
+          end
+          else
+            ParseCallArgs(CallExpr);
+        end
+        else
+          ParseCallArgs(CallExpr);
         Expect(tokRParen, 'Expected ")" to close arguments');
         Result := CallExpr;
       end
