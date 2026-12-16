@@ -1840,7 +1840,7 @@ Type
                                                                            False
               );
           End;
-        If IsTypeIdentifier(AName) Then Exit(False);
+        If IsEnumName(AName) Then Exit(False);
 
         If Assigned(FModule) And Assigned(FModule.ImportAliases) And (FModule.
            ImportAliases.Values[AName] <> '') Then

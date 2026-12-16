@@ -396,7 +396,7 @@ begin
       if SameText(TASTVarDecl(FProgramBlock.LocalVars[I]).Name, AName) then Exit(False);
     if FindInlineVarType(FProgramBlock.Body, AName) <> '' then Exit(False);
   end;
-  if IsTypeIdentifier(AName) then Exit(False);
+  if IsEnumName(AName) then Exit(False);
 
   if Assigned(FModule) and Assigned(FModule.ImportAliases) and (FModule.ImportAliases.Values[AName] <> '') then
     Exit(True);

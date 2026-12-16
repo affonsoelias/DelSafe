@@ -417,7 +417,10 @@ begin
   begin
     EnumDecl := FindEnumDecl(AModule, T);
     if EnumDecl.HasDerive('Equals') then
-      Result := MakeCall2(L, C, 'Equals', LeftExpr, RightExpr, owBorrow, owBorrow)
+    begin
+      Result := MakeCall2(L, C, 'Equals', LeftExpr, RightExpr, owBorrow, owBorrow);
+      TASTCallExpr(Result).IsQualified := True;
+    end
     else
       Result := TASTBinaryExpr.Create(L, C, LeftExpr, '=', RightExpr);
   end
@@ -459,7 +462,10 @@ begin
     Result := TASTBinaryExpr.Create(L, C, FlagEq, 'and', TASTIfExpr.Create(L, C, CondRes, ThenExpr, ErrEq));
   end
   else
+  begin
     Result := MakeCall2(L, C, 'Equals', LeftExpr, RightExpr, owBorrow, owBorrow);
+    TASTCallExpr(Result).IsQualified := True;
+  end;
 end;
 
 procedure GenerateRecordStringFormat(AModule: TASTModule; RecDecl: TASTRecordDecl; IsJSON: Boolean);

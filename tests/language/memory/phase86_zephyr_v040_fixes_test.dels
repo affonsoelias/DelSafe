@@ -1,0 +1,153 @@
+module phase86_zephyr_v040_fixes_test;
+
+import JSON;
+import DateTime;
+
+type
+    [derive(JSON, Equals)]
+    Meta = record
+        code: Int32;
+        label: String;
+    end record;
+
+    [derive(JSON, Equals)]
+    Product = record
+        id: Int32;
+        name: String;
+        meta: Meta;
+    end record;
+
+    DbRow = record
+        id: Int32;
+        val: String;
+    end record;
+
+    MiniSchema = record
+        cols: String;
+    end record;
+
+impl MiniSchema
+    function Bool(self; borrow name: String; def_val: Bool) return MiniSchema is
+    var
+        suffix: String;
+    begin
+        if def_val then
+            suffix := "=1";
+        else
+            suffix := "=0";
+        end if;
+        return MiniSchema(self.cols + name + ":BOOL" + suffix + ";");
+    end Bool;
+
+    function Int32(self; borrow name: String) return MiniSchema is
+    begin
+        return MiniSchema(self.cols + name + ":INT;");
+    end Int32;
+end impl;
+
+function FindRow(found: Bool) return Result<Option<DbRow>, String> is
+begin
+    if not found then
+        return Ok(None);
+    end if;
+    return Ok(Some(DbRow(7, "ok")));
+end FindRow;
+
+function CheckErrNone(ok_flag: Bool) return Result<Int32, Option<String>> is
+begin
+    if ok_flag then
+        return Ok(42);
+    end if;
+    return Err(None);
+end CheckErrNone;
+
+program Main;
+var
+    p1: Product;
+    p2: Product;
+    p3: Product;
+    r_none: Result<Option<DbRow>, String>;
+    r_some: Result<Option<DbRow>, String>;
+    r_err_none: Result<Int32, Option<String>>;
+    dt_now: DateTime;
+    dt_fixed: DateTime;
+    iso_str: String;
+    sch: MiniSchema;
+    cast_b: Bool;
+    cast_i: Int32;
+    x: Int32;
+    acc: Int32;
+    tag: String;
+begin
+    // 1. import JSON (Strings.Equals) + [derive(JSON, Equals)] coexistence
+    p1 := Product(1, "Widget", Meta(10, "A"));
+    p2 := Product(1, "Widget", Meta(10, "A"));
+    p3 := Product(1, "Widget", Meta(20, "B"));
+    Assert(p1.Equals(borrow p2), "p1.Equals(p2) should be true");
+    Assert(Equals(borrow p1, borrow p2), "Equals(p1, p2) should be true");
+    Assert(not p1.Equals(borrow p3), "p1.Equals(p3) should be false");
+    Assert(Strings.Equals("abc", "abc"), "Strings.Equals qualified call should still work");
+    Assert(Equals("abc", "abc"), "Unqualified String Equals should still work");
+    Assert(Length(borrow p1.ToJSON()) > 10, "ToJSON on derived record should work");
+
+    // 2. return Ok(None) inside Result<Option<T>, E> and Err(None) inside Result<T, Option<E>>
+    r_none := FindRow(false);
+    Assert(r_none.is_ok, "r_none should be Ok");
+    Assert(r_none.value.is_none, "r_none.value should be None");
+
+    r_some := FindRow(true);
+    Assert(r_some.is_ok, "r_some should be Ok");
+    Assert(r_some.value.is_some, "r_some.value should be Some");
+    Assert(r_some.value.value.id = 7, "r_some.value.value.id should be 7");
+
+    r_err_none := CheckErrNone(false);
+    Assert(r_err_none.is_err, "r_err_none should be Err");
+    Assert(r_err_none.error.is_none, "r_err_none.error should be None");
+
+    // 3. DateTime module/type shadowing without import alias
+    dt_now := DateTime.NowUtc();
+    Assert(dt_now.year >= 2024, "DateTime.NowUtc year check");
+    dt_fixed := DateTime.FromUnixSeconds(1700000000);
+    iso_str := DateTime.FormatIso8601(borrow dt_fixed);
+    Assert(iso_str = "2023-11-14T22:13:20Z", "DateTime.FormatIso8601 mismatch");
+
+    // 4. impl method Bool / Int32 coexisting with primitive casts Bool(...) / Int32(...)
+    sch := MiniSchema("");
+    sch := sch.Int32("id").Bool("active", true);
+    Assert(sch.cols = "id:INT;active:BOOL=1;", "MiniSchema chained Int32/Bool mismatch");
+    cast_b := Bool(1);
+    cast_i := Int32(42);
+    Assert(cast_b and (cast_i = 42), "Primitive casts Bool(1) and Int32(42) must still work");
+
+    // 5. begin ... end; blocks inside match statement arms
+    acc := 0;
+    tag := "";
+    for x := 1 to 3 do
+        match x do
+            1 => begin
+                acc := acc + 10;
+                tag := tag + "A";
+            end;
+            2 => acc := acc + 20;
+            _ => begin
+                acc := acc + 100;
+                tag := tag + "C";
+            end;
+        end match;
+    end for;
+    Assert((acc = 130) and (tag = "AC"), "match begin..end block arms failed");
+
+    x := 3;
+    match x do
+        case 3: begin
+            acc := acc + 5;
+            tag := tag + "!";
+        end;
+        case _: begin
+            acc := acc + 0;
+        end;
+    end match;
+    Assert((acc = 135) and (tag = "AC!"), "match case: begin..end block arms failed");
+
+    PrintLn("PHASE86_ZEPHYR_V040_FIXES_OK");
+end phase86_zephyr_v040_fixes_test.

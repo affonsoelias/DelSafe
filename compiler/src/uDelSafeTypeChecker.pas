@@ -196,6 +196,7 @@ type
     procedure CheckBitfieldConstBounds(const RecName, FieldName: string; BitWidth: Integer; Expr: TASTExpr; ALine, ACol: Integer);
     procedure CheckDeferBodyControlFlow(Stmt: TASTStmt; InNestedLoop: Boolean);
     function FinalizeResolvedExprType(const AType: string): string;
+    function IsImportedModuleName(const APrefix: string; out AModName: string): Boolean;
     function IsModulePrefix(const APrefix: string; out AModName: string): Boolean;
     function IsPascalUnitPrefix(const APrefix: string; out AUnitName: string): Boolean;
     function MatchesModuleName(const AImpName, ASrcMod: string): Boolean;
@@ -2774,7 +2775,7 @@ end;
 
 procedure TDelSafeTypeChecker.AnnotateMonadExpr(Expr: TASTExpr; const ExpectedType: string);
 var
-  T, ExpRet, ElemT: string;
+  T, ExpRet, ElemT, BaseName: string;
   Call: TASTCallExpr;
   IfE: TASTIfExpr;
   ME: TASTMatchExpr;
@@ -2785,7 +2786,7 @@ var
   RecDecl: TASTRecordDecl;
   Sym: TSymbol;
   FnNode: TASTFunction;
-  ExpParams: TStringList;
+  ExpParams, GArgs: TStringList;
   I, FirstD: Integer;
   IsFixArr: Boolean;
 begin
@@ -2889,9 +2890,39 @@ begin
   else if Expr is TASTCallExpr then
   begin
     Call := TASTCallExpr(Expr);
-    if ((Call.Callee = 'Some') and (Pos('Option<', T) = 1)) or
-       (((Call.Callee = 'Ok') or (Call.Callee = 'Err')) and (Pos('Result<', T) = 1)) then
+    if (Call.Callee = 'Some') and (Pos('Option<', T) = 1) then
+    begin
       Call.ResolvedMonadType := T;
+      if Call.Args.Count = 1 then
+      begin
+        GArgs := TStringList.Create;
+        try
+          if SplitGenericType(T, BaseName, GArgs) and (GArgs.Count = 1) then
+            AnnotateMonadExpr(TASTCallArg(Call.Args[0]).Expr, GArgs[0]);
+        finally
+          GArgs.Free;
+        end;
+      end;
+    end
+    else if ((Call.Callee = 'Ok') or (Call.Callee = 'Err')) and (Pos('Result<', T) = 1) then
+    begin
+      Call.ResolvedMonadType := T;
+      if Call.Args.Count = 1 then
+      begin
+        GArgs := TStringList.Create;
+        try
+          if SplitGenericType(T, BaseName, GArgs) and (GArgs.Count = 2) then
+          begin
+            if Call.Callee = 'Ok' then
+              AnnotateMonadExpr(TASTCallArg(Call.Args[0]).Expr, GArgs[0])
+            else
+              AnnotateMonadExpr(TASTCallArg(Call.Args[0]).Expr, GArgs[1]);
+          end;
+        finally
+          GArgs.Free;
+        end;
+      end;
+    end;
   end
   else if Expr is TASTIfExpr then
   begin
@@ -3357,6 +3388,16 @@ begin
           end;
         end;
         Error('E0599', Format('Variant "%s" does not belong to enum "%s"', [Acc.Member, EnumDecl.Name]), Acc.Line, Acc.Col);
+      end
+      else if ((not Assigned(FSymbols.Resolve(TASTIdentifierExpr(Acc.Target).Name))) or
+               (FSymbols.Resolve(TASTIdentifierExpr(Acc.Target).Name).Kind = skType)) and
+              IsImportedModuleName(TASTIdentifierExpr(Acc.Target).Name, ModName) then
+      begin
+        Sym := FSymbols.Resolve(Acc.Member);
+        if (not Assigned(Sym)) or ((Sym.SourceModule <> '') and (not MatchesModuleName(ModName, Sym.SourceModule))) then
+          Error('E0425', Format('Symbol "%s" not found in module "%s"', [Acc.Member, TASTIdentifierExpr(Acc.Target).Name]), Acc.Line, Acc.Col);
+        CheckVisibility(Sym.IsPublic, Sym.SourceModule, Sym.Name, Acc.Line, Acc.Col);
+        Exit(NormalizeTypeName(Sym.TypeName));
       end;
     end;
   end;
@@ -4154,15 +4195,13 @@ begin
   Result := SameText(CleanA, CleanB);
 end;
 
-function TDelSafeTypeChecker.IsModulePrefix(const APrefix: string; out AModName: string): Boolean;
+function TDelSafeTypeChecker.IsImportedModuleName(const APrefix: string; out AModName: string): Boolean;
 var
   I: Integer;
   Imp, LastSeg: string;
 begin
   AModName := '';
   Result := False;
-  if Assigned(FSymbols) and Assigned(FSymbols.Resolve(APrefix)) then
-    Exit(False);
 
   if Assigned(FModule) and Assigned(FModule.ImportAliases) then
   begin
@@ -4202,6 +4241,14 @@ begin
       end;
     end;
   end;
+end;
+
+function TDelSafeTypeChecker.IsModulePrefix(const APrefix: string; out AModName: string): Boolean;
+begin
+  AModName := '';
+  if Assigned(FSymbols) and Assigned(FSymbols.Resolve(APrefix)) then
+    Exit(False);
+  Result := IsImportedModuleName(APrefix, AModName);
 end;
 
 function TDelSafeTypeChecker.IsPascalUnitPrefix(const APrefix: string; out AUnitName: string): Boolean;
@@ -4250,7 +4297,7 @@ var
   SubSym: TSymbol;
   I, K, G: Integer;
   Arg: TASTCallArg;
-  HasNamed, HasPositional, FoundField: Boolean;
+  HasNamed, HasPositional, FoundField, WasModuleQualified: Boolean;
   ArgType, ExpectedType, Mangled, MonomorphedName, ElemType, KeyType, ValType, PasUnit: string;
   T1, T2, T3, NormArg, FieldNameTarget, FnRet, CalleeT, ChanBase, ChanElem: string;
   ConcreteArgs, Inferred, FnParams, ChanArgs: TStringList;
@@ -4260,6 +4307,7 @@ var
   ConstBoolVal: Boolean;
   ArgIv: TIntInterval;
 begin
+  WasModuleQualified := False;
   if Assigned(Call.CalleeExpr) then
   begin
     CalleeT := NormalizeTypeName(ResolveAliasType(CheckExpr(Call.CalleeExpr)));
@@ -4407,6 +4455,8 @@ begin
       if IsModulePrefix(T1, T2) then
       begin
         Call.Args.Delete(0);
+        Call.IsQualified := False;
+        WasModuleQualified := True;
         Sym := FSymbols.Resolve(Call.Callee);
         if (not Assigned(Sym)) or ((Sym.SourceModule <> '') and (not MatchesModuleName(T2, Sym.SourceModule))) then
           Error('E0425', Format('Function or type "%s" not found in module "%s"', [Call.Callee, T1]), Call.Line, Call.Col);
@@ -4502,6 +4552,16 @@ begin
           begin
             Call.Args.Delete(0);
             Call.Callee := Mangled;
+          end
+          else if IsImportedModuleName(T1, T2) then
+          begin
+            Call.Args.Delete(0);
+            Call.IsQualified := False;
+            WasModuleQualified := True;
+            Sym := FSymbols.Resolve(Call.Callee);
+            if (not Assigned(Sym)) or ((Sym.SourceModule <> '') and (not MatchesModuleName(T2, Sym.SourceModule))) then
+              Error('E0425', Format('Function or type "%s" not found in module "%s"', [Call.Callee, T1]), Call.Line, Call.Col);
+            CheckVisibility(Sym.IsPublic, Sym.SourceModule, Sym.Name, Call.Line, Call.Col);
           end
           else
             Error('E0425', Format('Associated method "%s" not found for type "%s"', [Call.Callee, T1]), Call.Line, Call.Col);
@@ -4754,8 +4814,9 @@ begin
       Sym := nil;
   end;
 
-  if Assigned(Sym) and (Sym.Kind = skFunction) and
-     (Call.IsQualified or ((Sym.Line = 0) and (Sym.Node = nil))) and
+  if Assigned(Sym) and (not WasModuleQualified) and
+     (((Sym.Kind = skFunction) and (Call.IsQualified or ((Sym.Line = 0) and (Sym.Node = nil)) or (Sym.SourceModule <> ''))) or
+      ((Sym.Kind = skType) and Call.IsQualified)) and
      (Call.Args.Count > 0) and HasAnyTraitMethodNamed(Call.Callee) and
      (not SameText(Call.Callee, 'Default')) and (not SameText(Call.Callee, 'SizeOf')) and
      (not SameText(Call.Callee, 'AlignOf')) and (not SameText(Call.Callee, 'OffsetOf')) and
@@ -8945,7 +9006,7 @@ begin
   for I := 0 to AModule.Traits.Count - 1 do
   begin
     Trait := TASTTraitDecl(AModule.Traits[I]);
-    ExistingSym := FSymbols.Resolve(Trait.Name);
+    ExistingSym := FSymbols.ResolveTrait(Trait.Name);
     if Assigned(ExistingSym) and (ExistingSym.Kind = skTrait) then
       Continue;
     Sym := TSymbol.Create(Trait.Name, skTrait, Trait.Name, Trait.Line, Trait.Col, False, owNone, Trait);
@@ -8978,7 +9039,7 @@ begin
     TraitDecl := nil;
     if Impl.TraitName <> '' then
     begin
-      SymTrait := FSymbols.Resolve(Impl.TraitName);
+      SymTrait := FSymbols.ResolveTrait(Impl.TraitName);
       if (not Assigned(SymTrait)) or (SymTrait.Kind <> skTrait) then
       begin
         if SameText(Impl.TraitName, 'Drop') then

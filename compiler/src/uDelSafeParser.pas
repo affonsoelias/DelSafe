@@ -2512,11 +2512,24 @@ begin
       CaseNode := ParseMatchCaseHead;
       Result.Cases.Add(CaseNode);
 
-      while ((UseCaseKeyword and not Check(tokCase)) or ((not UseCaseKeyword) and not IsShorthandMatchCaseStart(False))) and
-            not Check(tokEnd) and not Check(tokEOF) do
+      if Match(tokBegin) then
       begin
-        CaseNode.Body.Add(ParseStatement);
-        Expect(tokSemicolon, 'Expected ";" after case statement');
+        while not Check(tokEnd) and not Check(tokEOF) do
+        begin
+          CaseNode.Body.Add(ParseStatement);
+          Expect(tokSemicolon, 'Expected ";" after statement in match case block');
+        end;
+        Expect(tokEnd, 'Expected "end" to close match case block');
+        Match(tokSemicolon);
+      end
+      else
+      begin
+        while ((UseCaseKeyword and not Check(tokCase)) or ((not UseCaseKeyword) and not IsShorthandMatchCaseStart(False))) and
+              not Check(tokEnd) and not Check(tokEOF) do
+        begin
+          CaseNode.Body.Add(ParseStatement);
+          Expect(tokSemicolon, 'Expected ";" after case statement');
+        end;
       end;
     end;
     Expect(tokEnd, 'Expected "end match;" to close match');

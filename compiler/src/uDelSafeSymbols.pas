@@ -49,6 +49,7 @@ type
     function Resolve(const AName: string): TSymbol;
     function ResolveLocal(const AName: string): TSymbol;
     function ResolveType(const AName: string): TSymbol;
+    function ResolveTrait(const AName: string): TSymbol;
     property Parent: TScope read FParent;
     property Symbols: TFPList read FSymbols;
   end;
@@ -68,6 +69,7 @@ type
     function Resolve(const AName: string): TSymbol;
     function ResolveType(const ATypeName: string): Boolean;
     function ResolveTypeSymbol(const ATypeName: string): TSymbol;
+    function ResolveTrait(const AName: string): TSymbol;
 
     property CurrentScope: TScope read FCurrentScope;
     property GlobalScope: TScope read FGlobalScope;
@@ -128,9 +130,19 @@ end;
 
 procedure TScope.Define(Sym: TSymbol);
 var
-  Idx: Integer;
+  I, Idx: Integer;
+  Cur: TSymbol;
 begin
-  Idx := FindSymbolIndex(Sym.Name);
+  Idx := -1;
+  for I := 0 to FSymbols.Count - 1 do
+  begin
+    Cur := TSymbol(FSymbols[I]);
+    if SameText(Cur.Name, Sym.Name) and ((Cur.Kind = skTrait) = (Sym.Kind = skTrait)) then
+    begin
+      Idx := I;
+      Break;
+    end;
+  end;
   if Idx <> -1 then
   begin
     if Sym.Kind = skEnumVariant then
@@ -151,13 +163,22 @@ end;
 
 function TScope.ResolveLocal(const AName: string): TSymbol;
 var
-  Idx: Integer;
+  I: Integer;
+  Sym, TraitFallback: TSymbol;
 begin
-  Idx := FindSymbolIndex(AName);
-  if Idx <> -1 then
-    Result := TSymbol(FSymbols[Idx])
-  else
-    Result := nil;
+  TraitFallback := nil;
+  for I := 0 to FSymbols.Count - 1 do
+  begin
+    Sym := TSymbol(FSymbols[I]);
+    if SameText(Sym.Name, AName) then
+    begin
+      if Sym.Kind <> skTrait then
+        Exit(Sym);
+      if not Assigned(TraitFallback) then
+        TraitFallback := Sym;
+    end;
+  end;
+  Result := TraitFallback;
 end;
 
 function TScope.Resolve(const AName: string): TSymbol;
@@ -189,6 +210,26 @@ begin
     begin
       Sym := TSymbol(Current.FSymbols[I]);
       if (Sym.Kind = skType) and SameText(Sym.Name, AName) then
+        Exit(Sym);
+    end;
+    Current := Current.Parent;
+  end;
+  Result := nil;
+end;
+
+function TScope.ResolveTrait(const AName: string): TSymbol;
+var
+  Current: TScope;
+  Sym: TSymbol;
+  I: Integer;
+begin
+  Current := Self;
+  while Assigned(Current) do
+  begin
+    for I := 0 to Current.FSymbols.Count - 1 do
+    begin
+      Sym := TSymbol(Current.FSymbols[I]);
+      if (Sym.Kind = skTrait) and SameText(Sym.Name, AName) then
         Exit(Sym);
     end;
     Current := Current.Parent;
@@ -480,6 +521,11 @@ begin
   if P > 0 then
     CleanName := Copy(CleanName, 1, P - 1);
   Result := FCurrentScope.ResolveType(CleanName);
+end;
+
+function TSymbolTable.ResolveTrait(const AName: string): TSymbol;
+begin
+  Result := FCurrentScope.ResolveTrait(AName);
 end;
 
 function TSymbolTable.ResolveType(const ATypeName: string): Boolean;
