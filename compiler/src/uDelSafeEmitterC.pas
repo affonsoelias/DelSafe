@@ -4125,6 +4125,7 @@ begin
        SameText(Call.Callee, 'GetCwd') or SameText(Call.Callee, 'GetTempDir') then Exit('String');
     if SameText(Call.Callee, 'Split') or SameText(Call.Callee, 'ListDir') or (Call.Callee = 'ExecProcess') then Exit('array of String');
     if (Call.Callee = 'ReadFileBytes') or (Call.Callee = 'SocketRecvBytes') or (Call.Callee = 'OsRandomBytes') then Exit('array of UInt8');
+    if (Call.Callee = 'SocketPollMany') then Exit('array of Int32');
     if SameText(Call.Callee, 'TryStrToInt') then Exit('Option<Int32>');
     if SameText(Call.Callee, 'TryStrToFloat') then Exit('Option<Float64>');
     if SameText(Call.Callee, 'NewChannel') and (Call.GenericArgs.Count = 1) then
@@ -4187,6 +4188,7 @@ begin
        SameText(Call.Callee, 'IndexOf') or (Call.Callee = 'StrToInt') or SameText(Call.Callee, 'RandomInt') or (Call.Callee = 'SocketCreate') or
        (Call.Callee = 'SocketListen') or (Call.Callee = 'SocketAccept') or (Call.Callee = 'SocketConnect') or
        (Call.Callee = 'SocketSend') or (Call.Callee = 'SocketSendHex') or (Call.Callee = 'SocketSendBytes') or (Call.Callee = 'ByteAt') or (Call.Callee = 'ParamCount') or
+       (Call.Callee = 'SocketPoll') or (Call.Callee = 'SignalLastCode') or
        (Call.Callee = 'GetLocalUtcOffsetSeconds') then Exit('Int32');
     if SameText(Call.Callee, 'sin') or SameText(Call.Callee, 'cos') or SameText(Call.Callee, 'tan') or
        SameText(Call.Callee, 'sqrt') or SameText(Call.Callee, 'floor') or SameText(Call.Callee, 'ceil') or
@@ -4199,6 +4201,7 @@ begin
        SameText(Call.Callee, 'BitTest') or
        (Call.Callee = 'FileExists') or (Call.Callee = 'WriteFile') or (Call.Callee = 'WriteFileBytes') or (Call.Callee = 'CreateDir') or (Call.Callee = 'RemoveDir') or
        (Call.Callee = 'DeleteFile') or (Call.Callee = 'DirExists') or (Call.Callee = 'SocketSetTimeout') or
+       (Call.Callee = 'SocketSetNonBlocking') or (Call.Callee = 'SignalInstallShutdown') or (Call.Callee = 'SignalHasShutdown') or
        SameText(Call.Callee, 'SetEnv') or SameText(Call.Callee, 'HasEnv') or SameText(Call.Callee, 'UnsetEnv') or
        SameText(Call.Callee, 'SetCwd') or SameText(Call.Callee, 'CopyFile') or SameText(Call.Callee, 'RenameFile') then Exit('Bool');
     if SameText(Call.Callee, 'BitMask') or SameText(Call.Callee, 'BitSet') or
@@ -4206,7 +4209,8 @@ begin
        SameText(Call.Callee, 'BitInsert') then Exit('UInt64');
     if SameText(Call.Callee, 'Clear') or SameText(Call.Callee, 'Delete') or SameText(Call.Callee, 'Insert') or
        SameText(Call.Callee, 'Inc') or SameText(Call.Callee, 'Dec') or SameText(Call.Callee, 'Remove') or
-       SameText(Call.Callee, 'Print') or (Call.Callee = 'SocketClose') or (Call.Callee = 'Assert') or (Call.Callee = 'SleepMs') then Exit('Void');
+       SameText(Call.Callee, 'Print') or (Call.Callee = 'SocketClose') or (Call.Callee = 'Assert') or (Call.Callee = 'SleepMs') or
+       (Call.Callee = 'SignalResetShutdown') or (Call.Callee = 'SignalTriggerShutdown') then Exit('Void');
     if SameText(Call.Callee, 'PtrFromAddr') and (Call.GenericArgs.Count = 1) then
       Exit('^' + Call.GenericArgs[0]);
     if SameText(Call.Callee, 'AddrOf') or SameText(Call.Callee, 'AlignOf') or SameText(Call.Callee, 'OffsetOf') then
@@ -4875,7 +4879,14 @@ begin
     for I := 0 to TASTSpawnExpr(Expr).CaptureNames.Count - 1 do
     begin
       if I > 0 then ArgsStr := ArgsStr + ', ';
-      if (I < TASTSpawnExpr(Expr).CaptureByRef.Count) and (TASTSpawnExpr(Expr).CaptureByRef[I] = '1') then
+      if (I < TASTSpawnExpr(Expr).CaptureExprs.Count) and Assigned(TASTSpawnExpr(Expr).CaptureExprs[I]) then
+      begin
+        if (I < TASTSpawnExpr(Expr).CaptureByRef.Count) and (TASTSpawnExpr(Expr).CaptureByRef[I] = '1') then
+          ArgsStr := ArgsStr + '&(' + EmitExpr(TASTExpr(TASTSpawnExpr(Expr).CaptureExprs[I])) + ')'
+        else
+          ArgsStr := ArgsStr + EmitExpr(TASTExpr(TASTSpawnExpr(Expr).CaptureExprs[I]));
+      end
+      else if (I < TASTSpawnExpr(Expr).CaptureByRef.Count) and (TASTSpawnExpr(Expr).CaptureByRef[I] = '1') then
       begin
         if IsMutBorrowParam(TASTSpawnExpr(Expr).CaptureNames[I]) then
           ArgsStr := ArgsStr + TASTSpawnExpr(Expr).CaptureNames[I]
@@ -6184,6 +6195,54 @@ begin
     if Call.Callee = 'SocketRecvBytes' then
     begin
       Result := 'DelSafeSocketRecvBytes(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ')';
+      Exit;
+    end;
+
+    if Call.Callee = 'SocketSetNonBlocking' then
+    begin
+      Result := 'DelSafeSocketSetNonBlocking(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ')';
+      Exit;
+    end;
+
+    if Call.Callee = 'SocketPoll' then
+    begin
+      Result := 'DelSafeSocketPoll(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[2]).Expr) + ')';
+      Exit;
+    end;
+
+    if Call.Callee = 'SocketPollMany' then
+    begin
+      Result := 'DelSafeSocketPollMany(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[2]).Expr) + ')';
+      Exit;
+    end;
+
+    if Call.Callee = 'SignalInstallShutdown' then
+    begin
+      Result := 'DelSafeSignalInstallShutdown()';
+      Exit;
+    end;
+
+    if Call.Callee = 'SignalHasShutdown' then
+    begin
+      Result := 'DelSafeSignalHasShutdown()';
+      Exit;
+    end;
+
+    if Call.Callee = 'SignalLastCode' then
+    begin
+      Result := 'DelSafeSignalLastCode()';
+      Exit;
+    end;
+
+    if Call.Callee = 'SignalResetShutdown' then
+    begin
+      Result := 'DelSafeSignalResetShutdown()';
+      Exit;
+    end;
+
+    if Call.Callee = 'SignalTriggerShutdown' then
+    begin
+      Result := 'DelSafeSignalTriggerShutdown(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
       Exit;
     end;
 
@@ -8667,7 +8726,7 @@ var
   VarDecl: TASTVarDecl;
   ParamListStr, ModStr, ExportPrefix, CallConvStr, ReachText, ProgText, MapText, FnHelperText, VarDeclStr: string;
   HasExports, KeepAll, Changed, HasLocalPanic, NeedPanicExtern: Boolean;
-  NeedSockets, NeedFileIO, NeedJson, NeedDyn, NeedRaise, NeedTime, NeedResult, NeedOption, NeedTask, NeedSync: Boolean;
+  NeedSockets, NeedFileIO, NeedJson, NeedDyn, NeedRaise, NeedTime, NeedResult, NeedOption, NeedTask, NeedSync, NeedSignal: Boolean;
   MapTags, MapKeys, MapVals: TStringList;
   OptTags, OptInners, ResTags, ResVals, ResErrs: TStringList;
   UOptTags, UOptInners, UResTags, UResVals, UResErrs: TStringList;
@@ -9028,6 +9087,7 @@ begin
     if TypeUsed[I] and (TypeNames[I] <> '') then Inc(UsedTypeCount);
 
   NeedSockets := (Pos('DelSafeSocket', ReachText) > 0);
+  NeedSignal := (Pos('DelSafeSignal', ReachText) > 0);
   NeedFileIO := (Pos('DelSafeFileExists', ReachText) > 0) or (Pos('DelSafeReadFile', ReachText) > 0) or
                 (Pos('DelSafeWriteFile', ReachText) > 0) or (Pos('DelSafeCreateDir', ReachText) > 0) or
                 (Pos('DelSafeRemoveDir', ReachText) > 0) or (Pos('DelSafeDeleteFile', ReachText) > 0) or
@@ -9040,7 +9100,8 @@ begin
              (Pos('DelSafeStrJoin', ReachText) > 0) or (Pos('DelSafeListDir', ReachText) > 0) or
              (Pos('DelSafeReadFileBytes', ReachText) > 0) or (Pos('DelSafeWriteFileBytes', ReachText) > 0) or
              (Pos('DelSafeSocketSendBytes', ReachText) > 0) or (Pos('DelSafeSocketRecvBytes', ReachText) > 0) or
-             (Pos('DelSafeOsRandomBytes', ReachText) > 0) or (Pos('DelSafeExecProcess', ReachText) > 0);
+             (Pos('DelSafeOsRandomBytes', ReachText) > 0) or (Pos('DelSafeExecProcess', ReachText) > 0) or
+             (Pos('DelSafeSocketPollMany', ReachText) > 0);
   NeedRaise := (Pos('DelSafeRaise', ReachText) > 0) or (Pos('g_delsafe_jmp_', ReachText) > 0);
   NeedTime := (Pos('DelSafeGetNanoseconds', ReachText) > 0) or (Pos('DelSafeSleepMs', ReachText) > 0) or
               (Pos('DelSafeGetUnixTimestampMs', ReachText) > 0) or (Pos('DelSafeGetLocalUtcOffsetSeconds', ReachText) > 0) or
@@ -9156,9 +9217,10 @@ begin
   Emit('#include <assert.h>');
   Emit('#include <math.h>');
   if NeedTime then Emit('#include <time.h>');
+  if NeedSignal then Emit('#include <signal.h>');
   if NeedFileIO then Emit('#include <sys/stat.h>');
   if NeedRaise then Emit('#include <setjmp.h>');
-  if NeedSockets or NeedFileIO or NeedTime or NeedTask or NeedSync or
+  if NeedSockets or NeedFileIO or NeedTime or NeedTask or NeedSync or NeedSignal or
      (Pos('DelSafeOsRandomBytes', ReachText) > 0) or (Pos('DelSafeExecProcess', ReachText) > 0) or
      (Pos('DelSafeGetCwd', ReachText) > 0) or (Pos('DelSafeSetCwd', ReachText) > 0) or
      (Pos('DelSafeGetTempDir', ReachText) > 0) then
@@ -9194,12 +9256,13 @@ begin
       Emit('#include <sched.h>');
     end;
     if Pos('DelSafeExecProcess', ReachText) > 0 then
-    begin
       Emit('#include <sys/wait.h>');
+    if NeedSockets or (Pos('DelSafeExecProcess', ReachText) > 0) then
+    begin
       Emit('#include <poll.h>');
       Emit('#include <errno.h>');
     end;
-    if (Pos('DelSafeOsRandomBytes', ReachText) > 0) or (Pos('DelSafeExecProcess', ReachText) > 0) then
+    if NeedSockets or (Pos('DelSafeOsRandomBytes', ReachText) > 0) or (Pos('DelSafeExecProcess', ReachText) > 0) then
       Emit('#include <fcntl.h>');
     Emit('#include <unistd.h>');
     Emit('#endif');
@@ -10125,6 +10188,9 @@ begin
     Emit('static inline int32_t DelSafeSocketSendBytes(int32_t fd, const uint8_t* data) { (void)fd; (void)data; return -1; }');
     Emit('static inline uint8_t* DelSafeSocketRecvBytes(int32_t fd, int32_t max_len) { (void)fd; (void)max_len; return (uint8_t*)DelSafeDynSetLength(NULL, sizeof(uint8_t), 0); }');
     Emit('static inline int64_t DelSafeSocketSendFile(int32_t fd, const char* path) { (void)fd; (void)path; return -1; }');
+    Emit('static inline bool DelSafeSocketSetNonBlocking(int32_t fd, bool non_blocking) { (void)fd; (void)non_blocking; return false; }');
+    Emit('static inline int32_t DelSafeSocketPoll(int32_t fd, int32_t events, int32_t timeout_ms) { (void)fd; (void)events; (void)timeout_ms; return -1; }');
+    Emit('static inline int32_t* DelSafeSocketPollMany(const int32_t* fds, const int32_t* events, int32_t timeout_ms) { (void)fds; (void)events; (void)timeout_ms; return (int32_t*)DelSafeDynSetLength(NULL, sizeof(int32_t), 0); }');
     Emit('#else');
     Emit('#ifdef _WIN32');
     Emit('static inline void DelSafeSocketInit(void) {');
@@ -10359,6 +10425,174 @@ begin
     Emit('    fclose(f);');
     Emit('    return total;');
     Emit('}');
+    Emit('');
+    Emit('static inline bool DelSafeSocketSetNonBlocking(int32_t fd, bool non_blocking) {');
+    Emit('    if (fd < 0) return false;');
+    Emit('#ifdef _WIN32');
+    Emit('    u_long mode = non_blocking ? 1UL : 0UL;');
+    Emit('    return ioctlsocket((SOCKET)fd, FIONBIO, &mode) == 0;');
+    Emit('#else');
+    Emit('    int flags = fcntl(fd, F_GETFL, 0);');
+    Emit('    if (flags < 0) return false;');
+    Emit('    if (non_blocking) flags |= O_NONBLOCK; else flags &= ~O_NONBLOCK;');
+    Emit('    return fcntl(fd, F_SETFL, flags) == 0;');
+    Emit('#endif');
+    Emit('}');
+    Emit('');
+    Emit('static inline int32_t DelSafeSocketPoll(int32_t fd, int32_t events, int32_t timeout_ms) {');
+    Emit('    if (fd < 0) return -1;');
+    Emit('#ifdef _WIN32');
+    Emit('    fd_set rfds, wfds, efds;');
+    Emit('    FD_ZERO(&rfds); FD_ZERO(&wfds); FD_ZERO(&efds);');
+    Emit('    if (events & 1) FD_SET((SOCKET)fd, &rfds);');
+    Emit('    if (events & 2) FD_SET((SOCKET)fd, &wfds);');
+    Emit('    FD_SET((SOCKET)fd, &efds);');
+    Emit('    struct timeval tv;');
+    Emit('    struct timeval* ptv = NULL;');
+    Emit('    if (timeout_ms >= 0) { tv.tv_sec = timeout_ms / 1000; tv.tv_usec = (timeout_ms % 1000) * 1000; ptv = &tv; }');
+    Emit('    int rc = select(0, (events & 1) ? &rfds : NULL, (events & 2) ? &wfds : NULL, &efds, ptv);');
+    Emit('    if (rc < 0) return -1;');
+    Emit('    if (rc == 0) return 0;');
+    Emit('    int32_t out = 0;');
+    Emit('    if ((events & 1) && FD_ISSET((SOCKET)fd, &rfds)) out |= 1;');
+    Emit('    if ((events & 2) && FD_ISSET((SOCKET)fd, &wfds)) out |= 2;');
+    Emit('    if (FD_ISSET((SOCKET)fd, &efds)) out |= 4;');
+    Emit('    return out;');
+    Emit('#else');
+    Emit('    struct pollfd pfd;');
+    Emit('    pfd.fd = fd; pfd.events = 0; pfd.revents = 0;');
+    Emit('    if (events & 1) pfd.events |= POLLIN;');
+    Emit('    if (events & 2) pfd.events |= POLLOUT;');
+    Emit('    int rc = poll(&pfd, 1, timeout_ms);');
+    Emit('    if (rc < 0) return -1;');
+    Emit('    if (rc == 0) return 0;');
+    Emit('    int32_t out = 0;');
+    Emit('    if (pfd.revents & POLLIN) out |= 1;');
+    Emit('    if (pfd.revents & POLLOUT) out |= 2;');
+    Emit('    if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) out |= 4;');
+    Emit('    return out;');
+    Emit('#endif');
+    Emit('}');
+    Emit('');
+    Emit('static inline int32_t* DelSafeSocketPollMany(const int32_t* fds, const int32_t* events, int32_t timeout_ms) {');
+    Emit('    size_t n = DelSafeDynLen(fds);');
+    Emit('    size_t ne = DelSafeDynLen(events);');
+    Emit('    int32_t* res = (int32_t*)DelSafeDynSetLength(NULL, sizeof(int32_t), n);');
+    Emit('    if (!res || n == 0) return res;');
+    Emit('    for (size_t i = 0; i < n; i++) res[i] = 0;');
+    Emit('#ifdef _WIN32');
+    Emit('    size_t offset = 0;');
+    Emit('    while (offset < n) {');
+    Emit('        size_t chunk_end = offset + (size_t)FD_SETSIZE;');
+    Emit('        if (chunk_end > n) chunk_end = n;');
+    Emit('        fd_set rfds, wfds, efds;');
+    Emit('        FD_ZERO(&rfds); FD_ZERO(&wfds); FD_ZERO(&efds);');
+    Emit('        int has_r = 0, has_w = 0, has_e = 0;');
+    Emit('        for (size_t i = offset; i < chunk_end; i++) {');
+    Emit('            if (fds[i] >= 0) {');
+    Emit('                int32_t ev = (i < ne) ? events[i] : 0;');
+    Emit('                if (ev & 1) { FD_SET((SOCKET)fds[i], &rfds); has_r = 1; }');
+    Emit('                if (ev & 2) { FD_SET((SOCKET)fds[i], &wfds); has_w = 1; }');
+    Emit('                FD_SET((SOCKET)fds[i], &efds); has_e = 1;');
+    Emit('            }');
+    Emit('        }');
+    Emit('        if (has_r || has_w || has_e) {');
+    Emit('            int32_t c_timeout = (offset == 0) ? timeout_ms : 0;');
+    Emit('            struct timeval tv; struct timeval* ptv = NULL;');
+    Emit('            if (c_timeout >= 0) { tv.tv_sec = c_timeout / 1000; tv.tv_usec = (c_timeout % 1000) * 1000; ptv = &tv; }');
+    Emit('            int rc = select(0, has_r ? &rfds : NULL, has_w ? &wfds : NULL, &efds, ptv);');
+    Emit('            if (rc > 0) {');
+    Emit('                for (size_t i = offset; i < chunk_end; i++) {');
+    Emit('                    if (fds[i] >= 0) {');
+    Emit('                        int32_t out = 0;');
+    Emit('                        if (has_r && FD_ISSET((SOCKET)fds[i], &rfds)) out |= 1;');
+    Emit('                        if (has_w && FD_ISSET((SOCKET)fds[i], &wfds)) out |= 2;');
+    Emit('                        if (FD_ISSET((SOCKET)fds[i], &efds)) out |= 4;');
+    Emit('                        res[i] = out;');
+    Emit('                    }');
+    Emit('                }');
+    Emit('            }');
+    Emit('        }');
+    Emit('        offset = chunk_end;');
+    Emit('    }');
+    Emit('#else');
+    Emit('    struct pollfd* pfds = (struct pollfd*)calloc(n, sizeof(struct pollfd));');
+    Emit('    if (!pfds) return res;');
+    Emit('    for (size_t i = 0; i < n; i++) {');
+    Emit('        pfds[i].fd = fds[i];');
+    Emit('        int32_t ev = (i < ne) ? events[i] : 0;');
+    Emit('        if (ev & 1) pfds[i].events |= POLLIN;');
+    Emit('        if (ev & 2) pfds[i].events |= POLLOUT;');
+    Emit('    }');
+    Emit('    int rc = poll(pfds, (nfds_t)n, timeout_ms);');
+    Emit('    if (rc > 0) {');
+    Emit('        for (size_t i = 0; i < n; i++) {');
+    Emit('            int32_t out = 0;');
+    Emit('            if (pfds[i].revents & POLLIN) out |= 1;');
+    Emit('            if (pfds[i].revents & POLLOUT) out |= 2;');
+    Emit('            if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) out |= 4;');
+    Emit('            res[i] = out;');
+    Emit('        }');
+    Emit('    }');
+    Emit('    free(pfds);');
+    Emit('#endif');
+    Emit('    return res;');
+    Emit('}');
+    Emit('#endif // !__wasm__');
+    Emit('');
+  end;
+
+  if NeedSignal then
+  begin
+    Emit('// DelSafe Portable Shutdown Signal Helpers');
+    Emit('#if defined(__wasm__)');
+    Emit('static inline bool DelSafeSignalInstallShutdown(void) { return false; }');
+    Emit('static inline bool DelSafeSignalHasShutdown(void) { return false; }');
+    Emit('static inline int32_t DelSafeSignalLastCode(void) { return 0; }');
+    Emit('static inline void DelSafeSignalResetShutdown(void) {}');
+    Emit('static inline void DelSafeSignalTriggerShutdown(int32_t code) { (void)code; }');
+    Emit('#else');
+    Emit('#ifdef _WIN32');
+    Emit('static volatile LONG g_delsafe_sig_flag = 0;');
+    Emit('static volatile LONG g_delsafe_sig_code = 0;');
+    Emit('static BOOL WINAPI DelSafeConsoleCtrlHandler(DWORD ctrl_type) {');
+    Emit('    if (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT || ctrl_type == CTRL_CLOSE_EVENT || ctrl_type == CTRL_SHUTDOWN_EVENT) {');
+    Emit('        InterlockedExchange(&g_delsafe_sig_code, (ctrl_type == CTRL_C_EVENT) ? 2 : 15);');
+    Emit('        InterlockedExchange(&g_delsafe_sig_flag, 1);');
+    Emit('        return TRUE;');
+    Emit('    }');
+    Emit('    return FALSE;');
+    Emit('}');
+    Emit('static void DelSafeWinSigHandler(int sig) {');
+    Emit('    InterlockedExchange(&g_delsafe_sig_code, (LONG)sig);');
+    Emit('    InterlockedExchange(&g_delsafe_sig_flag, 1);');
+    Emit('}');
+    Emit('static inline bool DelSafeSignalInstallShutdown(void) {');
+    Emit('    signal(SIGINT, DelSafeWinSigHandler);');
+    Emit('    signal(SIGTERM, DelSafeWinSigHandler);');
+    Emit('    return SetConsoleCtrlHandler(DelSafeConsoleCtrlHandler, TRUE) != 0;');
+    Emit('}');
+    Emit('static inline bool DelSafeSignalHasShutdown(void) { return InterlockedCompareExchange(&g_delsafe_sig_flag, 0, 0) != 0; }');
+    Emit('static inline int32_t DelSafeSignalLastCode(void) { return (int32_t)InterlockedCompareExchange(&g_delsafe_sig_code, 0, 0); }');
+    Emit('static inline void DelSafeSignalResetShutdown(void) { InterlockedExchange(&g_delsafe_sig_flag, 0); InterlockedExchange(&g_delsafe_sig_code, 0); }');
+    Emit('static inline void DelSafeSignalTriggerShutdown(int32_t code) { InterlockedExchange(&g_delsafe_sig_code, (LONG)code); InterlockedExchange(&g_delsafe_sig_flag, 1); }');
+    Emit('#else');
+    Emit('static volatile sig_atomic_t g_delsafe_sig_flag = 0;');
+    Emit('static volatile sig_atomic_t g_delsafe_sig_code = 0;');
+    Emit('static void DelSafePosixSigHandler(int sig) {');
+    Emit('    g_delsafe_sig_code = (sig_atomic_t)sig;');
+    Emit('    g_delsafe_sig_flag = 1;');
+    Emit('}');
+    Emit('static inline bool DelSafeSignalInstallShutdown(void) {');
+    Emit('    signal(SIGINT, DelSafePosixSigHandler);');
+    Emit('    signal(SIGTERM, DelSafePosixSigHandler);');
+    Emit('    return true;');
+    Emit('}');
+    Emit('static inline bool DelSafeSignalHasShutdown(void) { return g_delsafe_sig_flag != 0; }');
+    Emit('static inline int32_t DelSafeSignalLastCode(void) { return (int32_t)g_delsafe_sig_code; }');
+    Emit('static inline void DelSafeSignalResetShutdown(void) { g_delsafe_sig_flag = 0; g_delsafe_sig_code = 0; }');
+    Emit('static inline void DelSafeSignalTriggerShutdown(int32_t code) { g_delsafe_sig_code = (sig_atomic_t)code; g_delsafe_sig_flag = 1; }');
+    Emit('#endif');
     Emit('#endif // !__wasm__');
     Emit('');
   end;

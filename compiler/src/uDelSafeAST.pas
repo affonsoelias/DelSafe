@@ -132,6 +132,7 @@ type
     CaptureNames: TStringList;
     CaptureTypes: TStringList;
     CaptureByRef: TStringList;
+    CaptureExprs: TFPList;
     constructor Create(ALine, ACol: Integer; ACallExpr: TASTExpr);
     destructor Destroy; override;
     function Dump(Indent: Integer = 0): string; override;
@@ -969,10 +970,17 @@ begin
   CaptureNames := TStringList.Create;
   CaptureTypes := TStringList.Create;
   CaptureByRef := TStringList.Create;
+  CaptureExprs := TFPList.Create;
 end;
 
 destructor TASTSpawnExpr.Destroy;
+var
+  I: Integer;
 begin
+  for I := 0 to CaptureExprs.Count - 1 do
+    if Assigned(CaptureExprs[I]) then
+      TASTExpr(CaptureExprs[I]).Free;
+  CaptureExprs.Free;
   CaptureByRef.Free;
   CaptureTypes.Free;
   CaptureNames.Free;
@@ -2491,6 +2499,11 @@ begin
     TASTSpawnExpr(Result).CaptureNames.AddStrings(TASTSpawnExpr(Node).CaptureNames);
     TASTSpawnExpr(Result).CaptureTypes.AddStrings(TASTSpawnExpr(Node).CaptureTypes);
     TASTSpawnExpr(Result).CaptureByRef.AddStrings(TASTSpawnExpr(Node).CaptureByRef);
+    for I := 0 to TASTSpawnExpr(Node).CaptureExprs.Count - 1 do
+      if Assigned(TASTSpawnExpr(Node).CaptureExprs[I]) then
+        TASTSpawnExpr(Result).CaptureExprs.Add(CloneASTNode(TASTNode(TASTSpawnExpr(Node).CaptureExprs[I])))
+      else
+        TASTSpawnExpr(Result).CaptureExprs.Add(nil);
     Exit;
   end
   else if Node is TASTCallArg then

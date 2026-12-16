@@ -405,6 +405,14 @@ begin
   FGlobalScope.Define(TSymbol.Create('SocketSendBytes', skFunction, 'Int32', 0, 0));
   FGlobalScope.Define(TSymbol.Create('SocketRecvBytes', skFunction, 'array of UInt8', 0, 0));
   FGlobalScope.Define(TSymbol.Create('SocketSendFile', skFunction, 'Int64', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SocketSetNonBlocking', skFunction, 'Bool', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SocketPoll', skFunction, 'Int32', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SocketPollMany', skFunction, 'array of Int32', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SignalInstallShutdown', skFunction, 'Bool', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SignalHasShutdown', skFunction, 'Bool', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SignalLastCode', skFunction, 'Int32', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SignalResetShutdown', skFunction, 'Void', 0, 0));
+  FGlobalScope.Define(TSymbol.Create('SignalTriggerShutdown', skFunction, 'Void', 0, 0));
 
   // OS Threading & Synchronization Primitives (Phase 53)
   FGlobalScope.Define(TSymbol.Create('__SyncAtomicNew', skFunction, 'Pointer', 0, 0));

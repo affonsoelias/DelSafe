@@ -1,0 +1,159 @@
+module phase86_zephyr_v030_fixes_test;
+
+import Net;
+import Signal;
+
+type
+    PasKwRecord = record
+        packed: Int32;
+        file: String;
+        label: Int32;
+        unit: Bool;
+        class: Int32;
+    end record;
+
+    ResponseBuilder = record
+        status: Int32;
+        body: String;
+    end record;
+
+    WorkerCfg = record
+        port: Int32;
+        tag: String;
+    end record;
+
+    NonSendHolder = record
+        raw_ptr: ^Int32;
+        cfg: WorkerCfg;
+    end record;
+
+function UsePasKw(packed: Int32; file: String; label: Int32) return Int32 is
+var
+    unit: Int32 := packed + label;
+    class: Int32 := 0;
+    object: Int32 := 0;
+begin
+    for object := 1 to 3 do
+        class := class + object;
+    end for;
+    if Length(borrow file) > 0 then
+        unit := unit + class;
+    end if;
+    return unit;
+end UsePasKw;
+
+impl ResponseBuilder
+    function Sse(self; borrow ev: String) return ResponseBuilder is
+    begin
+        return ResponseBuilder(self.status, "METHOD:" + ev);
+    end Sse;
+end impl;
+
+function Status(code: Int32) return ResponseBuilder is
+begin
+    return ResponseBuilder(code, "");
+end Status;
+
+function Sse(borrow ev: String) return String is
+begin
+    return "FREE:" + ev;
+end Sse;
+
+function RunWorker(cfg: WorkerCfg) return Int32 is
+begin
+    return cfg.port + Length(borrow cfg.tag);
+end RunWorker;
+
+program Main;
+var
+    kw: PasKwRecord;
+    kw_sum: Int32;
+    rb: ResponseBuilder;
+    free_sse: String;
+    holder: NonSendHolder;
+    task_res: Task<Int32>;
+    worker_val: Int32;
+    srv_res: Result<Net.Socket, Net.NetError>;
+    cli_res: Result<Net.Socket, Net.NetError>;
+    acc_res: Result<Net.Socket, Net.NetError>;
+    srv: Net.Socket;
+    cli: Net.Socket;
+    acc: Net.Socket;
+    nb_ok: Bool;
+    srv_ev: Int32;
+    fds: array of Int32;
+    evs: array of Int32;
+    rev: array of Int32;
+    sent_res: Result<Int32, Net.NetError>;
+    recv_res: Result<String, Net.NetError>;
+    sig_ok: Bool;
+begin
+    // 1. Pascal-exclusive reserved words as fields, locals, params, and loop vars
+    kw := PasKwRecord(10, "ok", 5, true, 7);
+    kw_sum := UsePasKw(kw.packed, kw.file, kw.label) + kw.class;
+    Assert(kw.unit, "kw.unit expected true");
+    Assert(kw_sum = 28, "UsePasKw sum expected 28");
+
+    // 2. Method Sse on impl ResponseBuilder coexisting with module function Sse
+    rb := Status(200).Sse("ping");
+    free_sse := Sse("pong");
+    Assert(rb.status = 200, "rb.status expected 200");
+    Assert(rb.body = "METHOD:ping", "method Sse mismatch");
+    Assert(free_sse = "FREE:pong", "free Sse mismatch");
+
+    // 3. Field-granular spawn capture on Send-safe field inside non-Send record
+    holder := NonSendHolder(nil, WorkerCfg(8080, "zephyr"));
+    task_res := spawn RunWorker(holder.cfg);
+    worker_val := await task_res;
+    Assert(worker_val = 8086, "field-granular spawn result expected 8086");
+
+    // 4. Non-blocking mode + SocketPollReady + SocketPollFds on loopback
+    srv_res := Net.Listen(19847, 4);
+    Assert(srv_res.is_ok, "Net.Listen failed");
+    srv := srv_res.value;
+
+    cli_res := Net.ConnectTo("127.0.0.1", 19847);
+    Assert(cli_res.is_ok, "Net.ConnectTo failed");
+    cli := cli_res.value;
+
+    srv_ev := Net.SocketPollReady(borrow srv, Net.POLL_READ, 1000);
+    Assert((srv_ev and Net.POLL_READ) <> 0, "listening socket should be readable");
+
+    acc_res := Net.Accept(borrow srv);
+    Assert(acc_res.is_ok, "Net.Accept failed");
+    acc := acc_res.value;
+
+    nb_ok := Net.SocketSetNonBlockingMode(borrow acc, true);
+    Assert(nb_ok, "SocketSetNonBlockingMode failed");
+
+    sent_res := Net.SendText(borrow cli, "POLL_PING");
+    Assert(sent_res.is_ok, "SendText failed");
+
+    fds := [acc.fd, cli.fd];
+    evs := [Net.POLL_READ, Net.POLL_WRITE];
+    rev := Net.SocketPollFds(borrow fds, borrow evs, 1000);
+    Assert(Int32(Length(borrow rev)) = 2, "SocketPollFds len mismatch");
+    Assert((rev[0] and Net.POLL_READ) <> 0, "accepted socket should be readable");
+    Assert((rev[1] and Net.POLL_WRITE) <> 0, "client socket should be writable");
+
+    recv_res := Net.RecvText(borrow acc, 64);
+    Assert(recv_res.is_ok, "RecvText failed");
+    Assert(recv_res.value = "POLL_PING", "RecvText payload mismatch");
+
+    Net.CloseSocket(mut borrow acc);
+    Net.CloseSocket(mut borrow cli);
+    Net.CloseSocket(mut borrow srv);
+
+    // 5. Portable shutdown signal intrinsics & std/signal
+    sig_ok := Signal.InstallShutdownHook();
+    Assert(sig_ok, "InstallShutdownHook failed");
+    Assert(not Signal.ShutdownRequested(), "unexpected initial shutdown flag");
+    Signal.TriggerShutdown(Signal.SIG_TERM);
+    Assert(Signal.ShutdownRequested(), "shutdown flag should be set after trigger");
+    Assert(Signal.LastShutdownSignal() = 15, "LastShutdownSignal expected 15");
+    Signal.ResetShutdownFlag();
+    Assert(not Signal.ShutdownRequested(), "shutdown flag should clear after reset");
+    Assert(Signal.LastShutdownSignal() = 0, "LastShutdownSignal expected 0 after reset");
+
+    PrintLn("PHASE86_ZEPHYR_V030_FIXES_OK");
+end phase86_zephyr_v030_fixes_test.

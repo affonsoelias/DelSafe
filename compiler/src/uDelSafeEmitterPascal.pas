@@ -293,6 +293,25 @@ Type
 
       Implementation
 
+      Function EscapePasIdent(Const AName: String): String;
+      Var
+        Lo: String;
+      Begin
+        If AName = '' Then Exit('');
+        If AName[1] = '&' Then Exit(AName);
+        Lo := LowerCase(AName);
+        If (Lo = 'packed') Or (Lo = 'unit') Or (Lo = 'uses') Or (Lo = 'label') Or
+           (Lo = 'file') Or (Lo = 'object') Or (Lo = 'class') Or (Lo = 'constructor') Or
+           (Lo = 'destructor') Or (Lo = 'property') Or (Lo = 'inherited') Or
+           (Lo = 'exports') Or (Lo = 'library') Or (Lo = 'goto') Or (Lo = 'with') Or
+           (Lo = 'threadvar') Or (Lo = 'resourcestring') Or (Lo = 'inline') Or
+           (Lo = 'operator') Or (Lo = 'finalization') Or (Lo = 'initialization') Or
+           (Lo = 'absolute') Then
+          Result := '&' + AName
+        Else
+          Result := AName;
+      End;
+
       constructor TDelSafeEmitterPascal.Create;
       Begin
         inherited Create;
@@ -4624,6 +4643,8 @@ Begin
   If (Call.Callee = 'ReadFileBytes') Or (Call.Callee = 'SocketRecvBytes') Or
      (Call.Callee = 'OsRandomBytes') Then
     Exit('array of UInt8');
+  If (Call.Callee = 'SocketPollMany') Then
+    Exit('array of Int32');
   If SameText(Call.Callee, 'TryStrToInt') Then Exit('Option<Int32>');
   If SameText(Call.Callee, 'TryStrToFloat') Then Exit('Option<Float64>');
   If SameText(Call.Callee, 'NewChannel') And (Call.GenericArgs.Count = 1) Then
@@ -4710,6 +4731,7 @@ Begin
      Callee = 'SocketConnect') Or
      (Call.Callee = 'SocketSend') Or (Call.Callee = 'SocketSendHex') Or
      (Call.Callee = 'SocketSendBytes') Or (Call.Callee = 'ByteAt') Or
+     (Call.Callee = 'SocketPoll') Or (Call.Callee = 'SignalLastCode') Or
      (Call.Callee = 'ParamCount') Or (Call.Callee = 'GetLocalUtcOffsetSeconds') Then Exit('Int32');
   If SameText(Call.Callee, 'sin') Or SameText(Call.Callee, 'cos') Or SameText(
      Call.Callee, 'tan') Or
@@ -4733,6 +4755,8 @@ Begin
      (Call.Callee = 'WriteFileBytes') Or (Call.Callee = 'CreateDir') Or
      (Call.Callee = 'RemoveDir') Or (Call.Callee = 'DeleteFile') Or
      (Call.Callee = 'DirExists') Or (Call.Callee = 'SocketSetTimeout') Or
+     (Call.Callee = 'SocketSetNonBlocking') Or (Call.Callee = 'SignalInstallShutdown') Or
+     (Call.Callee = 'SignalHasShutdown') Or
      SameText(Call.Callee, 'SetEnv') Or SameText(Call.Callee, 'HasEnv') Or
      SameText(Call.Callee, 'UnsetEnv') Or SameText(Call.Callee, 'SetCwd') Or
      SameText(Call.Callee, 'CopyFile') Or
@@ -4744,6 +4768,7 @@ Begin
      SameText(Call.Callee, 'Insert') Or
      SameText(Call.Callee, 'Inc') Or SameText(Call.Callee, 'Dec') Or SameText(
      Call.Callee, 'Remove') Or
+     (Call.Callee = 'SignalResetShutdown') Or (Call.Callee = 'SignalTriggerShutdown') Or
      SameText(Call.Callee, 'Print') Or (Call.Callee = 'SocketClose') Or (Call.
      Callee = 'Assert') Or (Call.Callee = 'SleepMs') Then Exit('Void');
   If SameText(Call.Callee, 'PtrFromAddr') And (Call.GenericArgs.Count = 1) Then
@@ -5095,7 +5120,7 @@ Begin
                  Result := Enm.Name + '_' + VarN.Name;
              End
       Else
-        Result := Id.Name;
+        Result := EscapePasIdent(Id.Name);
       Exit;
     End;
 
@@ -5104,7 +5129,7 @@ Begin
       Acc := TASTMemberAccessExpr(Expr);
       If (Acc.Target is TASTIdentifierExpr) And IsModulePrefixName(
          TASTIdentifierExpr(Acc.Target).Name) Then
-        Exit(Acc.Member);
+        Exit(EscapePasIdent(Acc.Member));
       TargetStr := EmitExpr(Acc.Target);
       TargetT := ResolveAliasType(GetExprTypeName(Acc.Target));
       // Case Enum.Variant or Alias.Enum.Variant
@@ -5171,14 +5196,14 @@ Begin
                If Acc.Member = 'value' Then
                  Result := TargetStr + '^'
                Else
-                 Result := TargetStr + '^.' + Acc.Member;
+                 Result := TargetStr + '^.' + EscapePasIdent(Acc.Member);
              End
       Else
         Begin
           If Acc.Member = 'value' Then
             Result := TargetStr
           Else
-            Result := TargetStr + '.' + Acc.Member;
+            Result := TargetStr + '.' + EscapePasIdent(Acc.Member);
         End;
       Exit;
     End;
@@ -5440,7 +5465,10 @@ Begin
       For I := 0 To TASTSpawnExpr(Expr).CaptureNames.Count - 1 Do
         Begin
           If I > 0 Then ArgsStr := ArgsStr + ', ';
-          ArgsStr := ArgsStr + TASTSpawnExpr(Expr).CaptureNames[I];
+          If (I < TASTSpawnExpr(Expr).CaptureExprs.Count) And Assigned(TASTSpawnExpr(Expr).CaptureExprs[I]) Then
+            ArgsStr := ArgsStr + EmitExpr(TASTExpr(TASTSpawnExpr(Expr).CaptureExprs[I]))
+          Else
+            ArgsStr := ArgsStr + EscapePasIdent(TASTSpawnExpr(Expr).CaptureNames[I]);
         End;
       Result := Format('__delsafe_spawn_%d(%s)', [TASTSpawnExpr(Expr).SpawnId,
                 ArgsStr]);
@@ -6909,6 +6937,54 @@ Begin
           Exit;
         End;
 
+      If Call.Callee = 'SocketSetNonBlocking' Then
+        Begin
+          Result := 'DelSafeSocketSetNonBlocking(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ')';
+          Exit;
+        End;
+
+      If Call.Callee = 'SocketPoll' Then
+        Begin
+          Result := 'DelSafeSocketPoll(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[2]).Expr) + ')';
+          Exit;
+        End;
+
+      If Call.Callee = 'SocketPollMany' Then
+        Begin
+          Result := 'DelSafeSocketPollMany(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[1]).Expr) + ', ' + EmitExpr(TASTCallArg(Call.Args[2]).Expr) + ')';
+          Exit;
+        End;
+
+      If Call.Callee = 'SignalInstallShutdown' Then
+        Begin
+          Result := 'DelSafeSignalInstallShutdown()';
+          Exit;
+        End;
+
+      If Call.Callee = 'SignalHasShutdown' Then
+        Begin
+          Result := 'DelSafeSignalHasShutdown()';
+          Exit;
+        End;
+
+      If Call.Callee = 'SignalLastCode' Then
+        Begin
+          Result := 'DelSafeSignalLastCode()';
+          Exit;
+        End;
+
+      If Call.Callee = 'SignalResetShutdown' Then
+        Begin
+          Result := 'DelSafeSignalResetShutdown()';
+          Exit;
+        End;
+
+      If Call.Callee = 'SignalTriggerShutdown' Then
+        Begin
+          Result := 'DelSafeSignalTriggerShutdown(' + EmitExpr(TASTCallArg(Call.Args[0]).Expr) + ')';
+          Exit;
+        End;
+
       If Call.Callee = '__SyncAtomicNew' Then
         Begin
           Result := 'DelSafeSyncAtomicNew(' + EmitExpr(TASTCallArg(Call.Args[0]).
@@ -7688,26 +7764,26 @@ Begin
           If Assigned(VD.InitialExpr) Then
             Begin
               If VD.InitialExpr is TASTMapLiteralExpr Then
-                EmitMapLiteralAssign(VD.Name, VD.TypeName, TASTMapLiteralExpr(VD
+                EmitMapLiteralAssign(EscapePasIdent(VD.Name), VD.TypeName, TASTMapLiteralExpr(VD
                                      .InitialExpr))
               Else If (VD.InitialExpr is TASTSetLiteralExpr) And (Not IsSetType(
                       VD.TypeName)) Then
-                     EmitArrayLiteralAssign(VD.Name, VD.TypeName,
+                     EmitArrayLiteralAssign(EscapePasIdent(VD.Name), VD.TypeName,
                                             TASTSetLiteralExpr(VD.InitialExpr))
               Else If IsDefaultCallExpr(VD.InitialExpr) And
                       (Pos('array[', LowerCase(ResolveAliasType(VD.TypeName))) = 1) Then
-                     Emit(Format('FillChar(%s, SizeOf(%s), 0);', [VD.Name, VD.Name]))
+                     Emit(Format('FillChar(%s, SizeOf(%s), 0);', [EscapePasIdent(VD.Name), EscapePasIdent(VD.Name)]))
               Else
-                Emit(Format('%s := %s;', [VD.Name, EmitExpr(VD.InitialExpr)]));
+                Emit(Format('%s := %s;', [EscapePasIdent(VD.Name), EmitExpr(VD.InitialExpr)]));
             End
           Else If (Pos('Box<', ResolveAliasType(VD.TypeName)) = 1) Or (Pos('^',
                   VD.TypeName) = 1) Or SameText(VD.TypeName, 'Pointer') Then
-                 Emit(Format('%s := nil;', [VD.Name]))
+                 Emit(Format('%s := nil;', [EscapePasIdent(VD.Name)]))
           Else If IsMapType(VD.TypeName, KeyT, ValT) Then
-                 Emit(Format('%s.count := 0; SetLength(%s.entries, 0);', [VD.
-                      Name, VD.Name]));
+                 Emit(Format('%s.count := 0; SetLength(%s.entries, 0);', [EscapePasIdent(VD.
+                      Name), EscapePasIdent(VD.Name)]));
           If Not VD.SkipAutoDrop Then
-            RegisterRaiiVar(VD.Name, VD.TypeName, FCurrentScopeList);
+            RegisterRaiiVar(EscapePasIdent(VD.Name), VD.TypeName, FCurrentScopeList);
         End;
     End
   Else If Stmt is TASTAssignStmt Then
@@ -7802,10 +7878,10 @@ Begin
                ;
                Emit('begin');
                IncIndent;
-               Emit(Format('%s := %s.entries[%s].key;', [ForStmt.VarName,
+               Emit(Format('%s := %s.entries[%s].key;', [EscapePasIdent(ForStmt.VarName),
                     ExprStr, IdxVar]));
                If ForStmt.ValVarName <> '' Then
-                 Emit(Format('%s := %s.entries[%s].val;', [ForStmt.ValVarName,
+                 Emit(Format('%s := %s.entries[%s].val;', [EscapePasIdent(ForStmt.ValVarName),
                       ExprStr, IdxVar]));
                EmitStmtList(ForStmt.Body, True);
                DecIndent;
@@ -7821,7 +7897,7 @@ Begin
                Emit('begin');
                IncIndent;
                Emit(Format('%s := PDelSafeSpanElem_%s(PtrUInt(%s.ptr) + %s * SizeOf(%s))^;',
-                 [ForStmt.VarName, RegisterSpanType(ResolveAliasType(GetExprTypeName(ForStmt.CollectionExpr))),
+                 [EscapePasIdent(ForStmt.VarName), RegisterSpanType(ResolveAliasType(GetExprTypeName(ForStmt.CollectionExpr))),
                   ExprStr, IdxVar, EmitTypeRef(ElemT)]));
                EmitStmtList(ForStmt.Body, True);
                DecIndent;
@@ -7830,14 +7906,14 @@ Begin
            Else
              Begin
                If Assigned(ForStmt.CollectionExpr) Then
-                 Emit(Format('for %s in %s do', [ForStmt.VarName, EmitExpr(
+                 Emit(Format('for %s in %s do', [EscapePasIdent(ForStmt.VarName), EmitExpr(
                       ForStmt.CollectionExpr)]))
                Else If ForStmt.IsDownTo Then
-                      Emit(Format('for %s := %s downto %s do', [ForStmt.VarName,
+                      Emit(Format('for %s := %s downto %s do', [EscapePasIdent(ForStmt.VarName),
                            EmitExpr(ForStmt.StartExpr), EmitExpr(ForStmt.EndExpr
                       )]))
                Else
-                 Emit(Format('for %s := %s to %s do', [ForStmt.VarName, EmitExpr
+                 Emit(Format('for %s := %s to %s do', [EscapePasIdent(ForStmt.VarName), EmitExpr
                       (ForStmt.StartExpr), EmitExpr(ForStmt.EndExpr)]));
                Emit('begin');
                IncIndent;
@@ -8118,7 +8194,7 @@ Begin
         End;
       Emit(Format('{$PUSH}{$CODEALIGN VARMIN=%d}{$CODEALIGN VARMAX=%d}', [VarDecl.AlignBytes, VarDecl.AlignBytes]));
     End;
-  Emit(Format('%s: %s;', [VarDecl.Name, EmitTypeRef(VarDecl.TypeName)]));
+  Emit(Format('%s: %s;', [EscapePasIdent(VarDecl.Name), EmitTypeRef(VarDecl.TypeName)]));
   If VarDecl.AlignBytes > 0 Then
     Emit('{$POP}');
 End;
@@ -8148,7 +8224,7 @@ Begin
       For I := 0 To Rec.Fields.Count - 1 Do
         Begin
           Field := TASTRecordField(Rec.Fields[I]);
-          Emit(Format('%d: (%s: %s);', [I, Field.Name, EmitTypeRef(Field.TypeName)]));
+          Emit(Format('%d: (%s: %s);', [I, EscapePasIdent(Field.Name), EmitTypeRef(Field.TypeName)]));
         End;
       DecIndent;
     End
@@ -8159,17 +8235,17 @@ Begin
         If Rec.IsPacked And Rec.HasBitfields And (Field.BitWidth > 0) Then
           Begin
             If SameText(ResolveAliasType(Field.TypeName), 'Bool') Then
-              Emit(Format('%s: Boolean;', [Field.Name]))
+              Emit(Format('%s: Boolean;', [EscapePasIdent(Field.Name)]))
             Else If Field.BitWidth = 64 Then
-                   Emit(Format('%s: QWord;', [Field.Name]))
+                   Emit(Format('%s: QWord;', [EscapePasIdent(Field.Name)]))
             Else
               Begin
                 Mask := (QWord(1) shl Field.BitWidth) - 1;
-                Emit(Format('%s: 0..$%s;', [Field.Name, IntToHex(Mask, 1)]));
+                Emit(Format('%s: 0..$%s;', [EscapePasIdent(Field.Name), IntToHex(Mask, 1)]));
               End;
           End
         Else
-          Emit(Format('%s: %s;', [Field.Name, EmitTypeRef(Field.TypeName)]));
+          Emit(Format('%s: %s;', [EscapePasIdent(Field.Name), EmitTypeRef(Field.TypeName)]));
       End;
   DecIndent;
   Emit('end;');
@@ -8214,7 +8290,7 @@ Begin
   For I := 0 To Rec.Fields.Count - 1 Do
     Begin
       Field := TASTRecordField(Rec.Fields[I]);
-      Emit(Format('Result.%s := A_%s;', [Field.Name, Field.Name]));
+      Emit(Format('Result.%s := A_%s;', [EscapePasIdent(Field.Name), Field.Name]));
     End;
   DecIndent;
   Emit('end;');
@@ -8458,7 +8534,7 @@ Begin
           End;
           ParamType := EmitTypeRef(Param.TypeName);
           If SameText(Param.TypeName, 'String') Then ParamType := 'PChar';
-          ParamListStr := ParamListStr + Format('%s%s: %s', [ModStr, Param.Name,
+          ParamListStr := ParamListStr + Format('%s%s: %s', [ModStr, EscapePasIdent(Param.Name),
                           ParamType]);
           If I < Func.Params.Count - 1 Then
             ParamListStr := ParamListStr + '; ';
@@ -8497,7 +8573,7 @@ Begin
         Else
           ModStr := 'const ';
       End;
-      ParamListStr := ParamListStr + Format('%s%s: %s', [ModStr, Param.Name,
+      ParamListStr := ParamListStr + Format('%s%s: %s', [ModStr, EscapePasIdent(Param.Name),
                       EmitTypeRef(Param.TypeName)]);
       If I < Func.Params.Count - 1 Then
         ParamListStr := ParamListStr + '; ';
@@ -8596,11 +8672,11 @@ Begin
         For I := 0 To Func.LocalVars.Count - 1 Do
           Begin
             VarDecl := TASTVarDecl(Func.LocalVars[I]);
-            Emit(Format('%s: %s;', [VarDecl.Name, EmitTypeRef(VarDecl.TypeName)]
+            Emit(Format('%s: %s;', [EscapePasIdent(VarDecl.Name), EmitTypeRef(VarDecl.TypeName)]
             ));
           End;
         For I := 0 To AutoNames.Count - 1 Do
-          Emit(Format('%s: %s;', [AutoNames[I], AutoTypes[I]]));
+          Emit(Format('%s: %s;', [EscapePasIdent(AutoNames[I]), AutoTypes[I]]));
         DecIndent;
       End;
   Finally
@@ -8618,29 +8694,29 @@ For I := 0 To Func.LocalVars.Count - 1 Do
     If Assigned(VarDecl.InitialExpr) Then
       Begin
         If VarDecl.InitialExpr is TASTMapLiteralExpr Then
-          EmitMapLiteralAssign(VarDecl.Name, VarDecl.TypeName,
+          EmitMapLiteralAssign(EscapePasIdent(VarDecl.Name), VarDecl.TypeName,
                                TASTMapLiteralExpr(VarDecl.InitialExpr))
         Else If (VarDecl.InitialExpr is TASTSetLiteralExpr) And (Not IsSetType(
                 VarDecl.TypeName)) Then
-               EmitArrayLiteralAssign(VarDecl.Name, VarDecl.TypeName,
+               EmitArrayLiteralAssign(EscapePasIdent(VarDecl.Name), VarDecl.TypeName,
                                       TASTSetLiteralExpr(VarDecl.InitialExpr))
         Else If IsDefaultCallExpr(VarDecl.InitialExpr) And
                 (Pos('array[', LowerCase(ResolveAliasType(VarDecl.TypeName))) = 1) Then
-               Emit(Format('FillChar(%s, SizeOf(%s), 0);', [VarDecl.Name, VarDecl.Name]))
+               Emit(Format('FillChar(%s, SizeOf(%s), 0);', [EscapePasIdent(VarDecl.Name), EscapePasIdent(VarDecl.Name)]))
         Else
-          Emit(Format('%s := %s;', [VarDecl.Name, EmitExpr(VarDecl.InitialExpr)]
+          Emit(Format('%s := %s;', [EscapePasIdent(VarDecl.Name), EmitExpr(VarDecl.InitialExpr)]
           ));
       End
     Else If (Pos('Box<', ResolveAliasType(VarDecl.TypeName)) = 1) Or (Pos('^',
             VarDecl.TypeName) = 1) Or SameText(VarDecl.TypeName, 'Pointer') Or
             SameText(VarDecl.TypeName, 'CStr') Or
             (Pos('cfn(', ResolveAliasType(VarDecl.TypeName)) = 1) Then
-           Emit(Format('%s := nil;', [VarDecl.Name]))
+           Emit(Format('%s := nil;', [EscapePasIdent(VarDecl.Name)]))
     Else If IsSpanType(ResolveAliasType(VarDecl.TypeName), ValT) Or IsUnionType(VarDecl.TypeName) Then
-           Emit(Format('%s := Default(%s);', [VarDecl.Name, EmitTypeRef(VarDecl.TypeName)]))
+           Emit(Format('%s := Default(%s);', [EscapePasIdent(VarDecl.Name), EmitTypeRef(VarDecl.TypeName)]))
     Else If IsMapType(VarDecl.TypeName, KeyT, ValT) Then
-           Emit(Format('%s.count := 0; SetLength(%s.entries, 0);', [VarDecl.Name
-                , VarDecl.Name]));
+           Emit(Format('%s.count := 0; SetLength(%s.entries, 0);', [EscapePasIdent(VarDecl.Name)
+                , EscapePasIdent(VarDecl.Name)]));
   End;
 
 // Runtime require contract checks (Asserts)
@@ -8740,11 +8816,11 @@ Begin
         For I := 0 To Prog.LocalVars.Count - 1 Do
           Begin
             VarDecl := TASTVarDecl(Prog.LocalVars[I]);
-            Emit(Format('%s: %s;', [VarDecl.Name, EmitTypeRef(VarDecl.TypeName)]
+            Emit(Format('%s: %s;', [EscapePasIdent(VarDecl.Name), EmitTypeRef(VarDecl.TypeName)]
             ));
           End;
         For I := 0 To AutoNames.Count - 1 Do
-          Emit(Format('%s: %s;', [AutoNames[I], AutoTypes[I]]));
+          Emit(Format('%s: %s;', [EscapePasIdent(AutoNames[I]), AutoTypes[I]]));
         DecIndent;
       End;
   Finally
@@ -8775,27 +8851,27 @@ If Assigned(FModule) Then
         If Assigned(VarDecl.InitialExpr) Then
           Begin
             If VarDecl.InitialExpr is TASTMapLiteralExpr Then
-              EmitMapLiteralAssign(VarDecl.Name, VarDecl.TypeName,
+              EmitMapLiteralAssign(EscapePasIdent(VarDecl.Name), VarDecl.TypeName,
                                    TASTMapLiteralExpr(VarDecl.InitialExpr))
             Else If (VarDecl.InitialExpr is TASTSetLiteralExpr) And (Not
                     IsSetType(VarDecl.TypeName)) Then
-                   EmitArrayLiteralAssign(VarDecl.Name, VarDecl.TypeName,
+                   EmitArrayLiteralAssign(EscapePasIdent(VarDecl.Name), VarDecl.TypeName,
                                           TASTSetLiteralExpr(VarDecl.InitialExpr
                    ))
             Else If IsDefaultCallExpr(VarDecl.InitialExpr) And
                     (Pos('array[', LowerCase(ResolveAliasType(VarDecl.TypeName))) = 1) Then
-                   Emit(Format('FillChar(%s, SizeOf(%s), 0);', [VarDecl.Name, VarDecl.Name]))
+                   Emit(Format('FillChar(%s, SizeOf(%s), 0);', [EscapePasIdent(VarDecl.Name), EscapePasIdent(VarDecl.Name)]))
             Else
-              Emit(Format('%s := %s;', [VarDecl.Name, EmitExpr(VarDecl.
+              Emit(Format('%s := %s;', [EscapePasIdent(VarDecl.Name), EmitExpr(VarDecl.
                    InitialExpr)]));
           End
         Else If (Pos('Box<', ResolveAliasType(VarDecl.TypeName)) = 1) Or (Pos(
                 '^', VarDecl.TypeName) = 1) Or SameText(VarDecl.TypeName,
                 'Pointer') Then
-               Emit(Format('%s := nil;', [VarDecl.Name]))
+               Emit(Format('%s := nil;', [EscapePasIdent(VarDecl.Name)]))
         Else If IsMapType(VarDecl.TypeName, KeyT, ValT) Then
-               Emit(Format('%s.count := 0; SetLength(%s.entries, 0);', [VarDecl.
-                    Name, VarDecl.Name]));
+               Emit(Format('%s.count := 0; SetLength(%s.entries, 0);', [EscapePasIdent(VarDecl.
+                    Name), EscapePasIdent(VarDecl.Name)]));
       End;
     For I := 0 To FModule.InitProcs.Count - 1 Do
       Emit(Format('%s;', [FModule.InitProcs[I]]));
@@ -8807,29 +8883,29 @@ For I := 0 To Prog.LocalVars.Count - 1 Do
     If Assigned(VarDecl.InitialExpr) Then
       Begin
         If VarDecl.InitialExpr is TASTMapLiteralExpr Then
-          EmitMapLiteralAssign(VarDecl.Name, VarDecl.TypeName,
+          EmitMapLiteralAssign(EscapePasIdent(VarDecl.Name), VarDecl.TypeName,
                                TASTMapLiteralExpr(VarDecl.InitialExpr))
         Else If (VarDecl.InitialExpr is TASTSetLiteralExpr) And (Not IsSetType(
                 VarDecl.TypeName)) Then
-               EmitArrayLiteralAssign(VarDecl.Name, VarDecl.TypeName,
+               EmitArrayLiteralAssign(EscapePasIdent(VarDecl.Name), VarDecl.TypeName,
                                       TASTSetLiteralExpr(VarDecl.InitialExpr))
         Else If IsDefaultCallExpr(VarDecl.InitialExpr) And
                 (Pos('array[', LowerCase(ResolveAliasType(VarDecl.TypeName))) = 1) Then
-               Emit(Format('FillChar(%s, SizeOf(%s), 0);', [VarDecl.Name, VarDecl.Name]))
+               Emit(Format('FillChar(%s, SizeOf(%s), 0);', [EscapePasIdent(VarDecl.Name), EscapePasIdent(VarDecl.Name)]))
         Else
-          Emit(Format('%s := %s;', [VarDecl.Name, EmitExpr(VarDecl.InitialExpr)]
+          Emit(Format('%s := %s;', [EscapePasIdent(VarDecl.Name), EmitExpr(VarDecl.InitialExpr)]
           ));
       End
     Else If (Pos('Box<', ResolveAliasType(VarDecl.TypeName)) = 1) Or (Pos('^',
             VarDecl.TypeName) = 1) Or SameText(VarDecl.TypeName, 'Pointer') Or
             SameText(VarDecl.TypeName, 'CStr') Or
             (Pos('cfn(', ResolveAliasType(VarDecl.TypeName)) = 1) Then
-           Emit(Format('%s := nil;', [VarDecl.Name]))
+           Emit(Format('%s := nil;', [EscapePasIdent(VarDecl.Name)]))
     Else If IsSpanType(ResolveAliasType(VarDecl.TypeName), ValT) Or IsUnionType(VarDecl.TypeName) Then
-           Emit(Format('%s := Default(%s);', [VarDecl.Name, EmitTypeRef(VarDecl.TypeName)]))
+           Emit(Format('%s := Default(%s);', [EscapePasIdent(VarDecl.Name), EmitTypeRef(VarDecl.TypeName)]))
     Else If IsMapType(VarDecl.TypeName, KeyT, ValT) Then
-           Emit(Format('%s.count := 0; SetLength(%s.entries, 0);', [VarDecl.Name
-                , VarDecl.Name]));
+           Emit(Format('%s.count := 0; SetLength(%s.entries, 0);', [EscapePasIdent(VarDecl.Name)
+                , EscapePasIdent(VarDecl.Name)]));
   End;
 
 If Assigned(FModule) And (FModule.FiniProcs.Count > 0) Then
@@ -8943,7 +9019,7 @@ Begin
           End;
           ParamType := EmitTypeRef(Param.TypeName);
           If SameText(Param.TypeName, 'String') Then ParamType := 'PChar';
-          ParamListStr := ParamListStr + Format('%s%s: %s', [ModStr, Param.Name,
+          ParamListStr := ParamListStr + Format('%s%s: %s', [ModStr, EscapePasIdent(Param.Name),
                           ParamType]);
           If J < Func.Params.Count - 1 Then
             ParamListStr := ParamListStr + '; ';
@@ -8976,7 +9052,7 @@ Begin
         Else
           ModStr := 'const ';
       End;
-      ParamListStr := ParamListStr + Format('%s%s: %s', [ModStr, Param.Name,
+      ParamListStr := ParamListStr + Format('%s%s: %s', [ModStr, EscapePasIdent(Param.Name),
                       EmitTypeRef(Param.TypeName)]);
       If J < Func.Params.Count - 1 Then
         ParamListStr := ParamListStr + '; ';
@@ -9051,7 +9127,8 @@ Begin
              (Pos('DelSafeSocketSendBytes', RefText) > 0) Or
              (Pos('DelSafeSocketRecvBytes', RefText) > 0) Or
              (Pos('DelSafeOsRandomBytes', RefText) > 0) Or
-             (Pos('DelSafeExecProcess', RefText) > 0));
+             (Pos('DelSafeExecProcess', RefText) > 0) Or
+             (Pos('DelSafeSocketPollMany', RefText) > 0));
   NeedResult := (Not SkipCoreRuntime) And ((Pos('TDelSafeResult', RefText) > 0)
                 Or (Pos('TResultDoubleError', RefText) > 0) Or
                 (Pos('DelSafeOk(', RefText) > 0) Or (Pos('DelSafeErr(', RefText) >
@@ -9200,7 +9277,7 @@ Procedure TDelSafeEmitterPascal.EmitRuntimeHelpersInterface(Const RefText: Strin
 );
 
 Var 
-  NeedResult, NeedOption, NeedFileIO, NeedJson, NeedSockets, NeedSync,
+  NeedResult, NeedOption, NeedFileIO, NeedJson, NeedSockets, NeedSync, NeedSignal,
   EmittedAny: Boolean;
 Begin
   EmittedAny := False;
@@ -9223,6 +9300,7 @@ Begin
                 (Pos('DelSafeWriteFileBytes', RefText) > 0);
   NeedJson := (Pos('DelSafeJson', RefText) > 0);
   NeedSockets := (Pos('DelSafeSocket', RefText) > 0);
+  NeedSignal := (Pos('DelSafeSignal', RefText) > 0);
 
   If NeedResult Then
     Begin
@@ -9650,6 +9728,18 @@ Begin
       Emit('function DelSafeSocketSendBytes(Fd: LongInt; const AData: TDelSafeDyn_UInt8): LongInt;');
       Emit('function DelSafeSocketRecvBytes(Fd, MaxLen: LongInt): TDelSafeDyn_UInt8;');
       Emit('function DelSafeSocketSendFile(Fd: LongInt; const Path: String): Int64;');
+      Emit('function DelSafeSocketSetNonBlocking(Fd: LongInt; NonBlocking: Boolean): Boolean;');
+      Emit('function DelSafeSocketPoll(Fd, Events, TimeoutMs: LongInt): LongInt;');
+      Emit('function DelSafeSocketPollMany(const Fds, Events: TDelSafeDyn_Int32; TimeoutMs: LongInt): TDelSafeDyn_Int32;');
+      EmittedAny := True;
+    End;
+  If NeedSignal Then
+    Begin
+      Emit('function DelSafeSignalInstallShutdown(): Boolean;');
+      Emit('function DelSafeSignalHasShutdown(): Boolean;');
+      Emit('function DelSafeSignalLastCode(): LongInt;');
+      Emit('procedure DelSafeSignalResetShutdown();');
+      Emit('procedure DelSafeSignalTriggerShutdown(Code: LongInt);');
       EmittedAny := True;
     End;
   If EmittedAny Then Emit('');
@@ -9659,7 +9749,7 @@ Procedure TDelSafeEmitterPascal.EmitRuntimeHelpersImplementation(Const RefText:
                                                                 String);
 
 Var 
-  NeedResult, NeedOption, NeedFileIO, NeedJson, NeedSockets, HadPop: Boolean;
+  NeedResult, NeedOption, NeedFileIO, NeedJson, NeedSockets, NeedSignal, HadPop: Boolean;
 Begin
   NeedResult := (Pos('DelSafeOk(', RefText) > 0) Or (Pos('DelSafeErr(', RefText) >
                 0);
@@ -9680,6 +9770,7 @@ Begin
                 (Pos('DelSafeWriteFileBytes', RefText) > 0);
   NeedJson := (Pos('DelSafeJson', RefText) > 0);
   NeedSockets := (Pos('DelSafeSocket', RefText) > 0);
+  NeedSignal := (Pos('DelSafeSignal', RefText) > 0);
 
   If NeedResult Then
     Begin
@@ -11190,6 +11281,132 @@ Begin
       Emit('    FileClose(FH);');
       Emit('  end;');
       Emit('end;');
+      Emit('{$IFDEF WINDOWS}');
+      Emit('type');
+      Emit('  TDelSafeFdSet = record');
+      Emit('    fd_count: LongWord;');
+      Emit('    fd_array: array[0..63] of PtrUInt;');
+      Emit('  end;');
+      Emit('  PDelSafeFdSet = ^TDelSafeFdSet;');
+      Emit('  TDelSafeTimeVal = record');
+      Emit('    tv_sec: LongInt;');
+      Emit('    tv_usec: LongInt;');
+      Emit('  end;');
+      Emit('  PDelSafeTimeVal = ^TDelSafeTimeVal;');
+      Emit('function DelSafeWinIoctlSocket(s: PtrUInt; cmd: LongInt; var argp: LongWord): LongInt; stdcall; external ''ws2_32.dll'' name ''ioctlsocket'';');
+      Emit('function DelSafeWinSelect(nfds: LongInt; readfds, writefds, exceptfds: PDelSafeFdSet; timeout: PDelSafeTimeVal): LongInt; stdcall; external ''ws2_32.dll'' name ''select'';');
+      Emit('function DelSafeSocketSetNonBlocking(Fd: LongInt; NonBlocking: Boolean): Boolean;');
+      Emit('var Mode: LongWord;');
+      Emit('begin');
+      Emit('  if Fd < 0 then Exit(False);');
+      Emit('  if NonBlocking then Mode := 1 else Mode := 0;');
+      Emit('  Result := DelSafeWinIoctlSocket(PtrUInt(Fd), LongInt($8004667E), Mode) = 0;');
+      Emit('end;');
+      Emit('function DelSafeSocketPoll(Fd, Events, TimeoutMs: LongInt): LongInt;');
+      Emit('var RFds, WFds, EFds: TDelSafeFdSet; PRF, PWF: PDelSafeFdSet; TV: TDelSafeTimeVal; PTV: PDelSafeTimeVal; Rc, OutMask: LongInt;');
+      Emit('begin');
+      Emit('  if Fd < 0 then Exit(-1);');
+      Emit('  RFds.fd_count := 0; WFds.fd_count := 0; EFds.fd_count := 0; PRF := nil; PWF := nil;');
+      Emit('  if (Events and 1) <> 0 then begin RFds.fd_count := 1; RFds.fd_array[0] := PtrUInt(Fd); PRF := @RFds; end;');
+      Emit('  if (Events and 2) <> 0 then begin WFds.fd_count := 1; WFds.fd_array[0] := PtrUInt(Fd); PWF := @WFds; end;');
+      Emit('  EFds.fd_count := 1; EFds.fd_array[0] := PtrUInt(Fd);');
+      Emit('  if TimeoutMs >= 0 then begin TV.tv_sec := TimeoutMs div 1000; TV.tv_usec := (TimeoutMs mod 1000) * 1000; PTV := @TV; end else PTV := nil;');
+      Emit('  Rc := DelSafeWinSelect(0, PRF, PWF, @EFds, PTV);');
+      Emit('  if Rc < 0 then Exit(-1);');
+      Emit('  if Rc = 0 then Exit(0);');
+      Emit('  OutMask := 0;');
+      Emit('  if (PRF <> nil) and (RFds.fd_count > 0) then OutMask := OutMask or 1;');
+      Emit('  if (PWF <> nil) and (WFds.fd_count > 0) then OutMask := OutMask or 2;');
+      Emit('  if EFds.fd_count > 0 then OutMask := OutMask or 4;');
+      Emit('  Result := OutMask;');
+      Emit('end;');
+      Emit('function DelSafeSocketPollMany(const Fds, Events: TDelSafeDyn_Int32; TimeoutMs: LongInt): TDelSafeDyn_Int32;');
+      Emit('var N, NE, I, J, Offset, ChunkEnd, Ev, Rc, OutMask, ChunkTimeout: LongInt; RFds, WFds, EFds: TDelSafeFdSet; PRF, PWF: PDelSafeFdSet; TV: TDelSafeTimeVal; PTV: PDelSafeTimeVal;');
+      Emit('begin');
+      Emit('  N := Length(Fds); NE := Length(Events); SetLength(Result, N);');
+      Emit('  for I := 0 to N - 1 do Result[I] := 0;');
+      Emit('  if N <= 0 then Exit;');
+      Emit('  Offset := 0;');
+      Emit('  while Offset < N do begin');
+      Emit('    ChunkEnd := Offset + 64; if ChunkEnd > N then ChunkEnd := N;');
+      Emit('    RFds.fd_count := 0; WFds.fd_count := 0; EFds.fd_count := 0;');
+      Emit('    for I := Offset to ChunkEnd - 1 do if Fds[I] >= 0 then begin');
+      Emit('      if I < NE then Ev := Events[I] else Ev := 0;');
+      Emit('      if (Ev and 1) <> 0 then begin RFds.fd_array[RFds.fd_count] := PtrUInt(Fds[I]); Inc(RFds.fd_count); end;');
+      Emit('      if (Ev and 2) <> 0 then begin WFds.fd_array[WFds.fd_count] := PtrUInt(Fds[I]); Inc(WFds.fd_count); end;');
+      Emit('      EFds.fd_array[EFds.fd_count] := PtrUInt(Fds[I]); Inc(EFds.fd_count);');
+      Emit('    end;');
+      Emit('    if (RFds.fd_count = 0) and (WFds.fd_count = 0) and (EFds.fd_count = 0) then begin Offset := ChunkEnd; Continue; end;');
+      Emit('    if RFds.fd_count > 0 then PRF := @RFds else PRF := nil;');
+      Emit('    if WFds.fd_count > 0 then PWF := @WFds else PWF := nil;');
+      Emit('    if Offset = 0 then ChunkTimeout := TimeoutMs else ChunkTimeout := 0;');
+      Emit('    if ChunkTimeout >= 0 then begin TV.tv_sec := ChunkTimeout div 1000; TV.tv_usec := (ChunkTimeout mod 1000) * 1000; PTV := @TV; end else PTV := nil;');
+      Emit('    Rc := DelSafeWinSelect(0, PRF, PWF, @EFds, PTV);');
+      Emit('    if Rc > 0 then for I := Offset to ChunkEnd - 1 do if Fds[I] >= 0 then begin');
+      Emit('      OutMask := 0;');
+      Emit('      for J := 0 to LongInt(RFds.fd_count) - 1 do if RFds.fd_array[J] = PtrUInt(Fds[I]) then begin OutMask := OutMask or 1; Break; end;');
+      Emit('      for J := 0 to LongInt(WFds.fd_count) - 1 do if WFds.fd_array[J] = PtrUInt(Fds[I]) then begin OutMask := OutMask or 2; Break; end;');
+      Emit('      for J := 0 to LongInt(EFds.fd_count) - 1 do if EFds.fd_array[J] = PtrUInt(Fds[I]) then begin OutMask := OutMask or 4; Break; end;');
+      Emit('      Result[I] := OutMask;');
+      Emit('    end;');
+      Emit('    Offset := ChunkEnd;');
+      Emit('  end;');
+      Emit('end;');
+      Emit('{$ELSE}');
+      Emit('{$IFDEF UNIX}');
+      Emit('function DelSafeSocketSetNonBlocking(Fd: LongInt; NonBlocking: Boolean): Boolean;');
+      Emit('var Flags: LongInt;');
+      Emit('begin');
+      Emit('  if Fd < 0 then Exit(False);');
+      Emit('  Flags := BaseUnix.FpFcntl(Fd, F_GETFL, 0);');
+      Emit('  if Flags < 0 then Exit(False);');
+      Emit('  if NonBlocking then Flags := Flags or O_NONBLOCK else Flags := Flags and (not O_NONBLOCK);');
+      Emit('  Result := BaseUnix.FpFcntl(Fd, F_SETFL, Flags) = 0;');
+      Emit('end;');
+      Emit('function DelSafeSocketPoll(Fd, Events, TimeoutMs: LongInt): LongInt;');
+      Emit('var PFd: BaseUnix.TPollFd; Rc, OutMask: LongInt;');
+      Emit('begin');
+      Emit('  if Fd < 0 then Exit(-1);');
+      Emit('  PFd.fd := Fd; PFd.events := 0; PFd.revents := 0;');
+      Emit('  if (Events and 1) <> 0 then PFd.events := PFd.events or POLLIN;');
+      Emit('  if (Events and 2) <> 0 then PFd.events := PFd.events or POLLOUT;');
+      Emit('  Rc := BaseUnix.fpPoll(@PFd, 1, TimeoutMs);');
+      Emit('  if Rc < 0 then Exit(-1); if Rc = 0 then Exit(0);');
+      Emit('  OutMask := 0;');
+      Emit('  if (PFd.revents and POLLIN) <> 0 then OutMask := OutMask or 1;');
+      Emit('  if (PFd.revents and POLLOUT) <> 0 then OutMask := OutMask or 2;');
+      Emit('  if (PFd.revents and (POLLERR or POLLHUP or POLLNVAL)) <> 0 then OutMask := OutMask or 4;');
+      Emit('  Result := OutMask;');
+      Emit('end;');
+      Emit('function DelSafeSocketPollMany(const Fds, Events: TDelSafeDyn_Int32; TimeoutMs: LongInt): TDelSafeDyn_Int32;');
+      Emit('var N, NE, I, Rc, OutMask, Ev: LongInt; PFds: array of BaseUnix.TPollFd;');
+      Emit('begin');
+      Emit('  N := Length(Fds); NE := Length(Events); SetLength(Result, N);');
+      Emit('  for I := 0 to N - 1 do Result[I] := 0;');
+      Emit('  if N <= 0 then Exit;');
+      Emit('  SetLength(PFds, N);');
+      Emit('  for I := 0 to N - 1 do begin');
+      Emit('    PFds[I].fd := Fds[I]; PFds[I].events := 0; PFds[I].revents := 0;');
+      Emit('    if I < NE then Ev := Events[I] else Ev := 0;');
+      Emit('    if (Ev and 1) <> 0 then PFds[I].events := PFds[I].events or POLLIN;');
+      Emit('    if (Ev and 2) <> 0 then PFds[I].events := PFds[I].events or POLLOUT;');
+      Emit('  end;');
+      Emit('  Rc := BaseUnix.fpPoll(@PFds[0], N, TimeoutMs);');
+      Emit('  if Rc <= 0 then Exit;');
+      Emit('  for I := 0 to N - 1 do begin');
+      Emit('    OutMask := 0;');
+      Emit('    if (PFds[I].revents and POLLIN) <> 0 then OutMask := OutMask or 1;');
+      Emit('    if (PFds[I].revents and POLLOUT) <> 0 then OutMask := OutMask or 2;');
+      Emit('    if (PFds[I].revents and (POLLERR or POLLHUP or POLLNVAL)) <> 0 then OutMask := OutMask or 4;');
+      Emit('    Result[I] := OutMask;');
+      Emit('  end;');
+      Emit('end;');
+      Emit('{$ELSE}');
+      Emit('function DelSafeSocketSetNonBlocking(Fd: LongInt; NonBlocking: Boolean): Boolean; begin Result := False; end;');
+      Emit('function DelSafeSocketPoll(Fd, Events, TimeoutMs: LongInt): LongInt; begin Result := -1; end;');
+      Emit('function DelSafeSocketPollMany(const Fds, Events: TDelSafeDyn_Int32; TimeoutMs: LongInt): TDelSafeDyn_Int32; begin SetLength(Result, 0); end;');
+      Emit('{$ENDIF}');
+      Emit('{$ENDIF}');
       Emit('{$ELSE}');
       Emit('function DelSafeSocketCreate(): LongInt; begin Result := -1; end;');
       Emit(
@@ -11235,6 +11452,68 @@ Begin
 
 'function DelSafeSocketSendFile(Fd: LongInt; const Path: String): Int64; begin Result := -1; end;'
       );
+      Emit('function DelSafeSocketSetNonBlocking(Fd: LongInt; NonBlocking: Boolean): Boolean; begin Result := False; end;');
+      Emit('function DelSafeSocketPoll(Fd, Events, TimeoutMs: LongInt): LongInt; begin Result := -1; end;');
+      Emit('function DelSafeSocketPollMany(const Fds, Events: TDelSafeDyn_Int32; TimeoutMs: LongInt): TDelSafeDyn_Int32; begin SetLength(Result, 0); end;');
+      Emit('{$ENDIF}');
+      Emit('');
+    End;
+
+  If NeedSignal Then
+    Begin
+      Emit('{$IFNDEF PAS2JS}');
+      Emit('var');
+      Emit('  DelSafeSigFlag: LongInt = 0;');
+      Emit('  DelSafeSigCode: LongInt = 0;');
+      Emit('{$IFDEF WINDOWS}');
+      Emit('function DelSafeWinSetConsoleCtrlHandler(Handler: Pointer; Add: LongBool): LongBool; stdcall; external ''kernel32.dll'' name ''SetConsoleCtrlHandler'';');
+      Emit('function DelSafeConsoleCtrlHandler(CtrlType: LongWord): LongBool; stdcall;');
+      Emit('begin');
+      Emit('  if (CtrlType = 0) or (CtrlType = 1) or (CtrlType = 2) or (CtrlType = 6) then');
+      Emit('  begin');
+      Emit('    if CtrlType = 0 then InterlockedExchange(DelSafeSigCode, 2)');
+      Emit('    else InterlockedExchange(DelSafeSigCode, 15);');
+      Emit('    InterlockedExchange(DelSafeSigFlag, 1);');
+      Emit('    Result := True;');
+      Emit('  end');
+      Emit('  else');
+      Emit('    Result := False;');
+      Emit('end;');
+      Emit('function DelSafeSignalInstallShutdown(): Boolean;');
+      Emit('begin');
+      Emit('  Result := DelSafeWinSetConsoleCtrlHandler(@DelSafeConsoleCtrlHandler, True);');
+      Emit('end;');
+      Emit('function DelSafeSignalHasShutdown(): Boolean; begin Result := InterlockedCompareExchange(DelSafeSigFlag, 0, 0) <> 0; end;');
+      Emit('function DelSafeSignalLastCode(): LongInt; begin Result := InterlockedCompareExchange(DelSafeSigCode, 0, 0); end;');
+      Emit('procedure DelSafeSignalResetShutdown(); begin InterlockedExchange(DelSafeSigFlag, 0); InterlockedExchange(DelSafeSigCode, 0); end;');
+      Emit('procedure DelSafeSignalTriggerShutdown(Code: LongInt); begin InterlockedExchange(DelSafeSigCode, Code); InterlockedExchange(DelSafeSigFlag, 1); end;');
+      Emit('{$ELSE}');
+      Emit('{$IFDEF UNIX}');
+      Emit('procedure DelSafePosixSigHandler(Sig: LongInt); cdecl;');
+      Emit('begin');
+      Emit('  DelSafeSigCode := Sig;');
+      Emit('  DelSafeSigFlag := 1;');
+      Emit('end;');
+      Emit('function DelSafeSignalInstallShutdown(): Boolean;');
+      Emit('begin');
+      Emit('  BaseUnix.FpSignal(SIGINT, SignalHandler(@DelSafePosixSigHandler));');
+      Emit('  BaseUnix.FpSignal(SIGTERM, SignalHandler(@DelSafePosixSigHandler));');
+      Emit('  Result := True;');
+      Emit('end;');
+      Emit('{$ELSE}');
+      Emit('function DelSafeSignalInstallShutdown(): Boolean; begin Result := False; end;');
+      Emit('{$ENDIF}');
+      Emit('function DelSafeSignalHasShutdown(): Boolean; begin Result := DelSafeSigFlag <> 0; end;');
+      Emit('function DelSafeSignalLastCode(): LongInt; begin Result := DelSafeSigCode; end;');
+      Emit('procedure DelSafeSignalResetShutdown(); begin DelSafeSigFlag := 0; DelSafeSigCode := 0; end;');
+      Emit('procedure DelSafeSignalTriggerShutdown(Code: LongInt); begin DelSafeSigCode := Code; DelSafeSigFlag := 1; end;');
+      Emit('{$ENDIF}');
+      Emit('{$ELSE}');
+      Emit('function DelSafeSignalInstallShutdown(): Boolean; begin Result := False; end;');
+      Emit('function DelSafeSignalHasShutdown(): Boolean; begin Result := False; end;');
+      Emit('function DelSafeSignalLastCode(): LongInt; begin Result := 0; end;');
+      Emit('procedure DelSafeSignalResetShutdown(); begin end;');
+      Emit('procedure DelSafeSignalTriggerShutdown(Code: LongInt); begin end;');
       Emit('{$ENDIF}');
       Emit('');
     End;
@@ -12514,7 +12793,7 @@ Begin
             Emit(Format('_e: PDelSafeSpawnEnv_%d;', [S.SpawnId]));
             For J := 0 To S.CaptureNames.Count - 1 Do
               If (J >= S.CaptureByRef.Count) Or (S.CaptureByRef[J] <> '1') Then
-                Emit(Format('%s: %s;', [S.CaptureNames[J], EmitTypeRef(S.
+                Emit(Format('%s: %s;', [EscapePasIdent(S.CaptureNames[J]), EmitTypeRef(S.
                      CaptureTypes[J])]));
 
             SkipNames := TStringList.Create;
@@ -12542,10 +12821,10 @@ Begin
           If (J < S.CaptureByRef.Count) And (S.CaptureByRef[J] = '1') Then
             Begin
               FSpawnRefNames.Add(S.CaptureNames[J]);
-              FSpawnRefTargets.Add('_e^.' + S.CaptureNames[J] + '^');
+              FSpawnRefTargets.Add('_e^.' + EscapePasIdent(S.CaptureNames[J]) + '^');
             End
           Else
-            Emit(Format('%s := _e^.%s;', [S.CaptureNames[J], S.CaptureNames[J]])
+            Emit(Format('%s := _e^.%s;', [EscapePasIdent(S.CaptureNames[J]), EscapePasIdent(S.CaptureNames[J])])
             );
         End;
 
@@ -12610,10 +12889,10 @@ If Not ForwardOnly Then
     For J := 0 To S.CaptureNames.Count - 1 Do
       Begin
         If (J < S.CaptureByRef.Count) And (S.CaptureByRef[J] = '1') Then
-          Emit(Format('_env^.%s := @A_%s;', [S.CaptureNames[J], S.CaptureNames[J
+          Emit(Format('_env^.%s := @A_%s;', [EscapePasIdent(S.CaptureNames[J]), S.CaptureNames[J
                ]]))
         Else
-          Emit(Format('_env^.%s := A_%s;', [S.CaptureNames[J], S.CaptureNames[J]
+          Emit(Format('_env^.%s := A_%s;', [EscapePasIdent(S.CaptureNames[J]), S.CaptureNames[J]
                ]));
       End;
     Emit(Format(
@@ -12687,7 +12966,7 @@ Begin
         Else
           ModStr := 'const ';
       End;
-      ParamListStr := ParamListStr + Format('%s%s: %s', [ModStr, Param.Name, EmitTypeRef(Param.TypeName)]);
+      ParamListStr := ParamListStr + Format('%s%s: %s', [ModStr, EscapePasIdent(Param.Name), EmitTypeRef(Param.TypeName)]);
       If J < Func.Params.Count - 1 Then
         ParamListStr := ParamListStr + '; ';
     End;
@@ -13284,7 +13563,10 @@ Begin
            ReachText) > 0) Or (Pos('DelSafeHasEnv', ReachText) > 0) Or
            (Pos('DelSafeUnsetEnv', ReachText) > 0) Or
            (Pos('DelSafeGetUnixTimestampMs', ReachText) > 0) Or
-           (Pos('DelSafeOsRandomBytes', ReachText) > 0) Then
+           (Pos('DelSafeOsRandomBytes', ReachText) > 0) Or
+           (Pos('DelSafeSocketPoll', ReachText) > 0) Or
+           (Pos('DelSafeSocketSetNonBlocking', ReachText) > 0) Or
+           (Pos('DelSafeSignal', ReachText) > 0) Then
           UsesClause := UsesClause +
                         '{$IFNDEF PAS2JS}{$IFDEF WINDOWS}, Windows{$ELSE}{$IFDEF UNIX}, BaseUnix, Unix{$ENDIF}{$ENDIF}{$ENDIF}';
         For I := 0 To AModule.PascalImports.Count - 1 Do
@@ -13943,12 +14225,12 @@ Begin
                     - 1 Do
                   If (CurExp < TASTSpawnExpr(FSpawns[I]).CaptureByRef.Count) And
                      (TASTSpawnExpr(FSpawns[I]).CaptureByRef[CurExp] = '1') Then
-                    Emit(Format('%s: ^%s;', [TASTSpawnExpr(FSpawns[I]).
-                    CaptureNames[CurExp], EmitTypeRef(TASTSpawnExpr(FSpawns[I]).
+                    Emit(Format('%s: ^%s;', [EscapePasIdent(TASTSpawnExpr(FSpawns[I]).
+                    CaptureNames[CurExp]), EmitTypeRef(TASTSpawnExpr(FSpawns[I]).
                     CaptureTypes[CurExp])]))
                   Else
-                    Emit(Format('%s: %s;', [TASTSpawnExpr(FSpawns[I]).
-                    CaptureNames[CurExp], EmitTypeRef(TASTSpawnExpr(FSpawns[I]).
+                    Emit(Format('%s: %s;', [EscapePasIdent(TASTSpawnExpr(FSpawns[I]).
+                    CaptureNames[CurExp]), EmitTypeRef(TASTSpawnExpr(FSpawns[I]).
                     CaptureTypes[CurExp])]));
                 DecIndent;
                 Emit('end;');
@@ -14070,16 +14352,16 @@ Begin
                 If Assigned(VarDecl.InitialExpr) Then
                   Begin
                     If VarDecl.InitialExpr is TASTMapLiteralExpr Then
-                      EmitMapLiteralAssign(VarDecl.Name, VarDecl.TypeName,
+                      EmitMapLiteralAssign(EscapePasIdent(VarDecl.Name), VarDecl.TypeName,
                                            TASTMapLiteralExpr(VarDecl.
                                            InitialExpr))
                     Else If (VarDecl.InitialExpr is TASTSetLiteralExpr) And (Not
                             IsSetType(VarDecl.TypeName)) Then
-                           EmitArrayLiteralAssign(VarDecl.Name, VarDecl.TypeName
+                           EmitArrayLiteralAssign(EscapePasIdent(VarDecl.Name), VarDecl.TypeName
                                                   , TASTSetLiteralExpr(VarDecl.
                                                   InitialExpr))
                     Else
-                      Emit(Format('%s := %s;', [VarDecl.Name, EmitExpr(VarDecl.
+                      Emit(Format('%s := %s;', [EscapePasIdent(VarDecl.Name), EmitExpr(VarDecl.
                            InitialExpr)]));
                   End;
               End;
@@ -14221,12 +14503,12 @@ Begin
                     - 1 Do
                   If (CurExp < TASTSpawnExpr(FSpawns[I]).CaptureByRef.Count) And
                      (TASTSpawnExpr(FSpawns[I]).CaptureByRef[CurExp] = '1') Then
-                    Emit(Format('%s: ^%s;', [TASTSpawnExpr(FSpawns[I]).
-                    CaptureNames[CurExp], EmitTypeRef(TASTSpawnExpr(FSpawns[I]).
+                    Emit(Format('%s: ^%s;', [EscapePasIdent(TASTSpawnExpr(FSpawns[I]).
+                    CaptureNames[CurExp]), EmitTypeRef(TASTSpawnExpr(FSpawns[I]).
                     CaptureTypes[CurExp])]))
                   Else
-                    Emit(Format('%s: %s;', [TASTSpawnExpr(FSpawns[I]).
-                    CaptureNames[CurExp], EmitTypeRef(TASTSpawnExpr(FSpawns[I]).
+                    Emit(Format('%s: %s;', [EscapePasIdent(TASTSpawnExpr(FSpawns[I]).
+                    CaptureNames[CurExp]), EmitTypeRef(TASTSpawnExpr(FSpawns[I]).
                     CaptureTypes[CurExp])]));
                 DecIndent;
                 Emit('end;');

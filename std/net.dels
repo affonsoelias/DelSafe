@@ -5,6 +5,11 @@ import Bytes;
 
 interface
 
+const
+    POLL_READ: Int32 = 1;
+    POLL_WRITE: Int32 = 2;
+    POLL_ERR: Int32 = 4;
+
 type
     Socket = record
         fd: Int32;
@@ -61,6 +66,9 @@ function SendBytes(borrow s: Socket; borrow payload: array of UInt8) return Resu
 function RecvBytes(borrow s: Socket; max_len: Int32) return Result<array of UInt8, NetError>;
 function SendText(borrow s: Socket; borrow payload: String) return Result<Int32, NetError>;
 function RecvText(borrow s: Socket; max_len: Int32) return Result<String, NetError>;
+function SocketSetNonBlockingMode(borrow s: Socket; non_blocking: Bool) return Bool;
+function SocketPollReady(borrow s: Socket; events: Int32; timeout_ms: Int32) return Int32;
+function SocketPollFds(borrow fds: array of Int32; borrow events: array of Int32; timeout_ms: Int32) return array of Int32;
 
 implementation
 
@@ -373,5 +381,26 @@ begin
     end if;
     return Err(res.error);
 end RecvText;
+
+function SocketSetNonBlockingMode(borrow s: Socket; non_blocking: Bool) return Bool is
+begin
+    if (not s.is_open) or (s.fd < 0) then
+        return false;
+    end if;
+    return SocketSetNonBlocking(s.fd, non_blocking);
+end SocketSetNonBlockingMode;
+
+function SocketPollReady(borrow s: Socket; events: Int32; timeout_ms: Int32) return Int32 is
+begin
+    if (not s.is_open) or (s.fd < 0) then
+        return -1;
+    end if;
+    return SocketPoll(s.fd, events, timeout_ms);
+end SocketPollReady;
+
+function SocketPollFds(borrow fds: array of Int32; borrow events: array of Int32; timeout_ms: Int32) return array of Int32 is
+begin
+    return SocketPollMany(borrow fds, borrow events, timeout_ms);
+end SocketPollFds;
 
 end Net.

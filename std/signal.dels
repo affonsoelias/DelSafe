@@ -1,0 +1,42 @@
+module Signal;
+
+interface
+
+const
+    SIG_INT: Int32 = 2;
+    SIG_TERM: Int32 = 15;
+
+function InstallShutdownHook() return Bool;
+function ShutdownRequested() return Bool;
+function LastShutdownSignal() return Int32;
+procedure ResetShutdownFlag();
+procedure TriggerShutdown(code: Int32);
+
+implementation
+
+function InstallShutdownHook() return Bool is
+begin
+    return SignalInstallShutdown();
+end InstallShutdownHook;
+
+function ShutdownRequested() return Bool is
+begin
+    return SignalHasShutdown();
+end ShutdownRequested;
+
+function LastShutdownSignal() return Int32 is
+begin
+    return SignalLastCode();
+end LastShutdownSignal;
+
+procedure ResetShutdownFlag() is
+begin
+    SignalResetShutdown();
+end ResetShutdownFlag;
+
+procedure TriggerShutdown(code: Int32) is
+begin
+    SignalTriggerShutdown(code);
+end TriggerShutdown;
+
+end Signal.

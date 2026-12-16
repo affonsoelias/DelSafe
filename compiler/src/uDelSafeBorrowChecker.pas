@@ -1539,6 +1539,14 @@ begin
   end;
   if Expr is TASTSpawnExpr then
   begin
+    for I := 0 to TASTSpawnExpr(Expr).CaptureExprs.Count - 1 do
+      if Assigned(TASTSpawnExpr(Expr).CaptureExprs[I]) then
+      begin
+        if (I < TASTSpawnExpr(Expr).CaptureByRef.Count) and (TASTSpawnExpr(Expr).CaptureByRef[I] = '1') then
+          CheckExpr(TASTExpr(TASTSpawnExpr(Expr).CaptureExprs[I]), accBorrowMut)
+        else
+          CheckExpr(TASTExpr(TASTSpawnExpr(Expr).CaptureExprs[I]), accRead);
+      end;
     CheckExpr(TASTSpawnExpr(Expr).CallExpr, accRead);
     Exit;
   end;

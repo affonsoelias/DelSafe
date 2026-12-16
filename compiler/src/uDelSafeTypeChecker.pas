@@ -3755,6 +3755,10 @@ begin
 end;
 
 procedure TDelSafeTypeChecker.CollectSpawnCaptures(SpawnExpr: TASTSpawnExpr);
+var
+  CapKeys: TStringList;
+  CapSeq: Integer;
+
   procedure TryCapture(const IdName: string; IsRef: Boolean);
   var
     Sym: TSymbol;
@@ -3774,6 +3778,8 @@ procedure TDelSafeTypeChecker.CollectSpawnCaptures(SpawnExpr: TASTSpawnExpr);
         CType := NormalizeTypeName(Sym.TypeName);
         SpawnExpr.CaptureNames.Add(Sym.Name);
         SpawnExpr.CaptureTypes.Add(CType);
+        SpawnExpr.CaptureExprs.Add(nil);
+        CapKeys.Add(Sym.Name);
         if IsRef then
           SpawnExpr.CaptureByRef.Add('1')
         else
@@ -3782,6 +3788,86 @@ procedure TDelSafeTypeChecker.CollectSpawnCaptures(SpawnExpr: TASTSpawnExpr);
       else if IsRef then
         SpawnExpr.CaptureByRef[Idx] := '1';
     end;
+  end;
+
+  function BuildMemberChainKey(E: TASTExpr; out Key: string): Boolean;
+  var
+    Cur: TASTExpr;
+    Sym: TSymbol;
+  begin
+    Key := '';
+    Cur := E;
+    while Cur is TASTMemberAccessExpr do
+    begin
+      if Key = '' then
+        Key := TASTMemberAccessExpr(Cur).Member
+      else
+        Key := TASTMemberAccessExpr(Cur).Member + '.' + Key;
+      Cur := TASTMemberAccessExpr(Cur).Target;
+    end;
+    if not (Cur is TASTIdentifierExpr) then
+      Exit(False);
+    if not Assigned(FSymbols) then
+      Exit(False);
+    Sym := FSymbols.Resolve(TASTIdentifierExpr(Cur).Name);
+    if (Sym = nil) or (Sym.Kind <> skVariable) then
+      Exit(False);
+    if Assigned(FSymbols.GlobalScope.ResolveLocal(Sym.Name)) then
+    begin
+      Key := '';
+      Exit(True); // root is module global, no capture needed
+    end;
+    Key := Sym.Name + '.' + Key;
+    Result := True;
+  end;
+
+  function TryCaptureMemberAccess(var ExprSlot: TASTExpr; IsRef: Boolean): Boolean;
+  var
+    Key, CType, CapName: string;
+    Idx: Integer;
+    OldExpr: TASTExpr;
+  begin
+    if not (ExprSlot is TASTMemberAccessExpr) then
+      Exit(False);
+    if not BuildMemberChainKey(ExprSlot, Key) then
+      Exit(False);
+    if Key = '' then
+      Exit(True);
+    Idx := CapKeys.IndexOf(Key);
+    if Idx < 0 then
+    begin
+      CType := NormalizeTypeName(CheckExpr(ExprSlot));
+      CapName := Format('__delsafe_scap_%d', [CapSeq]);
+      Inc(CapSeq);
+      SpawnExpr.CaptureNames.Add(CapName);
+      SpawnExpr.CaptureTypes.Add(CType);
+      SpawnExpr.CaptureExprs.Add(ExprSlot);
+      CapKeys.Add(Key);
+      if IsRef then
+        SpawnExpr.CaptureByRef.Add('1')
+      else
+        SpawnExpr.CaptureByRef.Add('0');
+      ExprSlot := TASTIdentifierExpr.Create(ExprSlot.Line, ExprSlot.Col, CapName);
+    end
+    else
+    begin
+      if IsRef then
+        SpawnExpr.CaptureByRef[Idx] := '1';
+      OldExpr := ExprSlot;
+      ExprSlot := TASTIdentifierExpr.Create(OldExpr.Line, OldExpr.Col, SpawnExpr.CaptureNames[Idx]);
+      OldExpr.Free;
+    end;
+    Result := True;
+  end;
+
+  procedure WalkExpr(E: TASTExpr); forward;
+
+  procedure WalkSlot(var Slot: TASTExpr; IsRef: Boolean = False);
+  begin
+    if not Assigned(Slot) then Exit;
+    if (Slot is TASTMemberAccessExpr) and TryCaptureMemberAccess(Slot, IsRef) then
+      Exit;
+    WalkExpr(Slot);
   end;
 
   procedure WalkExpr(E: TASTExpr);
@@ -3800,22 +3886,22 @@ procedure TDelSafeTypeChecker.CollectSpawnCaptures(SpawnExpr: TASTSpawnExpr);
       WalkExpr(TASTMemberAccessExpr(E).Target)
     else if E is TASTBinaryExpr then
     begin
-      WalkExpr(TASTBinaryExpr(E).Left);
-      WalkExpr(TASTBinaryExpr(E).Right);
+      WalkSlot(TASTBinaryExpr(E).Left);
+      WalkSlot(TASTBinaryExpr(E).Right);
     end
     else if E is TASTUnaryExpr then
-      WalkExpr(TASTUnaryExpr(E).Expr)
+      WalkSlot(TASTUnaryExpr(E).Expr)
     else if E is TASTCastExpr then
-      WalkExpr(TASTCastExpr(E).Expr)
+      WalkSlot(TASTCastExpr(E).Expr)
     else if E is TASTAwaitExpr then
-      WalkExpr(TASTAwaitExpr(E).Expr)
+      WalkSlot(TASTAwaitExpr(E).Expr)
     else if E is TASTSpawnExpr then
       WalkExpr(TASTSpawnExpr(E).CallExpr)
     else if E is TASTCallExpr then
     begin
       C := TASTCallExpr(E);
       if Assigned(C.CalleeExpr) then
-        WalkExpr(C.CalleeExpr)
+        WalkSlot(C.CalleeExpr)
       else if C.IsIndirectCall and (C.Callee <> '') then
         TryCapture(C.Callee, False);
       FuncSym := nil;
@@ -3833,12 +3919,12 @@ procedure TDelSafeTypeChecker.CollectSpawnCaptures(SpawnExpr: TASTSpawnExpr);
         if ArgIsMut and (Arg.Expr is TASTIdentifierExpr) then
           TryCapture(TASTIdentifierExpr(Arg.Expr).Name, True)
         else
-          WalkExpr(Arg.Expr);
+          WalkSlot(Arg.Expr, ArgIsMut);
       end;
     end
     else if E is TASTIndexExpr then
     begin
-      WalkExpr(TASTIndexExpr(E).Target);
+      WalkSlot(TASTIndexExpr(E).Target);
       for I := 0 to TASTIndexExpr(E).Indices.Count - 1 do
         WalkExpr(TASTExpr(TASTIndexExpr(E).Indices[I]));
     end
@@ -3856,7 +3942,7 @@ procedure TDelSafeTypeChecker.CollectSpawnCaptures(SpawnExpr: TASTSpawnExpr);
         WalkExpr(TASTExpr(TASTTupleLiteralExpr(E).Elements[I]))
     else if E is TASTRecordWithExpr then
     begin
-      WalkExpr(TASTRecordWithExpr(E).BaseExpr);
+      WalkSlot(TASTRecordWithExpr(E).BaseExpr);
       for I := 0 to TASTRecordWithExpr(E).FieldExprs.Count - 1 do
         WalkExpr(TASTExpr(TASTRecordWithExpr(E).FieldExprs[I]));
     end
@@ -3867,18 +3953,18 @@ procedure TDelSafeTypeChecker.CollectSpawnCaptures(SpawnExpr: TASTSpawnExpr);
     end
     else if E is TASTIfExpr then
     begin
-      WalkExpr(TASTIfExpr(E).Condition);
-      WalkExpr(TASTIfExpr(E).ThenExpr);
-      WalkExpr(TASTIfExpr(E).ElseExpr);
+      WalkSlot(TASTIfExpr(E).Condition);
+      WalkSlot(TASTIfExpr(E).ThenExpr);
+      WalkSlot(TASTIfExpr(E).ElseExpr);
     end
     else if E is TASTMatchExpr then
     begin
       ME := TASTMatchExpr(E);
-      WalkExpr(ME.Expr);
+      WalkSlot(ME.Expr);
       for I := 0 to ME.Cases.Count - 1 do
       begin
-        WalkExpr(TASTMatchCase(ME.Cases[I]).Guard);
-        WalkExpr(TASTMatchCase(ME.Cases[I]).ValueExpr);
+        WalkSlot(TASTMatchCase(ME.Cases[I]).Guard);
+        WalkSlot(TASTMatchCase(ME.Cases[I]).ValueExpr);
       end;
     end;
   end;
@@ -3886,7 +3972,14 @@ begin
   SpawnExpr.CaptureNames.Clear;
   SpawnExpr.CaptureTypes.Clear;
   SpawnExpr.CaptureByRef.Clear;
-  WalkExpr(SpawnExpr.CallExpr);
+  SpawnExpr.CaptureExprs.Clear;
+  CapKeys := TStringList.Create;
+  CapSeq := 0;
+  try
+    WalkExpr(SpawnExpr.CallExpr);
+  finally
+    CapKeys.Free;
+  end;
 end;
 
 function TDelSafeTypeChecker.CheckSpawn(SpawnExpr: TASTSpawnExpr): string;
@@ -3898,9 +3991,24 @@ var
   Arg: TASTCallArg;
   FuncSym: TSymbol;
   ArgIsMut: Boolean;
+
+  function GetSpawnArgType(AExpr: TASTExpr): string;
+  var
+    CapI: Integer;
+  begin
+    if AExpr is TASTIdentifierExpr then
+    begin
+      CapI := SpawnExpr.CaptureNames.IndexOf(TASTIdentifierExpr(AExpr).Name);
+      if CapI >= 0 then
+        Exit(SpawnExpr.CaptureTypes[CapI]);
+    end;
+    Result := NormalizeTypeName(CheckExpr(AExpr));
+  end;
 begin
   if FFreestanding then
     Error('E0950', '"spawn" requires OS threading/runtime and is forbidden in --freestanding mode', SpawnExpr.Line, SpawnExpr.Col);
+  if (SpawnExpr.SpawnId <> 0) and (SpawnExpr.ResolvedTaskType <> '') then
+    Exit(SpawnExpr.ResolvedTaskType);
   CallType := NormalizeTypeName(CheckExpr(SpawnExpr.CallExpr));
   if (Copy(CallType, 1, 5) = 'Task<') and (CallType[Length(CallType)] = '>') then
     InnerT := NormalizeTypeName(Copy(CallType, 6, Length(CallType) - 6))
@@ -3938,7 +4046,7 @@ begin
       begin
         Arg := TASTCallArg(Call.Args[I]);
         if (not (Arg.Expr is TASTLambdaExpr)) and (not (Arg.Expr is TASTSpawnExpr)) and
-           ContainsSyncPrimitiveType(NormalizeTypeName(CheckExpr(Arg.Expr))) then
+           ContainsSyncPrimitiveType(GetSpawnArgType(Arg.Expr)) then
         begin
           HasSyncPrimitive := True;
           Break;
@@ -3985,7 +4093,7 @@ begin
             Arg.Expr.Line, Arg.Expr.Col);
         if (not (Arg.Expr is TASTLambdaExpr)) and (not (Arg.Expr is TASTSpawnExpr)) then
         begin
-          ArgT := NormalizeTypeName(CheckExpr(Arg.Expr));
+          ArgT := GetSpawnArgType(Arg.Expr);
           ArgIsMut := (Arg.Ownership in [owMutBorrow, owOut]);
           if (not ArgIsMut) and Assigned(FuncSym) and (FuncSym.Kind = skFunction) and
              Assigned(FuncSym.Node) and (FuncSym.Node is TASTFunction) and
@@ -4646,7 +4754,8 @@ begin
       Sym := nil;
   end;
 
-  if Assigned(Sym) and (Sym.Kind = skFunction) and (Sym.Line = 0) and (Sym.Node = nil) and
+  if Assigned(Sym) and (Sym.Kind = skFunction) and
+     (Call.IsQualified or ((Sym.Line = 0) and (Sym.Node = nil))) and
      (Call.Args.Count > 0) and HasAnyTraitMethodNamed(Call.Callee) and
      (not SameText(Call.Callee, 'Default')) and (not SameText(Call.Callee, 'SizeOf')) and
      (not SameText(Call.Callee, 'AlignOf')) and (not SameText(Call.Callee, 'OffsetOf')) and
@@ -4666,6 +4775,7 @@ begin
     if Mangled <> '' then
     begin
       Call.Callee := Mangled;
+      Call.IsQualified := False;
       Sym := FSymbols.Resolve(Call.Callee);
     end;
   end;
@@ -6207,6 +6317,89 @@ begin
       if not IsIntegerType(ArgType) and (ArgType <> 'IntLiteral') then
         Error('E0308', Format('Second argument to "SocketRecvBytes" must be integer type, got: "%s"', [ArgType]), Call.Line, Call.Col);
       Exit('array of UInt8');
+    end;
+
+    if Call.Callee = 'SocketSetNonBlocking' then
+    begin
+      if Call.Args.Count <> 2 then
+        Error('E0061', 'Function "SocketSetNonBlocking" expects 2 arguments (Fd: Int32, NonBlocking: Bool)', Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if not IsIntegerType(ArgType) and (ArgType <> 'IntLiteral') then
+        Error('E0308', Format('First argument to "SocketSetNonBlocking" must be integer type, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
+      if ArgType <> 'Bool' then
+        Error('E0308', Format('Second argument to "SocketSetNonBlocking" must be Bool, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('Bool');
+    end;
+
+    if Call.Callee = 'SocketPoll' then
+    begin
+      if Call.Args.Count <> 3 then
+        Error('E0061', 'Function "SocketPoll" expects 3 arguments (Fd: Int32, Events: Int32, TimeoutMs: Int32)', Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if not IsIntegerType(ArgType) and (ArgType <> 'IntLiteral') then
+        Error('E0308', Format('First argument to "SocketPoll" must be integer type, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
+      if not IsIntegerType(ArgType) and (ArgType <> 'IntLiteral') then
+        Error('E0308', Format('Second argument to "SocketPoll" must be integer type, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[2]).Expr));
+      if not IsIntegerType(ArgType) and (ArgType <> 'IntLiteral') then
+        Error('E0308', Format('Third argument to "SocketPoll" must be integer type, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('Int32');
+    end;
+
+    if Call.Callee = 'SocketPollMany' then
+    begin
+      if Call.Args.Count <> 3 then
+        Error('E0061', 'Function "SocketPollMany" expects 3 arguments (Fds: array of Int32, Events: array of Int32, TimeoutMs: Int32)', Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if (not IsDynamicArrayType(ArgType, ElemType)) or (ElemType <> 'Int32') then
+        Error('E0308', Format('First argument to "SocketPollMany" must be array of Int32, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[1]).Expr));
+      if (not IsDynamicArrayType(ArgType, ElemType)) or (ElemType <> 'Int32') then
+        Error('E0308', Format('Second argument to "SocketPollMany" must be array of Int32, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[2]).Expr));
+      if not IsIntegerType(ArgType) and (ArgType <> 'IntLiteral') then
+        Error('E0308', Format('Third argument to "SocketPollMany" must be integer type, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('array of Int32');
+    end;
+
+    if Call.Callee = 'SignalInstallShutdown' then
+    begin
+      if Call.Args.Count <> 0 then
+        Error('E0061', 'Function "SignalInstallShutdown" expects no arguments', Call.Line, Call.Col);
+      Exit('Bool');
+    end;
+
+    if Call.Callee = 'SignalHasShutdown' then
+    begin
+      if Call.Args.Count <> 0 then
+        Error('E0061', 'Function "SignalHasShutdown" expects no arguments', Call.Line, Call.Col);
+      Exit('Bool');
+    end;
+
+    if Call.Callee = 'SignalLastCode' then
+    begin
+      if Call.Args.Count <> 0 then
+        Error('E0061', 'Function "SignalLastCode" expects no arguments', Call.Line, Call.Col);
+      Exit('Int32');
+    end;
+
+    if Call.Callee = 'SignalResetShutdown' then
+    begin
+      if Call.Args.Count <> 0 then
+        Error('E0061', 'Function "SignalResetShutdown" expects no arguments', Call.Line, Call.Col);
+      Exit('Void');
+    end;
+
+    if Call.Callee = 'SignalTriggerShutdown' then
+    begin
+      if Call.Args.Count <> 1 then
+        Error('E0061', 'Function "SignalTriggerShutdown" expects 1 argument (Code: Int32)', Call.Line, Call.Col);
+      ArgType := ResolveAliasType(CheckExpr(TASTCallArg(Call.Args[0]).Expr));
+      if not IsIntegerType(ArgType) and (ArgType <> 'IntLiteral') then
+        Error('E0308', Format('Argument to "SignalTriggerShutdown" must be integer type, got: "%s"', [ArgType]), Call.Line, Call.Col);
+      Exit('Void');
     end;
 
     if SameText(Call.Callee, 'Free') or SameText(Call.Callee, 'Dispose') then
