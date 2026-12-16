@@ -99,6 +99,7 @@ type
     FSymbols: TSymbolTable;
     FModule: TASTModule;
     FCurrentGenericParam: string;
+    FCurrentReturnType: string;
     FBorrowOps: array of TBorrowOp;
     FBreakSnapStack: array of TBorrowSnapList;
     FContinueSnapStack: array of TBorrowSnapList;
@@ -648,7 +649,8 @@ var
   Call: TASTCallExpr;
   I: Integer;
   FuncSym: TSymbol;
-  RetT: string;
+  RetT, ArgType, FieldPath: string;
+  RootId: TASTIdentifierExpr;
 begin
   Result := '';
   if not Assigned(Expr) then Exit;
@@ -707,9 +709,48 @@ begin
   begin
     Call := TASTCallExpr(Expr);
     if (SameText(Call.Callee, 'SpanFromArray') or SameText(Call.Callee, 'AsSpan') or
-        SameText(Call.Callee, 'AsReadOnlySpan') or SameText(Call.Callee, 'AsBytes') or
+        SameText(Call.Callee, 'AsReadOnlySpan') or
         SameText(Call.Callee, 'StringAsCStr')) and (Call.Args.Count >= 1) then
       Exit(GetStorageLocalOrigin(TASTCallArg(Call.Args[0]).Expr));
+    if SameText(Call.Callee, 'AsBytes') and (Call.Args.Count >= 1) then
+    begin
+      ArgType := '';
+      if (TASTCallArg(Call.Args[0]).Expr is TASTLiteralExpr) and
+         (TASTLiteralExpr(TASTCallArg(Call.Args[0]).Expr).Kind = lkString) then
+        ArgType := 'String'
+      else if ExtractFieldRoot(TASTCallArg(Call.Args[0]).Expr, RootId, FieldPath) and
+              Assigned(FCurrentScope) then
+      begin
+        V := FCurrentScope.Resolve(RootId.Name);
+        if Assigned(V) then
+        begin
+          if FieldPath = '' then
+            ArgType := ResolveAliasType(V.TypeName)
+          else
+            ArgType := ResolveAliasType(GetFieldType(V.TypeName, FieldPath));
+        end;
+      end;
+      if ArgType = 'String' then
+        Exit(GetStorageLocalOrigin(TASTCallArg(Call.Args[0]).Expr));
+      if Assigned(FSymbols) then
+      begin
+        FuncSym := FSymbols.Resolve(Call.Callee);
+        if Assigned(FuncSym) and (FuncSym.Kind = skFunction) and
+           Assigned(FuncSym.Node) and (FuncSym.Node is TASTFunction) then
+        begin
+          RetT := TASTFunction(FuncSym.Node).ReturnType;
+          if TypeContainsViewOrPtr(RetT) then
+          begin
+            for I := 0 to Call.Args.Count - 1 do
+            begin
+              Result := GetExprLocalBorrowOrigin(TASTCallArg(Call.Args[I]).Expr);
+              if Result <> '' then Exit;
+            end;
+          end;
+        end;
+      end;
+      Exit('');
+    end;
     if (SameText(Call.Callee, 'SubSpan') or SameText(Call.Callee, 'SpanFromPtr')) and
        (Call.Args.Count >= 1) then
       Exit(GetExprLocalBorrowOrigin(TASTCallArg(Call.Args[0]).Expr));
@@ -1193,7 +1234,7 @@ var
   Call: TASTCallExpr;
   MExpr: TASTMatchExpr;
   CaseNode: TASTMatchCase;
-  FieldPath, FieldType, MutRoot, BorrowOrigin: string;
+  FieldPath, FieldType, MutRoot, BorrowOrigin, RetT: string;
   I, J, K, SavedBorrowTop: Integer;
   TgtInfo: TBorrowVarInfo;
   CalleeSym: TSymbol;
@@ -1435,6 +1476,8 @@ begin
 
   if Expr is TASTLambdaExpr then
   begin
+    RetT := FCurrentReturnType;
+    FCurrentReturnType := TASTLambdaExpr(Expr).ReturnType;
     EnterScope;
     try
       for I := 0 to TASTLambdaExpr(Expr).Params.Count - 1 do
@@ -1449,6 +1492,7 @@ begin
           CheckStmt(TASTStmt(TASTLambdaExpr(Expr).BodyStmts[I]));
     finally
       LeaveScope;
+      FCurrentReturnType := RetT;
     end;
     Exit;
   end;
@@ -2005,10 +2049,13 @@ begin
     if Assigned(Ret.Expr) then
     begin
       CheckExpr(Ret.Expr, accMove);
-      BorrowOrigin := GetExprLocalBorrowOrigin(Ret.Expr);
-      if BorrowOrigin <> '' then
-        Error('E0310', Format('Cannot return borrowed reference/pointer/Span derived from local variable "%s" — it would dangle after return', [BorrowOrigin]),
-          Ret.Line, Ret.Col);
+      if (FCurrentReturnType = '') or TypeContainsViewOrPtr(FCurrentReturnType) then
+      begin
+        BorrowOrigin := GetExprLocalBorrowOrigin(Ret.Expr);
+        if BorrowOrigin <> '' then
+          Error('E0310', Format('Cannot return borrowed reference/pointer/Span derived from local variable "%s" — it would dangle after return', [BorrowOrigin]),
+            Ret.Line, Ret.Col);
+      end;
     end;
     Result := True;
   end
@@ -2196,10 +2243,12 @@ var
   Param: TASTParam;
   VarDecl: TASTVarDecl;
   VarInfo: TBorrowVarInfo;
-  OldGenericParam, BorrowOrigin: string;
+  OldGenericParam, OldReturnType, BorrowOrigin: string;
 begin
   OldGenericParam := FCurrentGenericParam;
+  OldReturnType := FCurrentReturnType;
   FCurrentGenericParam := Func.GenericParam;
+  FCurrentReturnType := Func.ReturnType;
   EnterScope;
   try
     // Function parameters
@@ -2256,6 +2305,7 @@ begin
   finally
     LeaveScope;
     FCurrentGenericParam := OldGenericParam;
+    FCurrentReturnType := OldReturnType;
   end;
 end;
 

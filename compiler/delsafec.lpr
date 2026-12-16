@@ -648,7 +648,29 @@ Begin
   End
   Else If Pos('--backend=', Arg) = 1 Then
   Begin
-    GlobalBackendOverride := Copy(Arg, 11, Length(Arg));
+    Val := LowerCase(Copy(Arg, 11, Length(Arg)));
+    If (Val = 'pascal') Or (Val = 'fpc') Then
+    Begin
+      GlobalTargetKind := 'pascal';
+      GlobalTargetExplicit := True;
+    End
+    Else If (Val = 'c') Or (Val = 'c99') Then
+    Begin
+      GlobalTargetKind := 'c';
+      GlobalTargetExplicit := True;
+    End
+    Else If Val = 'wasm' Then
+    Begin
+      GlobalTargetKind := 'wasm';
+      GlobalTargetExplicit := True;
+    End
+    Else If Val = 'js' Then
+    Begin
+      GlobalTargetKind := 'js';
+      GlobalTargetExplicit := True;
+    End
+    Else
+      GlobalBackendOverride := Copy(Arg, 11, Length(Arg));
   End
   Else If Arg = '--target=wasm' Then
   Begin
@@ -1216,6 +1238,382 @@ End;
 End;
 End;
 
+Procedure DisambiguatePrivateImportedFunctions(TargetMod: TASTModule);
+Type
+  TPrivRenameEntry = Record
+    SrcMod: string;
+    OldName: string;
+    NewName: string;
+  End;
+Var
+  Entries: array of TPrivRenameEntry;
+  I, J, K: Integer;
+  Func, OtherFunc: TASTFunction;
+  HasCollision: Boolean;
+  SafeMod, CandName: string;
+  Shadowed: TStringList;
+
+  Function IsShadowedName(SList: TStrings; Const AName: String): Boolean;
+  Var
+    Idx: Integer;
+  Begin
+    Result := False;
+    If Not Assigned(SList) Then Exit;
+    For Idx := 0 To SList.Count - 1 Do
+      If SameText(SList[Idx], AName) Then Exit(True);
+  End;
+
+  Function SanitizeModIdent(Const M: String): string;
+  Var
+    P: Integer;
+  Begin
+    If Trim(M) = '' Then Exit('__root');
+    Result := '';
+    For P := 1 To Length(M) Do
+      If M[P] in ['a'..'z', 'A'..'Z', '0'..'9', '_'] Then
+        Result := Result + M[P]
+      Else
+        Result := Result + '_';
+  End;
+
+  Procedure RenameInStmts(Stmts: TASTNodeList; Const TargetModName, OldNm, NewNm: String; BaseShadow: TStringList); Forward;
+
+  Procedure RenameInExpr(Expr: TASTExpr; Const TargetModName, OldNm, NewNm: String; Shadow: TStringList);
+  Var
+    Idx, CIdx: Integer;
+    CE: TASTCallExpr;
+    ME: TASTMatchExpr;
+    MC: TASTMatchCase;
+    LE: TASTLambdaExpr;
+    CaseShadow: TStringList;
+    BName: string;
+  Begin
+    If Not Assigned(Expr) Then Exit;
+    If Expr is TASTIdentifierExpr Then
+    Begin
+      If (Not IsShadowedName(Shadow, TASTIdentifierExpr(Expr).Name)) And
+         SameText(TASTIdentifierExpr(Expr).Name, OldNm) Then
+        TASTIdentifierExpr(Expr).Name := NewNm;
+    End
+    Else If Expr is TASTMemberAccessExpr Then
+      RenameInExpr(TASTMemberAccessExpr(Expr).Target, TargetModName, OldNm, NewNm, Shadow)
+    Else If Expr is TASTBinaryExpr Then
+    Begin
+      RenameInExpr(TASTBinaryExpr(Expr).Left, TargetModName, OldNm, NewNm, Shadow);
+      RenameInExpr(TASTBinaryExpr(Expr).Right, TargetModName, OldNm, NewNm, Shadow);
+    End
+    Else If Expr is TASTUnaryExpr Then
+      RenameInExpr(TASTUnaryExpr(Expr).Expr, TargetModName, OldNm, NewNm, Shadow)
+    Else If Expr is TASTCastExpr Then
+      RenameInExpr(TASTCastExpr(Expr).Expr, TargetModName, OldNm, NewNm, Shadow)
+    Else If Expr is TASTAwaitExpr Then
+      RenameInExpr(TASTAwaitExpr(Expr).Expr, TargetModName, OldNm, NewNm, Shadow)
+    Else If Expr is TASTSpawnExpr Then
+      RenameInExpr(TASTSpawnExpr(Expr).CallExpr, TargetModName, OldNm, NewNm, Shadow)
+    Else If Expr is TASTCallExpr Then
+    Begin
+      CE := TASTCallExpr(Expr);
+      If (Not CE.IsQualified) And (Pos('.', CE.Callee) = 0) And
+         (Not IsShadowedName(Shadow, CE.Callee)) And SameText(CE.Callee, OldNm) Then
+        CE.Callee := NewNm;
+      RenameInExpr(CE.CalleeExpr, TargetModName, OldNm, NewNm, Shadow);
+      For Idx := 0 To CE.Args.Count - 1 Do
+        RenameInExpr(TASTCallArg(CE.Args[Idx]).Expr, TargetModName, OldNm, NewNm, Shadow);
+    End
+    Else If Expr is TASTIndexExpr Then
+    Begin
+      RenameInExpr(TASTIndexExpr(Expr).Target, TargetModName, OldNm, NewNm, Shadow);
+      For Idx := 0 To TASTIndexExpr(Expr).Indices.Count - 1 Do
+        RenameInExpr(TASTExpr(TASTIndexExpr(Expr).Indices[Idx]), TargetModName, OldNm, NewNm, Shadow);
+    End
+    Else If Expr is TASTSetLiteralExpr Then
+      For Idx := 0 To TASTSetLiteralExpr(Expr).Elements.Count - 1 Do
+        RenameInExpr(TASTExpr(TASTSetLiteralExpr(Expr).Elements[Idx]), TargetModName, OldNm, NewNm, Shadow)
+    Else If Expr is TASTMapLiteralExpr Then
+      For Idx := 0 To TASTMapLiteralExpr(Expr).Keys.Count - 1 Do
+      Begin
+        RenameInExpr(TASTExpr(TASTMapLiteralExpr(Expr).Keys[Idx]), TargetModName, OldNm, NewNm, Shadow);
+        If Idx < TASTMapLiteralExpr(Expr).Values.Count Then
+          RenameInExpr(TASTExpr(TASTMapLiteralExpr(Expr).Values[Idx]), TargetModName, OldNm, NewNm, Shadow);
+      End
+    Else If Expr is TASTIfExpr Then
+    Begin
+      RenameInExpr(TASTIfExpr(Expr).Condition, TargetModName, OldNm, NewNm, Shadow);
+      RenameInExpr(TASTIfExpr(Expr).ThenExpr, TargetModName, OldNm, NewNm, Shadow);
+      RenameInExpr(TASTIfExpr(Expr).ElseExpr, TargetModName, OldNm, NewNm, Shadow);
+    End
+    Else If Expr is TASTMatchExpr Then
+    Begin
+      ME := TASTMatchExpr(Expr);
+      RenameInExpr(ME.Expr, TargetModName, OldNm, NewNm, Shadow);
+      For Idx := 0 To ME.Cases.Count - 1 Do
+      Begin
+        MC := TASTMatchCase(ME.Cases[Idx]);
+        CaseShadow := TStringList.Create;
+        Try
+          If Assigned(Shadow) Then CaseShadow.AddStrings(Shadow);
+          If Assigned(MC.Pattern) Then
+          Begin
+            If Assigned(MC.Pattern.Bindings) Then
+              For CIdx := 0 To MC.Pattern.Bindings.Count - 1 Do
+                CaseShadow.Add(MC.Pattern.Bindings[CIdx]);
+            If (MC.Pattern.SubPattern <> '') And (MC.Pattern.SubPattern <> '_') Then
+              CaseShadow.Add(MC.Pattern.SubPattern);
+          End;
+          RenameInExpr(MC.Guard, TargetModName, OldNm, NewNm, CaseShadow);
+          RenameInExpr(MC.ValueExpr, TargetModName, OldNm, NewNm, CaseShadow);
+        Finally
+          CaseShadow.Free;
+        End;
+      End;
+    End
+    Else If Expr is TASTTupleLiteralExpr Then
+      For Idx := 0 To TASTTupleLiteralExpr(Expr).Elements.Count - 1 Do
+        RenameInExpr(TASTExpr(TASTTupleLiteralExpr(Expr).Elements[Idx]), TargetModName, OldNm, NewNm, Shadow)
+    Else If Expr is TASTRecordWithExpr Then
+    Begin
+      RenameInExpr(TASTRecordWithExpr(Expr).BaseExpr, TargetModName, OldNm, NewNm, Shadow);
+      For Idx := 0 To TASTRecordWithExpr(Expr).FieldExprs.Count - 1 Do
+        RenameInExpr(TASTExpr(TASTRecordWithExpr(Expr).FieldExprs[Idx]), TargetModName, OldNm, NewNm, Shadow);
+    End
+    Else If Expr is TASTLambdaExpr Then
+    Begin
+      LE := TASTLambdaExpr(Expr);
+      CaseShadow := TStringList.Create;
+      Try
+        If Assigned(Shadow) Then CaseShadow.AddStrings(Shadow);
+        For Idx := 0 To LE.Params.Count - 1 Do
+        Begin
+          BName := TASTParam(LE.Params[Idx]).Name;
+          CaseShadow.Add(BName);
+        End;
+        RenameInExpr(LE.BodyExpr, TargetModName, OldNm, NewNm, CaseShadow);
+        RenameInStmts(LE.BodyStmts, TargetModName, OldNm, NewNm, CaseShadow);
+      Finally
+        CaseShadow.Free;
+      End;
+    End;
+  End;
+
+  Procedure RenameInStmts(Stmts: TASTNodeList; Const TargetModName, OldNm, NewNm: String; BaseShadow: TStringList);
+  Var
+    Idx, DIdx, CIdx: Integer;
+    S: TASTStmt;
+    VD: TASTVarDecl;
+    FS: TASTForStmt;
+    MS: TASTMatchStmt;
+    MC: TASTMatchCase;
+    ScopeShadow, InnerShadow: TStringList;
+  Begin
+    If Not Assigned(Stmts) Then Exit;
+    ScopeShadow := TStringList.Create;
+    Try
+      If Assigned(BaseShadow) Then ScopeShadow.AddStrings(BaseShadow);
+      For Idx := 0 To Stmts.Count - 1 Do
+      Begin
+        S := TASTStmt(Stmts[Idx]);
+        If S is TASTVarDeclStmt Then
+        Begin
+          For DIdx := 0 To TASTVarDeclStmt(S).Decls.Count - 1 Do
+          Begin
+            VD := TASTVarDecl(TASTVarDeclStmt(S).Decls[DIdx]);
+            RenameInExpr(VD.InitialExpr, TargetModName, OldNm, NewNm, ScopeShadow);
+            ScopeShadow.Add(VD.Name);
+          End;
+        End
+        Else If S is TASTAssignStmt Then
+        Begin
+          RenameInExpr(TASTAssignStmt(S).Target, TargetModName, OldNm, NewNm, ScopeShadow);
+          RenameInExpr(TASTAssignStmt(S).Expr, TargetModName, OldNm, NewNm, ScopeShadow);
+        End
+        Else If S is TASTCallStmt Then
+          RenameInExpr(TASTCallStmt(S).CallExpr, TargetModName, OldNm, NewNm, ScopeShadow)
+        Else If S is TASTReturnStmt Then
+          RenameInExpr(TASTReturnStmt(S).Expr, TargetModName, OldNm, NewNm, ScopeShadow)
+        Else If S is TASTExprStmt Then
+          RenameInExpr(TASTExprStmt(S).Expr, TargetModName, OldNm, NewNm, ScopeShadow)
+        Else If S is TASTRaiseStmt Then
+          RenameInExpr(TASTRaiseStmt(S).Expr, TargetModName, OldNm, NewNm, ScopeShadow)
+        Else If S is TASTIfStmt Then
+        Begin
+          RenameInExpr(TASTIfStmt(S).Condition, TargetModName, OldNm, NewNm, ScopeShadow);
+          RenameInStmts(TASTIfStmt(S).ThenBranch, TargetModName, OldNm, NewNm, ScopeShadow);
+          RenameInStmts(TASTIfStmt(S).ElseBranch, TargetModName, OldNm, NewNm, ScopeShadow);
+        End
+        Else If S is TASTWhileStmt Then
+        Begin
+          RenameInExpr(TASTWhileStmt(S).Condition, TargetModName, OldNm, NewNm, ScopeShadow);
+          RenameInStmts(TASTWhileStmt(S).Body, TargetModName, OldNm, NewNm, ScopeShadow);
+        End
+        Else If S is TASTRepeatStmt Then
+        Begin
+          RenameInStmts(TASTRepeatStmt(S).Body, TargetModName, OldNm, NewNm, ScopeShadow);
+          RenameInExpr(TASTRepeatStmt(S).Condition, TargetModName, OldNm, NewNm, ScopeShadow);
+        End
+        Else If S is TASTForStmt Then
+        Begin
+          FS := TASTForStmt(S);
+          RenameInExpr(FS.StartExpr, TargetModName, OldNm, NewNm, ScopeShadow);
+          RenameInExpr(FS.EndExpr, TargetModName, OldNm, NewNm, ScopeShadow);
+          RenameInExpr(FS.CollectionExpr, TargetModName, OldNm, NewNm, ScopeShadow);
+          InnerShadow := TStringList.Create;
+          Try
+            InnerShadow.AddStrings(ScopeShadow);
+            If FS.VarName <> '' Then InnerShadow.Add(FS.VarName);
+            If FS.ValVarName <> '' Then InnerShadow.Add(FS.ValVarName);
+            RenameInStmts(FS.Body, TargetModName, OldNm, NewNm, InnerShadow);
+          Finally
+            InnerShadow.Free;
+          End;
+        End
+        Else If S is TASTMatchStmt Then
+        Begin
+          MS := TASTMatchStmt(S);
+          RenameInExpr(MS.Expr, TargetModName, OldNm, NewNm, ScopeShadow);
+          For DIdx := 0 To MS.Cases.Count - 1 Do
+          Begin
+            MC := TASTMatchCase(MS.Cases[DIdx]);
+            InnerShadow := TStringList.Create;
+            Try
+              InnerShadow.AddStrings(ScopeShadow);
+              If Assigned(MC.Pattern) Then
+              Begin
+                If Assigned(MC.Pattern.Bindings) Then
+                  For CIdx := 0 To MC.Pattern.Bindings.Count - 1 Do
+                    InnerShadow.Add(MC.Pattern.Bindings[CIdx]);
+                If (MC.Pattern.SubPattern <> '') And (MC.Pattern.SubPattern <> '_') Then
+                  InnerShadow.Add(MC.Pattern.SubPattern);
+              End;
+              RenameInExpr(MC.Guard, TargetModName, OldNm, NewNm, InnerShadow);
+              RenameInExpr(MC.ValueExpr, TargetModName, OldNm, NewNm, InnerShadow);
+              RenameInStmts(MC.Body, TargetModName, OldNm, NewNm, InnerShadow);
+            Finally
+              InnerShadow.Free;
+            End;
+          End;
+        End
+        Else If S is TASTUnsafeStmt Then
+          RenameInStmts(TASTUnsafeStmt(S).Body, TargetModName, OldNm, NewNm, ScopeShadow)
+        Else If S is TASTTryStmt Then
+        Begin
+          RenameInStmts(TASTTryStmt(S).TryBody, TargetModName, OldNm, NewNm, ScopeShadow);
+          RenameInStmts(TASTTryStmt(S).ExceptBody, TargetModName, OldNm, NewNm, ScopeShadow);
+        End
+        Else If S is TASTDeferStmt Then
+        Begin
+          If Assigned(TASTDeferStmt(S).Stmt) Then
+          Begin
+            If TASTDeferStmt(S).Stmt is TASTCallStmt Then
+              RenameInExpr(TASTCallStmt(TASTDeferStmt(S).Stmt).CallExpr, TargetModName, OldNm, NewNm, ScopeShadow)
+            Else If TASTDeferStmt(S).Stmt is TASTExprStmt Then
+              RenameInExpr(TASTExprStmt(TASTDeferStmt(S).Stmt).Expr, TargetModName, OldNm, NewNm, ScopeShadow);
+          End;
+        End;
+      End;
+    Finally
+      ScopeShadow.Free;
+    End;
+  End;
+
+Begin
+  SetLength(Entries, 0);
+  For I := 0 To TargetMod.Functions.Count - 1 Do
+  Begin
+    Func := TASTFunction(TargetMod.Functions[I]);
+    If Func.IsPublic Or Func.IsExtern Or Func.IsExport Or Func.IsInterfaceDecl Or
+       (Func.GenericParams.Count > 0) Or (Func.GenericParam <> '') Then
+      Continue;
+    HasCollision := False;
+    For J := 0 To TargetMod.Functions.Count - 1 Do
+    Begin
+      If I = J Then Continue;
+      OtherFunc := TASTFunction(TargetMod.Functions[J]);
+      If SameText(Func.Name, OtherFunc.Name) And (Not SameText(Func.SourceModule, OtherFunc.SourceModule)) Then
+      Begin
+        HasCollision := True;
+        Break;
+      End;
+    End;
+    If HasCollision Then
+    Begin
+      SafeMod := SanitizeModIdent(Func.SourceModule);
+      CandName := '__delsafe_priv_' + SafeMod + '__' + Func.Name;
+      K := Length(Entries);
+      SetLength(Entries, K + 1);
+      Entries[K].SrcMod := Func.SourceModule;
+      Entries[K].OldName := Func.Name;
+      Entries[K].NewName := CandName;
+    End;
+  End;
+
+  If Length(Entries) = 0 Then Exit;
+
+  For I := 0 To TargetMod.Functions.Count - 1 Do
+  Begin
+    Func := TASTFunction(TargetMod.Functions[I]);
+    For K := 0 To High(Entries) Do
+      If SameText(Func.SourceModule, Entries[K].SrcMod) And
+         (Not Func.IsPublic) And (Not Func.IsExtern) And (Not Func.IsExport) And
+         (Not Func.IsInterfaceDecl) And (Func.GenericParams.Count = 0) And
+         (Func.GenericParam = '') And SameText(Func.Name, Entries[K].OldName) Then
+      Begin
+        Func.Name := Entries[K].NewName;
+        Break;
+      End;
+  End;
+
+  Shadowed := TStringList.Create;
+  Try
+    For K := 0 To High(Entries) Do
+    Begin
+      For I := 0 To TargetMod.Constants.Count - 1 Do
+        If SameText(TASTConstDecl(TargetMod.Constants[I]).SourceModule, Entries[K].SrcMod) Then
+          RenameInExpr(TASTConstDecl(TargetMod.Constants[I]).ValueExpr, Entries[K].SrcMod, Entries[K].OldName, Entries[K].NewName, nil);
+
+      For I := 0 To TargetMod.ModuleVars.Count - 1 Do
+        If SameText(TASTVarDecl(TargetMod.ModuleVars[I]).SourceModule, Entries[K].SrcMod) Then
+          RenameInExpr(TASTVarDecl(TargetMod.ModuleVars[I]).InitialExpr, Entries[K].SrcMod, Entries[K].OldName, Entries[K].NewName, nil);
+
+      For I := 0 To TargetMod.Functions.Count - 1 Do
+      Begin
+        Func := TASTFunction(TargetMod.Functions[I]);
+        If Not SameText(Func.SourceModule, Entries[K].SrcMod) Then Continue;
+        Shadowed.Clear;
+        For J := 0 To Func.Params.Count - 1 Do
+          Shadowed.Add(TASTParam(Func.Params[J]).Name);
+        For J := 0 To Func.Requires.Count - 1 Do
+          RenameInExpr(TASTExpr(Func.Requires[J]), Entries[K].SrcMod, Entries[K].OldName, Entries[K].NewName, Shadowed);
+        For J := 0 To Func.Ensures.Count - 1 Do
+          RenameInExpr(TASTExpr(Func.Ensures[J]), Entries[K].SrcMod, Entries[K].OldName, Entries[K].NewName, Shadowed);
+        For J := 0 To Func.LocalVars.Count - 1 Do
+        Begin
+          RenameInExpr(TASTVarDecl(Func.LocalVars[J]).InitialExpr, Entries[K].SrcMod, Entries[K].OldName, Entries[K].NewName, Shadowed);
+          Shadowed.Add(TASTVarDecl(Func.LocalVars[J]).Name);
+        End;
+        RenameInStmts(Func.Body, Entries[K].SrcMod, Entries[K].OldName, Entries[K].NewName, Shadowed);
+      End;
+
+      If Entries[K].SrcMod = '' Then
+      Begin
+        If Assigned(TargetMod.ProgramBlock) Then
+        Begin
+          Shadowed.Clear;
+          For J := 0 To TargetMod.ProgramBlock.LocalVars.Count - 1 Do
+          Begin
+            RenameInExpr(TASTVarDecl(TargetMod.ProgramBlock.LocalVars[J]).InitialExpr, '', Entries[K].OldName, Entries[K].NewName, Shadowed);
+            Shadowed.Add(TASTVarDecl(TargetMod.ProgramBlock.LocalVars[J]).Name);
+          End;
+          RenameInStmts(TargetMod.ProgramBlock.Body, '', Entries[K].OldName, Entries[K].NewName, Shadowed);
+        End;
+        RenameInStmts(TargetMod.InitBody, '', Entries[K].OldName, Entries[K].NewName, nil);
+        RenameInStmts(TargetMod.FiniBody, '', Entries[K].OldName, Entries[K].NewName, nil);
+      End;
+    End;
+  Finally
+    Shadowed.Free;
+  End;
+End;
+
 Procedure ResolveModuleImports(TargetMod: TASTModule; Const BaseDir: String;
                                Visited: TStringList; DependencyFiles: TStrings = nil;
                                InterfaceOnly: Boolean = False;
@@ -1257,6 +1655,8 @@ Begin
       TargetMod.InitProcs.Add(InitList[I]);
     For I := 0 To FiniList.Count - 1 Do
       TargetMod.FiniProcs.Add(FiniList[I]);
+    If Not InterfaceOnly Then
+      DisambiguatePrivateImportedFunctions(TargetMod);
   Finally
     AllConsts.Free;
     AllModVars.Free;
@@ -4342,10 +4742,13 @@ Begin
 
   InputFile := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Entry, '/', PathDelim, [rfReplaceAll]);
   OutputExe := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Output, '/', PathDelim, [rfReplaceAll]);
-  If ProjConfig.Backend <> '' Then
-    GlobalTargetKind := LowerCase(ProjConfig.Backend)
-  Else
-    GlobalTargetKind := 'pascal';
+  If Not GlobalTargetExplicit Then
+  Begin
+    If ProjConfig.Backend <> '' Then
+      GlobalTargetKind := LowerCase(ProjConfig.Backend)
+    Else
+      GlobalTargetKind := 'pascal';
+  End;
   OptionTargetPascal := GlobalTargetKind <> 'c';
   OptionCheckOnly := False;
   OptionJSONDiag := False;
@@ -4415,8 +4818,30 @@ Begin
       // Consumed by workspace selector
     Else If ParsePathFlag(Arg, I) Then
       // Consumed by the path flag
-    Else If Arg = '--target=pascal' Then OptionTargetPascal := True
-    Else If Arg = '--target=c' Then OptionTargetPascal := False
+    Else If (Arg = '--target=pascal') Or (Arg = '--backend=pascal') Or (Arg = '--backend=fpc') Then
+    Begin
+      OptionTargetPascal := True;
+      GlobalTargetKind := 'pascal';
+      GlobalTargetExplicit := True;
+    End
+    Else If (Arg = '--target=c') Or (Arg = '--backend=c') Or (Arg = '--backend=c99') Then
+    Begin
+      OptionTargetPascal := False;
+      GlobalTargetKind := 'c';
+      GlobalTargetExplicit := True;
+    End
+    Else If (Arg = '--target=wasm') Or (Arg = '--backend=wasm') Then
+    Begin
+      OptionTargetPascal := False;
+      GlobalTargetKind := 'wasm';
+      GlobalTargetExplicit := True;
+    End
+    Else If (Arg = '--target=js') Or (Arg = '--backend=js') Then
+    Begin
+      OptionTargetPascal := False;
+      GlobalTargetKind := 'js';
+      GlobalTargetExplicit := True;
+    End
     Else If Arg = '--check-only' Then OptionCheckOnly := True
     Else If Arg = '--incremental' Then OptionIncremental := True
     Else If Arg = '--no-incremental' Then OptionIncremental := False
@@ -5640,19 +6065,19 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'test') Then
           WsPkgFilter := Copy(Arg, 11, Length(Arg))
         Else If (Arg = '--workspace') Or (Arg = '--all') Then
           WsAllFlag := True
-        Else If Arg = '--target=pascal' Then
+        Else If (Arg = '--target=pascal') Or (Arg = '--backend=pascal') Or (Arg = '--backend=fpc') Then
           Begin
             OptionTargetPascal := True;
             OptionTargetAll := False;
             HasExplicitTarget := True;
           End
-        Else If Arg = '--target=c' Then
+        Else If (Arg = '--target=c') Or (Arg = '--backend=c') Or (Arg = '--backend=c99') Then
           Begin
             OptionTargetPascal := False;
             OptionTargetAll := False;
             HasExplicitTarget := True;
           End
-        Else If (Arg = '--target=all') Or (Arg = '--both') Then
+        Else If (Arg = '--target=all') Or (Arg = '--backend=all') Or (Arg = '--both') Then
           Begin
             OptionTargetAll := True;
             HasExplicitTarget := True;
@@ -5839,8 +6264,8 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'bench') Then
     While I <= ParamCount Do
       Begin
         Arg := ParamStr(I);
-        If Arg = '--target=pascal' Then OptionTargetPascal := True
-        Else If Arg = '--target=c' Then OptionTargetPascal := False
+        If (Arg = '--target=pascal') Or (Arg = '--backend=pascal') Or (Arg = '--backend=fpc') Then OptionTargetPascal := True
+        Else If (Arg = '--target=c') Or (Arg = '--backend=c') Or (Arg = '--backend=c99') Then OptionTargetPascal := False
         Else If (Arg = '--compare') Or (Arg = '--all-targets') Then OptionCompare := True
         Else If (Arg = '--format=json') Or (Arg = '--json') Then OptionJSON := True
         Else If Pos('--iters=', Arg) = 1 Then BenchIters := StrToIntDef(Copy(Arg, 9, Length(Arg)), 100)
@@ -5922,8 +6347,8 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'profile') Then
     While I <= ParamCount Do
       Begin
         Arg := ParamStr(I);
-        If Arg = '--target=pascal' Then OptionTargetPascal := True
-        Else If Arg = '--target=c' Then OptionTargetPascal := False
+        If (Arg = '--target=pascal') Or (Arg = '--backend=pascal') Or (Arg = '--backend=fpc') Then OptionTargetPascal := True
+        Else If (Arg = '--target=c') Or (Arg = '--backend=c') Or (Arg = '--backend=c99') Then OptionTargetPascal := False
         Else If (Arg = '--format=json') Or (Arg = '--json') Then OptionJSON := True
         Else If Pos('--runs=', Arg) = 1 Then ProfileRuns := StrToIntDef(Copy(Arg, 8, Length(Arg)), 3)
         Else If FilterName = '' Then FilterName := Arg;
@@ -6158,10 +6583,16 @@ While I <= ParamCount Do
            End
     Else If (Arg = '--opt') Or (Arg = '-O') Then
            OptionOptimize := True
-    Else If Arg = '--target=pascal' Then
-           OptionTargetPascal := True
-    Else If Arg = '--target=c' Then
-           OptionTargetPascal := False
+    Else If (Arg = '--target=pascal') Or (Arg = '--backend=pascal') Or (Arg = '--backend=fpc') Then
+           Begin
+             OptionTargetPascal := True;
+             GlobalTargetKind := 'pascal';
+           End
+    Else If (Arg = '--target=c') Or (Arg = '--backend=c') Or (Arg = '--backend=c99') Then
+           Begin
+             OptionTargetPascal := False;
+             GlobalTargetKind := 'c';
+           End
     Else If (Arg = '--emit-json-diag') Or (Arg = '--emit-json-diagnostics') Then
            OptionJSONDiag := True
     Else If Arg = '-o' Then

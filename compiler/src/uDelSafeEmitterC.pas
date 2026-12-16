@@ -320,11 +320,34 @@ function TDelSafeEmitterC.FindEnumVariantUnqualified(const AName: string; out En
 var
   I, J: Integer;
   E: TASTEnumDecl;
+  Func: TASTFunction;
 begin
   Result := False;
   Enm := nil;
   VarN := nil;
   if not Assigned(FModule) then Exit;
+  if Assigned(FCurrentFunc) then
+  begin
+    for I := 0 to FCurrentFunc.Params.Count - 1 do
+      if SameText(TASTParam(FCurrentFunc.Params[I]).Name, AName) then Exit(False);
+    for I := 0 to FCurrentFunc.LocalVars.Count - 1 do
+      if SameText(TASTVarDecl(FCurrentFunc.LocalVars[I]).Name, AName) then Exit(False);
+  end
+  else if Assigned(FProgramBlock) then
+  begin
+    for I := 0 to FProgramBlock.LocalVars.Count - 1 do
+      if SameText(TASTVarDecl(FProgramBlock.LocalVars[I]).Name, AName) then Exit(False);
+  end;
+  for I := 0 to FModule.Constants.Count - 1 do
+    if SameText(TASTConstDecl(FModule.Constants[I]).Name, AName) then Exit(False);
+  for I := 0 to FModule.ModuleVars.Count - 1 do
+    if SameText(TASTVarDecl(FModule.ModuleVars[I]).Name, AName) then Exit(False);
+  for I := 0 to FModule.Functions.Count - 1 do
+  begin
+    Func := TASTFunction(FModule.Functions[I]);
+    if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') and SameText(Func.Name, AName) then
+      Exit(False);
+  end;
   for I := 0 to FModule.Types.Count - 1 do
   begin
     if TASTNode(FModule.Types[I]) is TASTEnumDecl then
@@ -4466,8 +4489,6 @@ begin
       Result := 'NULL'
     else if IsMutBorrowParam(Id.Name) then
       Result := '(*' + Id.Name + ')'
-    else if FindEnumVariantUnqualified(Id.Name, Enm, VarN) and Enm.HasPayload then
-      Result := Enm.Name + '_' + VarN.Name + '()'
     else if Id.IsFnValueRef and (Id.ResolvedFnType <> '') then
     begin
       if Pos('cfn(', Id.ResolvedFnType) = 1 then
@@ -4480,6 +4501,13 @@ begin
         RegisterThunkFunc(Id.Name);
         Result := Format('((DelSafeFn_%s){ __delsafe_thunk_%s, NULL })', [RegisterFnType(Id.ResolvedFnType), Id.Name]);
       end;
+    end
+    else if FindEnumVariantUnqualified(Id.Name, Enm, VarN) then
+    begin
+      if Enm.HasPayload then
+        Result := Enm.Name + '_' + VarN.Name + '()'
+      else
+        Result := Enm.Name + '_' + VarN.Name;
     end
     else
       Result := Id.Name;
@@ -5113,8 +5141,13 @@ begin
     if SameText(Call.Callee, 'Push') then
     begin
       TargetStr := EmitExpr(TASTCallArg(Call.Args[0]).Expr);
-      Result := Format('do { %s = (__typeof__(%s))DelSafeDynSetLength(%s, sizeof(*(%s)), DelSafeDynLen(%s) + 1); (%s)[DelSafeDynLen(%s) - 1] = %s; } while (0)',
-        [TargetStr, TargetStr, TargetStr, TargetStr, TargetStr, TargetStr, TargetStr, EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
+      if (not FFreestanding) and (Call.Args.Count >= 2) and
+         (Pos('array of ', ResolveAliasType(GetExprTypeName(TASTCallArg(Call.Args[1]).Expr))) = 1) then
+        Result := Format('do { %s = (__typeof__(%s))DelSafeDynSetLength(%s, sizeof(*(%s)), DelSafeDynLen(%s) + 1); (%s)[DelSafeDynLen(%s) - 1] = ((__typeof__(*(%s)))DelSafeDynShare((void*)(%s))); } while (0)',
+          [TargetStr, TargetStr, TargetStr, TargetStr, TargetStr, TargetStr, TargetStr, TargetStr, EmitExpr(TASTCallArg(Call.Args[1]).Expr)])
+      else
+        Result := Format('do { %s = (__typeof__(%s))DelSafeDynSetLength(%s, sizeof(*(%s)), DelSafeDynLen(%s) + 1); (%s)[DelSafeDynLen(%s) - 1] = %s; } while (0)',
+          [TargetStr, TargetStr, TargetStr, TargetStr, TargetStr, TargetStr, TargetStr, EmitExpr(TASTCallArg(Call.Args[1]).Expr)]);
       Exit;
     end;
 
@@ -6838,6 +6871,10 @@ begin
         else
           Emit(Format('memset(&%s, 0, sizeof(%s));', [VarDecl.Name, VarDecl.Name]));
       end
+      else if (not FFreestanding) and (Pos('array of ', ResolveAliasType(VarDecl.TypeName)) = 1) and
+              (not IsDefaultCallExpr(VarDecl.InitialExpr)) then
+        Emit(Format('%s = ((%s)DelSafeDynShare((void*)(%s)));',
+          [VarDecl.Name, EmitTypeRef(VarDecl.TypeName), EmitExpr(VarDecl.InitialExpr)]))
       else
         Emit(Format('%s = %s;', [VarDecl.Name, EmitExpr(VarDecl.InitialExpr)]));
     end;
@@ -6909,7 +6946,18 @@ begin
         EmitExpr(TASTExpr(TASTIndexExpr(Assign.Target).Indices[0])),
         EmitExpr(Assign.Expr)]))
     else if (Assign.Target is TASTIdentifierExpr) and IsMutBorrowParam(TASTIdentifierExpr(Assign.Target).Name) then
-      Emit(Format('*%s = %s;', [TASTIdentifierExpr(Assign.Target).Name, EmitExpr(Assign.Expr)]))
+    begin
+      if (not FFreestanding) and (Pos('array of ', ResolveAliasType(TargetT)) = 1) and
+         (not IsDefaultCallExpr(Assign.Expr)) and (not (Assign.Expr is TASTSetLiteralExpr)) then
+        Emit(Format('*%s = ((%s)DelSafeDynShare((void*)(%s)));',
+          [TASTIdentifierExpr(Assign.Target).Name, EmitTypeRef(TargetT), EmitExpr(Assign.Expr)]))
+      else
+        Emit(Format('*%s = %s;', [TASTIdentifierExpr(Assign.Target).Name, EmitExpr(Assign.Expr)]));
+    end
+    else if (not FFreestanding) and (Pos('array of ', ResolveAliasType(TargetT)) = 1) and
+            (not IsDefaultCallExpr(Assign.Expr)) and (not (Assign.Expr is TASTSetLiteralExpr)) then
+      Emit(Format('%s = ((%s)DelSafeDynShare((void*)(%s)));',
+        [EmitExpr(Assign.Target), EmitTypeRef(TargetT), EmitExpr(Assign.Expr)]))
     else
       Emit(Format('%s = %s;', [EmitExpr(Assign.Target), EmitExpr(Assign.Expr)]));
   end
@@ -7181,26 +7229,47 @@ begin
     end
     else
     begin
-      if FTryDepth > 0 then
-        Emit(Format('g_delsafe_jmp_top -= %d;', [FTryDepth]));
       if Assigned(Ret.Expr) then
       begin
         if Assigned(FCurrentFunc) and FCurrentFunc.IsAsync then
         begin
           TName := EmitTypeRef('Task<' + FCurrentFunc.ReturnType + '>');
-          Emit(Format('do { %s __ret_task; memset(&__ret_task, 0, sizeof(__ret_task)); __ret_task.is_completed = true; __ret_task.value = %s; return __ret_task; } while (0);',
-            [TName, EmitExpr(Ret.Expr)]));
+          if FTryDepth > 0 then
+            Emit(Format('do { %s __ret_task; memset(&__ret_task, 0, sizeof(__ret_task)); __ret_task.is_completed = true; __ret_task.value = %s; g_delsafe_jmp_top -= %d; return __ret_task; } while (0);',
+              [TName, EmitExpr(Ret.Expr), FTryDepth]))
+          else
+            Emit(Format('do { %s __ret_task; memset(&__ret_task, 0, sizeof(__ret_task)); __ret_task.is_completed = true; __ret_task.value = %s; return __ret_task; } while (0);',
+              [TName, EmitExpr(Ret.Expr)]));
+        end
+        else if FTryDepth > 0 then
+        begin
+          if Assigned(FCurrentFunc) and (FCurrentFunc.ReturnType <> '') and (not SameText(FCurrentFunc.ReturnType, 'Void')) then
+            TName := EmitTypeRef(FCurrentFunc.ReturnType)
+          else
+            TName := '';
+          if TName <> '' then
+            Emit(Format('{ %s __delsafe_ret = %s; g_delsafe_jmp_top -= %d; return __delsafe_ret; }',
+              [TName, EmitExpr(Ret.Expr), FTryDepth]))
+          else
+            Emit(Format('{ __typeof__(%s) __delsafe_ret = %s; g_delsafe_jmp_top -= %d; return __delsafe_ret; }',
+              [EmitExpr(Ret.Expr), EmitExpr(Ret.Expr), FTryDepth]));
         end
         else
           Emit(Format('return %s;', [EmitExpr(Ret.Expr)]));
       end
       else if Assigned(FCurrentFunc) and FCurrentFunc.IsAsync then
       begin
+        if FTryDepth > 0 then
+          Emit(Format('g_delsafe_jmp_top -= %d;', [FTryDepth]));
         TName := EmitTypeRef('Task<' + FCurrentFunc.ReturnType + '>');
         Emit(Format('do { %s __ret_task; memset(&__ret_task, 0, sizeof(__ret_task)); __ret_task.is_completed = true; return __ret_task; } while (0);', [TName]));
       end
       else
+      begin
+        if FTryDepth > 0 then
+          Emit(Format('g_delsafe_jmp_top -= %d;', [FTryDepth]));
         Emit('return;');
+      end;
     end;
   end
   else if Stmt is TASTAsmStmt then
@@ -7347,7 +7416,10 @@ begin
       CtorParams := CtorParams + Format('const void* a_%s', [Field.Name])
     else
       CtorParams := CtorParams + Format('%s a_%s', [EmitTypeRef(Field.TypeName), Field.Name]);
-    CtorInit := CtorInit + Format('.%s = a_%s', [Field.Name, Field.Name]);
+    if (not FFreestanding) and (Pos('array of ', ResolveAliasType(Field.TypeName)) = 1) then
+      CtorInit := CtorInit + Format('.%s = (%s)DelSafeDynShare((void*)a_%s)', [Field.Name, EmitTypeRef(Field.TypeName), Field.Name])
+    else
+      CtorInit := CtorInit + Format('.%s = a_%s', [Field.Name, Field.Name]);
     if I < Rec.Fields.Count - 1 then
     begin
       CtorParams := CtorParams + ', ';
@@ -7370,6 +7442,8 @@ begin
         Emit(Format('        for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.%s)[_fi] = ((const uint8_t*)a_%s)[_fi];', [Field.Name, Field.Name]));
         Emit('    }');
       end
+      else if (not FFreestanding) and (Pos('array of ', ResolveAliasType(Field.TypeName)) = 1) then
+        Emit(Format('    _r.%s = (%s)DelSafeDynShare((void*)a_%s);', [Field.Name, EmitTypeRef(Field.TypeName), Field.Name]))
       else
         Emit(Format('    _r.%s = a_%s;', [Field.Name, Field.Name]));
     end;
@@ -7468,8 +7542,6 @@ begin
   DecIndent;
   Emit(Format('} T%s;', [Enm.Name]));
   Emit(Format('typedef T%s %s;', [Enm.Name, Enm.Name]));
-  for I := 0 to Enm.Variants.Count - 1 do
-    Emit(Format('#define %s %s_%s', [TASTEnumVariant(Enm.Variants[I]).Name, Enm.Name, TASTEnumVariant(Enm.Variants[I]).Name]));
   Emit('');
 end;
 
@@ -9772,7 +9844,13 @@ begin
     Emit('typedef struct {');
     Emit('    size_t len;');
     Emit('    size_t cap;');
+    Emit('    size_t shared;');
     Emit('} DelSafeDynHeader;');
+    Emit('');
+    Emit('static inline void* DelSafeDynShare(void* arr) {');
+    Emit('    if (arr) ((DelSafeDynHeader*)arr - 1)->shared = 1;');
+    Emit('    return arr;');
+    Emit('}');
     Emit('');
     Emit('static inline size_t DelSafeDynLen(const void* arr) {');
     Emit('    if (!arr) return 0;');
@@ -9783,7 +9861,19 @@ begin
     Emit('    DelSafeDynHeader* hdr = arr ? ((DelSafeDynHeader*)arr - 1) : NULL;');
     Emit('    size_t old_cap = hdr ? hdr->cap : 0;');
     Emit('    size_t old_len = hdr ? hdr->len : 0;');
-    Emit('    if (new_len > old_cap || !hdr) {');
+    Emit('    if (!hdr || new_len == 0 || hdr->shared) {');
+    Emit('        size_t new_cap = 8;');
+    Emit('        while (new_cap < new_len) new_cap *= 2;');
+    Emit('        DelSafeDynHeader* new_hdr = (DelSafeDynHeader*)malloc(sizeof(DelSafeDynHeader) + new_cap * elem_size);');
+    Emit('        size_t copy_len = (hdr && new_len > 0) ? (new_len < old_len ? new_len : old_len) : 0;');
+    Emit('        if (copy_len > 0) memcpy(new_hdr + 1, hdr + 1, copy_len * elem_size);');
+    Emit('        if (new_len > copy_len) memset((char*)(new_hdr + 1) + copy_len * elem_size, 0, (new_len - copy_len) * elem_size);');
+    Emit('        new_hdr->len = new_len;');
+    Emit('        new_hdr->cap = new_cap;');
+    Emit('        new_hdr->shared = 0;');
+    Emit('        return (void*)(new_hdr + 1);');
+    Emit('    }');
+    Emit('    if (new_len > old_cap) {');
     Emit('        size_t new_cap = old_cap == 0 ? 8 : old_cap;');
     Emit('        while (new_cap < new_len) new_cap *= 2;');
     Emit('        DelSafeDynHeader* new_hdr = (DelSafeDynHeader*)realloc(hdr, sizeof(DelSafeDynHeader) + new_cap * elem_size);');
@@ -9799,6 +9889,7 @@ begin
     Emit('');
     Emit('static inline void DelSafeDynFree(void* arr) {');
     Emit('    if (!arr) return;');
+    Emit('    if (((DelSafeDynHeader*)arr - 1)->shared) return;');
     Emit('    free((DelSafeDynHeader*)arr - 1);');
     Emit('}');
     Emit('');
@@ -9807,6 +9898,7 @@ begin
       Emit('static inline void* DelSafeDynDelete(void* arr, size_t elem_size, int64_t idx) {');
       Emit('    size_t n = DelSafeDynLen(arr);');
       Emit('    if (!arr || idx < 0 || (size_t)idx >= n) return arr;');
+      Emit('    if (((DelSafeDynHeader*)arr - 1)->shared) arr = DelSafeDynSetLength(arr, elem_size, n);');
       Emit('    char* p = (char*)arr;');
       Emit('    size_t tail = (n - 1 - (size_t)idx) * elem_size;');
       Emit('    char* dst = p + (size_t)idx * elem_size;');

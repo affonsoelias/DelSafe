@@ -132,7 +132,20 @@ var
 begin
   Idx := FindSymbolIndex(Sym.Name);
   if Idx <> -1 then
+  begin
+    if Sym.Kind = skEnumVariant then
+    begin
+      Sym.Free;
+      Exit;
+    end;
+    if (TSymbol(FSymbols[Idx]).Kind = skEnumVariant) and (Sym.Kind <> skEnumVariant) then
+    begin
+      TSymbol(FSymbols[Idx]).Free;
+      FSymbols[Idx] := Sym;
+      Exit;
+    end;
     raise Exception.CreateFmt('Symbol "%s" already defined in this scope at line %d', [Sym.Name, TSymbol(FSymbols[Idx]).Line]);
+  end;
   FSymbols.Add(Sym);
 end;
 

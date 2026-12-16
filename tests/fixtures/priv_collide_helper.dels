@@ -1,0 +1,54 @@
+module priv_collide_helper;
+
+interface
+
+type
+    HelperErr = enum
+        NotFound,
+        Debug
+    end enum;
+
+    PrunedDynRec = record
+        key: String;
+        val: String;
+    end record;
+
+function CallHelperPrivBase64(idx: Int32) return String;
+function UnusedHelperDynResult(flag: Bool) return Result<array of PrunedDynRec, String>;
+function CheckHelperErrKind(e: HelperErr) return Int32;
+
+implementation
+
+function Base64Char(idx: Int32) return String is
+begin
+    if idx = 0 then
+        return "H";
+    end if;
+    return "X";
+end Base64Char;
+
+function CallHelperPrivBase64(idx: Int32) return String is
+begin
+    return Base64Char(idx);
+end CallHelperPrivBase64;
+
+function UnusedHelperDynResult(flag: Bool) return Result<array of PrunedDynRec, String> is
+var
+    outArr: array of PrunedDynRec;
+begin
+    SetLength(outArr, 0);
+    if flag then
+        return Ok(outArr);
+    end if;
+    return Err("unused");
+end UnusedHelperDynResult;
+
+function CheckHelperErrKind(e: HelperErr) return Int32 is
+begin
+    if e = HelperErr.NotFound then
+        return 404;
+    end if;
+    return 100;
+end CheckHelperErrKind;
+
+end priv_collide_helper.

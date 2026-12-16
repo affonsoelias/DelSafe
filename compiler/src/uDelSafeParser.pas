@@ -497,13 +497,13 @@ begin
       Advance;
     end;
     if Depth <> 0 then Exit(False);
-    if Check(tokFatArrow) or Check(tokBegin) or Check(tokIs) or Check(tokReturn) then
+    if Check(tokFatArrow) or Check(tokBegin) or Check(tokIs) or Check(tokReturn) or Check(tokVar) or Check(tokLet) then
       Exit(True);
     if Match(tokColon) then
     begin
       try
         ParseTypeRef;
-        Result := Check(tokFatArrow) or Check(tokBegin) or Check(tokIs);
+        Result := Check(tokFatArrow) or Check(tokBegin) or Check(tokIs) or Check(tokVar) or Check(tokLet);
       except
         Result := False;
       end;
@@ -2965,6 +2965,7 @@ var
   IdxExpr: TASTIndexExpr;
   TupExpr: TASTTupleLiteralExpr;
   LambdaExpr: TASTLambdaExpr;
+  LambdaVarStmt: TASTVarDeclStmt;
   POwn: TOwnershipKind;
   ParamNames, GenArgs: TStringList;
   SavedState: TParserState;
@@ -3041,6 +3042,12 @@ begin
       else
       begin
         Match(tokIs);
+        while Check(tokVar) or Check(tokLet) do
+        begin
+          LambdaVarStmt := TASTVarDeclStmt.Create(FCurTok.Line, FCurTok.Col);
+          ParseVarSection(LambdaVarStmt.Decls);
+          LambdaExpr.BodyStmts.Add(LambdaVarStmt);
+        end;
         Expect(tokBegin, 'Expected "=>" or "begin" in lambda body');
         while not Check(tokEnd) and not Check(tokEOF) do
         begin

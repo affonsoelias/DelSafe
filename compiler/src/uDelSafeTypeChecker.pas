@@ -180,6 +180,7 @@ type
     procedure NormalizeModuleSignatures(AModule: TASTModule);
     function TypeImplementsTrait(const ATypeName, ATraitName: string): Boolean;
     function FindTraitMethod(const ATypeName, AMethodName: string): string;
+    function HasAnyTraitMethodNamed(const AMethodName: string): Boolean;
     function MonomorphizeFunction(OriginalFunc: TASTFunction; ConcreteArgs: TStringList): TASTFunction;
     procedure SubstituteGenericInExpr(Expr: TASTExpr; GenericParams, ConcreteArgs: TStringList);
     procedure SubstituteGenericInStmts(Stmts: TASTNodeList; GenericParams, ConcreteArgs: TStringList);
@@ -4645,6 +4646,30 @@ begin
       Sym := nil;
   end;
 
+  if Assigned(Sym) and (Sym.Kind = skFunction) and (Sym.Line = 0) and (Sym.Node = nil) and
+     (Call.Args.Count > 0) and HasAnyTraitMethodNamed(Call.Callee) and
+     (not SameText(Call.Callee, 'Default')) and (not SameText(Call.Callee, 'SizeOf')) and
+     (not SameText(Call.Callee, 'AlignOf')) and (not SameText(Call.Callee, 'OffsetOf')) and
+     (not SameText(Call.Callee, 'PtrFromAddr')) and (not SameText(Call.Callee, 'VolatileRead')) and
+     (not SameText(Call.Callee, 'VolatileWrite')) then
+  begin
+    ArgType := CheckExpr(TASTCallArg(Call.Args[0]).Expr);
+    if ArgType = 'IntLiteral' then ArgType := 'Int32'
+    else if ArgType = 'FloatLiteral' then ArgType := 'Float64';
+    if Pos('Box<', ArgType) = 1 then
+    begin
+      ArgType := Copy(ArgType, 5, Length(ArgType) - 5);
+      if (Length(ArgType) > 0) and (ArgType[Length(ArgType)] = '>') then
+        ArgType := Copy(ArgType, 1, Length(ArgType) - 1);
+    end;
+    Mangled := FindTraitMethod(ArgType, Call.Callee);
+    if Mangled <> '' then
+    begin
+      Call.Callee := Mangled;
+      Sym := FSymbols.Resolve(Call.Callee);
+    end;
+  end;
+
   if not Assigned(Sym) then
   begin
     // Trait method resolution via first argument (UFCS)
@@ -8905,6 +8930,20 @@ begin
       Exit(Info^.MangledMethod);
   end;
   Result := '';
+end;
+
+function TDelSafeTypeChecker.HasAnyTraitMethodNamed(const AMethodName: string): Boolean;
+var
+  I: Integer;
+  Info: PTraitImplInfo;
+begin
+  for I := 0 to FTraitImpls.Count - 1 do
+  begin
+    Info := PTraitImplInfo(FTraitImpls[I]);
+    if SameText(Info^.OriginalMethod, AMethodName) then
+      Exit(True);
+  end;
+  Result := False;
 end;
 
 procedure TDelSafeTypeChecker.SubstituteGenericInExpr(Expr: TASTExpr; GenericParams, ConcreteArgs: TStringList);

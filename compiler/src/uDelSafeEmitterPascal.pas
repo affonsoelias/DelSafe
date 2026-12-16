@@ -1733,11 +1733,34 @@ Type
       Var 
         I, J: Integer;
         E: TASTEnumDecl;
+        Func: TASTFunction;
       Begin
         Result := False;
         Enm := Nil;
         VarN := Nil;
         If Not Assigned(FModule) Then Exit;
+        If Assigned(FCurrentFunc) Then
+          Begin
+            For I := 0 To FCurrentFunc.Params.Count - 1 Do
+              If SameText(TASTParam(FCurrentFunc.Params[I]).Name, AName) Then Exit(False);
+            For I := 0 To FCurrentFunc.LocalVars.Count - 1 Do
+              If SameText(TASTVarDecl(FCurrentFunc.LocalVars[I]).Name, AName) Then Exit(False);
+          End
+        Else If Assigned(FProgramBlock) Then
+          Begin
+            For I := 0 To FProgramBlock.LocalVars.Count - 1 Do
+              If SameText(TASTVarDecl(FProgramBlock.LocalVars[I]).Name, AName) Then Exit(False);
+          End;
+        For I := 0 To FModule.Constants.Count - 1 Do
+          If SameText(TASTConstDecl(FModule.Constants[I]).Name, AName) Then Exit(False);
+        For I := 0 To FModule.ModuleVars.Count - 1 Do
+          If SameText(TASTVarDecl(FModule.ModuleVars[I]).Name, AName) Then Exit(False);
+        For I := 0 To FModule.Functions.Count - 1 Do
+          Begin
+            Func := TASTFunction(FModule.Functions[I]);
+            If (Func.GenericParams.Count = 0) And (Func.GenericParam = '') And SameText(Func.Name, AName) Then
+              Exit(False);
+          End;
         For I := 0 To FModule.Types.Count - 1 Do
           Begin
             If TASTNode(FModule.Types[I]) is TASTEnumDecl Then
@@ -5055,13 +5078,6 @@ Begin
         End
       Else If Id.Name = 'None' Then
              Result := 'nil'
-      Else If FindEnumVariantUnqualified(Id.Name, Enm, VarN) Then
-             Begin
-               If Enm.HasPayload Then
-                 Result := Enm.Name + '_' + VarN.Name + '()'
-               Else
-                 Result := Enm.Name + '_' + VarN.Name;
-             End
       Else If Id.IsFnValueRef And (Id.ResolvedFnType <> '') Then
              Begin
                If Pos('cfn(', ResolveAliasType(Id.ResolvedFnType)) = 1 Then
@@ -5070,6 +5086,13 @@ Begin
                Else
                  Result := Format('DelSafeMakeFn_%s(@__delsafe_thunk_%s, nil)', [
                            FnTypeTag(Id.ResolvedFnType), Id.Name]);
+             End
+      Else If FindEnumVariantUnqualified(Id.Name, Enm, VarN) Then
+             Begin
+               If Enm.HasPayload Then
+                 Result := Enm.Name + '_' + VarN.Name + '()'
+               Else
+                 Result := Enm.Name + '_' + VarN.Name;
              End
       Else
         Result := Id.Name;
@@ -13135,7 +13158,41 @@ Begin
                   Changed := True;
                 End;
             End;
+          If Assigned(FDynTags) Then
+            For I := 0 To FDynTags.Count - 1 Do
+              Begin
+                If (Pos('TDelSafeDyn_' + FDynTags[I], ReachText) > 0) And
+                   (Pos(EmitTypeRef(FDynElems[I]), ReachText) = 0) Then
+                  Begin
+                    ReachText := ReachText + #10 + EmitTypeRef(FDynElems[I]);
+                    Changed := True;
+                  End;
+              End;
         Until Not Changed;
+        If Assigned(FDynTags) Then
+          For I := FDynTags.Count - 1 Downto 0 Do
+            If Pos('TDelSafeDyn_' + FDynTags[I], ReachText) = 0 Then
+              Begin
+                FDynTags.Delete(I);
+                FDynElems.Delete(I);
+              End;
+        If Assigned(FSpanTags) Then
+          For I := FSpanTags.Count - 1 Downto 0 Do
+            If (Pos('TDelSafeSpan_' + FSpanTags[I], ReachText) = 0) And
+               (Pos('DelSafeMakeSpan_' + FSpanTags[I], ReachText) = 0) And
+               (Pos('DelSafeSpanAt_' + FSpanTags[I], ReachText) = 0) And
+               (Pos('DelSafeSubSpan_' + FSpanTags[I], ReachText) = 0) Then
+              Begin
+                FSpanTags.Delete(I);
+                FSpanElems.Delete(I);
+              End;
+        If Assigned(FCFnTags) Then
+          For I := FCFnTags.Count - 1 Downto 0 Do
+            If Pos('TDelSafeCFn_' + FCFnTags[I], ReachText) = 0 Then
+              Begin
+                FCFnTags.Delete(I);
+                FCFnSigs.Delete(I);
+              End;
       End;
 
     UsedOptCount := 0;
