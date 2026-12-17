@@ -1,0 +1,23 @@
+module v060_mod_auth;
+
+import v060_mod_b;
+import v060_mod_a as AliasA;
+
+interface
+
+function JwtSignHS256(borrow msg: String) return String;
+function AuthCheck() return String;
+
+implementation
+
+function JwtSignHS256(borrow msg: String) return String is
+begin
+    return "AUTH_JWT:" + msg;
+end JwtSignHS256;
+
+function AuthCheck() return String is
+begin
+    return NewServer(80) + "|" + AliasA.NewServer(90) + "|" + JwtSignHS256("x");
+end AuthCheck;
+
+end v060_mod_auth.

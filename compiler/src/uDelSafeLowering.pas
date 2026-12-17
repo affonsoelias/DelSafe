@@ -763,18 +763,52 @@ begin
   TopFrame.AddDrop(VD.Name, DropFn.Name, OwnKind);
 end;
 
+function LowerIsLValueExpr(E: TASTExpr): Boolean;
+begin
+  if not Assigned(E) then Exit(False);
+  if E is TASTIdentifierExpr then
+    Result := (not SameText(TASTIdentifierExpr(E).Name, 'nil')) and
+              (not SameText(TASTIdentifierExpr(E).Name, 'None')) and
+              (TASTIdentifierExpr(E).Name <> '__ValueNone')
+  else if E is TASTMemberAccessExpr then
+    Result := LowerIsLValueExpr(TASTMemberAccessExpr(E).Target)
+  else if E is TASTIndexExpr then
+    Result := LowerIsLValueExpr(TASTIndexExpr(E).Target)
+  else if (E is TASTUnaryExpr) and (TASTUnaryExpr(E).Op = '^') then
+    Result := True
+  else
+    Result := False;
+end;
+
 procedure TDelSafeLowering.LowerCallArgs(Call: TASTCallExpr; PreStmts: TASTNodeList; InNoHoist: Boolean);
 var
   I: Integer;
   Arg: TASTCallArg;
+  Fn: TASTFunction;
+  Param: TASTParam;
+  TmpName: string;
 begin
   if not Assigned(Call) then Exit;
   if Assigned(Call.CalleeExpr) then
     LowerExprInPlace(Call.CalleeExpr, PreStmts, InNoHoist);
+  Fn := nil;
+  if (not Call.IsIndirectCall) and (Call.Callee <> '') then
+    Fn := LowerFindFunction(FModule, Call.Callee);
   for I := 0 to Call.Args.Count - 1 do
   begin
     Arg := TASTCallArg(Call.Args[I]);
     LowerExprInPlace(Arg.Expr, PreStmts, InNoHoist);
+    if (not InNoHoist) and Assigned(PreStmts) and Assigned(Fn) and (I < Fn.Params.Count) then
+    begin
+      Param := TASTParam(Fn.Params[I]);
+      if (Param.Ownership in [owMutBorrow, owOut]) and (not LowerIsLValueExpr(Arg.Expr)) and
+         (Param.TypeName <> '') and (not SameText(Param.TypeName, 'Any')) then
+      begin
+        TmpName := '__l_muttmp_' + NextSuffix;
+        DeclareTempVar(PreStmts, TmpName, Param.TypeName, Arg.Expr.Line, Arg.Expr.Col, Arg.Expr);
+        Arg.Expr := TASTIdentifierExpr.Create(Arg.Line, Arg.Col, TmpName);
+      end;
+    end;
   end;
 end;
 
@@ -816,6 +850,8 @@ var
   RWExpr: TASTRecordWithExpr;
   IfExpr: TASTIfExpr;
   MatchExpr: TASTMatchExpr;
+  Lam: TASTLambdaExpr;
+  SavedFunc: TASTFunction;
   CaseNode: TASTMatchCase;
   IfStmt: TASTIfStmt;
   MatchStmt: TASTMatchStmt;
@@ -928,6 +964,22 @@ begin
   if ExprRef is TASTCallExpr then
   begin
     LowerCallArgs(TASTCallExpr(ExprRef), PreStmts, InNoHoist);
+    Exit;
+  end;
+
+  if ExprRef is TASTLambdaExpr then
+  begin
+    Lam := TASTLambdaExpr(ExprRef);
+    SavedFunc := FCurrentFunc;
+    FCurrentFunc := nil;
+    try
+      if Assigned(Lam.BodyExpr) then
+        LowerExprInPlace(Lam.BodyExpr, PreStmts, True);
+      if Assigned(Lam.BodyStmts) then
+        LowerPassAStmtList(Lam.BodyStmts);
+    finally
+      FCurrentFunc := SavedFunc;
+    end;
     Exit;
   end;
 

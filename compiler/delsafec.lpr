@@ -974,6 +974,65 @@ Begin
     End;
 End;
 
+Type
+  TModImportInfo = Class
+  Public
+    ModName: String;
+    DirectUnaliased: TStringList;
+    DirectAliases: TStringList;
+    Constructor Create(Const AModName: String);
+    Destructor Destroy; Override;
+  End;
+
+Constructor TModImportInfo.Create(Const AModName: String);
+Begin
+  Inherited Create;
+  ModName := AModName;
+  DirectUnaliased := TStringList.Create;
+  DirectAliases := TStringList.Create;
+End;
+
+Destructor TModImportInfo.Destroy;
+Begin
+  DirectAliases.Free;
+  DirectUnaliased.Free;
+  Inherited Destroy;
+End;
+
+Procedure RecordModImportInfo(ModInfos: TFPList; AMod: TASTModule; Const AModName: String);
+Var
+  I, J: Integer;
+  Info: TModImportInfo;
+  Imp, AlNm, AlVal: String;
+  IsAliasedImp: Boolean;
+Begin
+  If (Not Assigned(ModInfos)) Or (Not Assigned(AMod)) Then Exit;
+  For I := 0 To ModInfos.Count - 1 Do
+    If SameText(TModImportInfo(ModInfos[I]).ModName, AModName) Then Exit;
+  Info := TModImportInfo.Create(AModName);
+  For I := 0 To AMod.ImportAliases.Count - 1 Do
+  Begin
+    AlNm := AMod.ImportAliases.Names[I];
+    AlVal := AMod.ImportAliases.ValueFromIndex[I];
+    If (AlNm <> '') And (AlVal <> '') Then
+      Info.DirectAliases.Values[AlNm] := AlVal;
+  End;
+  For I := 0 To AMod.Imports.Count - 1 Do
+  Begin
+    Imp := AMod.Imports[I];
+    IsAliasedImp := False;
+    For J := 0 To AMod.ImportAliases.Count - 1 Do
+      If SameText(AMod.ImportAliases.ValueFromIndex[J], Imp) Then
+      Begin
+        IsAliasedImp := True;
+        Break;
+      End;
+    If Not IsAliasedImp Then
+      Info.DirectUnaliased.Add(Imp);
+  End;
+  ModInfos.Add(Info);
+End;
+
 Procedure CollectModuleImports(TargetMod: TASTModule; Const BaseDir: String;
                                Visited: TStringList; AllTypes, AllTraits,
                                AllImpls, AllFuncs: TFPList; PascalImports:
@@ -986,7 +1045,8 @@ Procedure CollectModuleImports(TargetMod: TASTModule; Const BaseDir: String;
                                ModuleFiles: TStringList = nil;
                                Const TargetOS: String = '';
                                Const TargetBackend: String = 'pascal';
-                               Const TargetArch: String = '');
+                               Const TargetArch: String = '';
+                               ModInfos: TFPList = nil);
 
 Var 
   I, J, K: Integer;
@@ -1028,11 +1088,6 @@ Begin
           ModuleFiles.Values[SubMod.Name] := ExpandFileName(ModPath);
         ApplyCfgToModule(SubMod, TargetOS, TargetBackend, False, GlobalFreestanding, TargetArch);
         Try
-          CollectModuleImports(SubMod, ExtractFilePath(ModPath), Visited,
-          AllTypes, AllTraits, AllImpls, AllFuncs, PascalImports, DependencyFiles,
-          AllConsts, AllModVars, InitProcs, FiniProcs, InterfaceOnly, ModuleFiles,
-          TargetOS, TargetBackend, TargetArch);
-
           // Strict 1:1 Validation of Imported Modules (Phase 13)
           ExpectedName := ModName;
           LastSegment := ExtractLastSegment(ExpectedName);
@@ -1043,6 +1098,13 @@ Begin
 '[Module Error E0005 at %s]: Declared module name "%s" differs from expected "%s". In DelSafe, the module name must match the file name.'
                                       , [ExtractFileName(ModPath), SubMod.Name,
             ExpectedName]);
+
+          RecordModImportInfo(ModInfos, SubMod, SubMod.Name);
+
+          CollectModuleImports(SubMod, ExtractFilePath(ModPath), Visited,
+          AllTypes, AllTraits, AllImpls, AllFuncs, PascalImports, DependencyFiles,
+          AllConsts, AllModVars, InitProcs, FiniProcs, InterfaceOnly, ModuleFiles,
+          TargetOS, TargetBackend, TargetArch, ModInfos);
 
           For J := 0 To SubMod.PascalImports.Count - 1 Do
           Begin
@@ -1247,8 +1309,9 @@ Type
   End;
 Var
   Entries: array of TPrivRenameEntry;
-  I, J, K: Integer;
+  I, J, K, DIdx: Integer;
   Func, OtherFunc: TASTFunction;
+  ImplD: TASTImplDecl;
   HasCollision: Boolean;
   SafeMod, CandName: string;
   Shadowed: TStringList;
@@ -1593,6 +1656,29 @@ Begin
         RenameInStmts(Func.Body, Entries[K].SrcMod, Entries[K].OldName, Entries[K].NewName, Shadowed);
       End;
 
+      For I := 0 To TargetMod.Impls.Count - 1 Do
+      Begin
+        ImplD := TASTImplDecl(TargetMod.Impls[I]);
+        If Not SameText(ImplD.SourceModule, Entries[K].SrcMod) Then Continue;
+        For J := 0 To ImplD.Methods.Count - 1 Do
+        Begin
+          Func := TASTFunction(ImplD.Methods[J]);
+          Shadowed.Clear;
+          For DIdx := 0 To Func.Params.Count - 1 Do
+            Shadowed.Add(TASTParam(Func.Params[DIdx]).Name);
+          For DIdx := 0 To Func.Requires.Count - 1 Do
+            RenameInExpr(TASTExpr(Func.Requires[DIdx]), Entries[K].SrcMod, Entries[K].OldName, Entries[K].NewName, Shadowed);
+          For DIdx := 0 To Func.Ensures.Count - 1 Do
+            RenameInExpr(TASTExpr(Func.Ensures[DIdx]), Entries[K].SrcMod, Entries[K].OldName, Entries[K].NewName, Shadowed);
+          For DIdx := 0 To Func.LocalVars.Count - 1 Do
+          Begin
+            RenameInExpr(TASTVarDecl(Func.LocalVars[DIdx]).InitialExpr, Entries[K].SrcMod, Entries[K].OldName, Entries[K].NewName, Shadowed);
+            Shadowed.Add(TASTVarDecl(Func.LocalVars[DIdx]).Name);
+          End;
+          RenameInStmts(Func.Body, Entries[K].SrcMod, Entries[K].OldName, Entries[K].NewName, Shadowed);
+        End;
+      End;
+
       If Entries[K].SrcMod = '' Then
       Begin
         If Assigned(TargetMod.ProgramBlock) Then
@@ -1614,6 +1700,621 @@ Begin
   End;
 End;
 
+Procedure DisambiguatePublicImportedFunctions(TargetMod: TASTModule; ModInfos: TFPList);
+Type
+  TPubOwner = Record
+    SrcMod: String;
+    NewName: String;
+  End;
+  TPubGroup = Record
+    OldName: String;
+    Owners: array of TPubOwner;
+  End;
+Var
+  Groups: array of TPubGroup;
+  I, J, K, GIdx: Integer;
+  Func, OtherFunc: TASTFunction;
+  ImplD: TASTImplDecl;
+  DistinctMods: TStringList;
+  ModNames: TStringList;
+  Shadowed: TStringList;
+  CallerInfo: TModImportInfo;
+
+  Function SanitizePubModIdent(Const M: String): String;
+  Var
+    P: Integer;
+  Begin
+    If Trim(M) = '' Then Exit('__root');
+    Result := '';
+    For P := 1 To Length(M) Do
+      If M[P] in ['a'..'z', 'A'..'Z', '0'..'9', '_'] Then
+        Result := Result + M[P]
+      Else
+        Result := Result + '_';
+  End;
+
+  Function ImpMatchesSrcMod(Const AImp, ASrcMod: String): Boolean;
+  Var
+    LastSeg: String;
+  Begin
+    If SameText(AImp, ASrcMod) Then Exit(True);
+    LastSeg := ExtractLastSegment(AImp);
+    Result := (LastSeg <> '') And SameText(LastSeg, ASrcMod);
+  End;
+
+  Function FindModInfo(Const AMName: String): TModImportInfo;
+  Var
+    MIdx: Integer;
+  Begin
+    Result := nil;
+    If Not Assigned(ModInfos) Then Exit;
+    For MIdx := 0 To ModInfos.Count - 1 Do
+      If SameText(TModImportInfo(ModInfos[MIdx]).ModName, AMName) Then
+        Exit(TModImportInfo(ModInfos[MIdx]));
+  End;
+
+  Function IsShadowedNamePub(SList: TStrings; Const AName: String): Boolean;
+  Var
+    SIdx: Integer;
+  Begin
+    Result := False;
+    If Not Assigned(SList) Then Exit;
+    For SIdx := 0 To SList.Count - 1 Do
+      If SameText(SList[SIdx], AName) Then Exit(True);
+  End;
+
+  Function FindPubGroup(Const AFnName: String): Integer;
+  Var
+    X: Integer;
+  Begin
+    For X := 0 To High(Groups) Do
+      If SameText(Groups[X].OldName, AFnName) Then Exit(X);
+    Result := -1;
+  End;
+
+  Function ResolveQualifiedOwner(Const CallerModName, Prefix, FnName: String; Out OutNewName: String): Boolean;
+  Var
+    GrpIdx, OIdx, UIdx: Integer;
+    CInfo: TModImportInfo;
+    AliasTarget: String;
+  Begin
+    Result := False;
+    OutNewName := '';
+    GrpIdx := FindPubGroup(FnName);
+    If GrpIdx < 0 Then Exit;
+    CInfo := FindModInfo(CallerModName);
+    If Assigned(CInfo) Then
+    Begin
+      AliasTarget := CInfo.DirectAliases.Values[Prefix];
+      If AliasTarget <> '' Then
+      Begin
+        For OIdx := 0 To High(Groups[GrpIdx].Owners) Do
+          If (Groups[GrpIdx].Owners[OIdx].SrcMod <> '') And
+             ImpMatchesSrcMod(AliasTarget, Groups[GrpIdx].Owners[OIdx].SrcMod) Then
+          Begin
+            OutNewName := Groups[GrpIdx].Owners[OIdx].NewName;
+            Exit(True);
+          End;
+      End;
+      For UIdx := 0 To CInfo.DirectUnaliased.Count - 1 Do
+        If ImpMatchesSrcMod(CInfo.DirectUnaliased[UIdx], Prefix) Then
+        Begin
+          For OIdx := 0 To High(Groups[GrpIdx].Owners) Do
+            If (Groups[GrpIdx].Owners[OIdx].SrcMod <> '') And
+               ImpMatchesSrcMod(CInfo.DirectUnaliased[UIdx], Groups[GrpIdx].Owners[OIdx].SrcMod) Then
+            Begin
+              OutNewName := Groups[GrpIdx].Owners[OIdx].NewName;
+              Exit(True);
+            End;
+        End;
+    End;
+    // Transitive module qualifier match (only if Prefix is not remapped as an alias to another module)
+    If Assigned(CInfo) And (CInfo.DirectAliases.Values[Prefix] <> '') Then Exit(False);
+    For OIdx := 0 To High(Groups[GrpIdx].Owners) Do
+      If (Groups[GrpIdx].Owners[OIdx].SrcMod <> '') And
+         SameText(Groups[GrpIdx].Owners[OIdx].SrcMod, Prefix) Then
+      Begin
+        OutNewName := Groups[GrpIdx].Owners[OIdx].NewName;
+        Exit(True);
+      End;
+  End;
+
+  Function ResolveUnqualifiedOwner(Const CallerModName, FnName: String; Out OutNewName: String): Boolean;
+  Var
+    GrpIdx, OIdx, UIdx, MatchCount, MatchIdx: Integer;
+    CInfo: TModImportInfo;
+    AlVal: String;
+    IsAliasedOwner: Boolean;
+  Begin
+    Result := False;
+    OutNewName := '';
+    GrpIdx := FindPubGroup(FnName);
+    If GrpIdx < 0 Then Exit;
+    // 1. Caller module defines this public function itself
+    For OIdx := 0 To High(Groups[GrpIdx].Owners) Do
+      If SameText(Groups[GrpIdx].Owners[OIdx].SrcMod, CallerModName) Then
+      Begin
+        OutNewName := Groups[GrpIdx].Owners[OIdx].NewName;
+        Exit(True);
+      End;
+    // 2. Direct unaliased imports of CallerMod
+    CInfo := FindModInfo(CallerModName);
+    If Assigned(CInfo) Then
+    Begin
+      MatchCount := 0;
+      MatchIdx := -1;
+      For OIdx := 0 To High(Groups[GrpIdx].Owners) Do
+      Begin
+        If Groups[GrpIdx].Owners[OIdx].SrcMod = '' Then Continue;
+        For UIdx := 0 To CInfo.DirectUnaliased.Count - 1 Do
+          If ImpMatchesSrcMod(CInfo.DirectUnaliased[UIdx], Groups[GrpIdx].Owners[OIdx].SrcMod) Then
+          Begin
+            Inc(MatchCount);
+            MatchIdx := OIdx;
+            Break;
+          End;
+      End;
+      If MatchCount = 1 Then
+      Begin
+        OutNewName := Groups[GrpIdx].Owners[MatchIdx].NewName;
+        Exit(True);
+      End;
+      If MatchCount > 1 Then Exit(False);
+
+      // 3. Fallback: if no direct unaliased owner matched, avoid aliased owners and resolve only if unique non-aliased owner remains
+      MatchCount := 0;
+      MatchIdx := -1;
+      For OIdx := 0 To High(Groups[GrpIdx].Owners) Do
+      Begin
+        If Groups[GrpIdx].Owners[OIdx].SrcMod = '' Then Continue;
+        IsAliasedOwner := False;
+        For UIdx := 0 To CInfo.DirectAliases.Count - 1 Do
+        Begin
+          AlVal := CInfo.DirectAliases.ValueFromIndex[UIdx];
+          If ImpMatchesSrcMod(AlVal, Groups[GrpIdx].Owners[OIdx].SrcMod) Then
+          Begin
+            IsAliasedOwner := True;
+            Break;
+          End;
+        End;
+        If Not IsAliasedOwner Then
+        Begin
+          Inc(MatchCount);
+          MatchIdx := OIdx;
+        End;
+      End;
+      If MatchCount = 1 Then
+      Begin
+        OutNewName := Groups[GrpIdx].Owners[MatchIdx].NewName;
+        Exit(True);
+      End;
+    End;
+  End;
+
+  Procedure RewritePubStmts(Stmts: TASTNodeList; Const CallerModName: String; BaseShadow: TStringList); Forward;
+
+  Procedure RewritePubExpr(Expr: TASTExpr; Const CallerModName: String; Shadow: TStringList);
+  Var
+    Idx, CIdx: Integer;
+    CE: TASTCallExpr;
+    Acc: TASTMemberAccessExpr;
+    ME: TASTMatchExpr;
+    MC: TASTMatchCase;
+    LE: TASTLambdaExpr;
+    CaseShadow: TStringList;
+    BName, PrefixName, NewTarget: String;
+  Begin
+    If Not Assigned(Expr) Then Exit;
+    If Expr is TASTIdentifierExpr Then
+    Begin
+      If (Not IsShadowedNamePub(Shadow, TASTIdentifierExpr(Expr).Name)) And
+         ResolveUnqualifiedOwner(CallerModName, TASTIdentifierExpr(Expr).Name, NewTarget) And
+         (NewTarget <> '') And (Not SameText(TASTIdentifierExpr(Expr).Name, NewTarget)) Then
+        TASTIdentifierExpr(Expr).Name := NewTarget;
+    End
+    Else If Expr is TASTMemberAccessExpr Then
+    Begin
+      Acc := TASTMemberAccessExpr(Expr);
+      If (Acc.Target is TASTIdentifierExpr) And
+         (Not IsShadowedNamePub(Shadow, TASTIdentifierExpr(Acc.Target).Name)) And
+         ResolveQualifiedOwner(CallerModName, TASTIdentifierExpr(Acc.Target).Name, Acc.Member, NewTarget) Then
+        Acc.Member := NewTarget
+      Else
+        RewritePubExpr(Acc.Target, CallerModName, Shadow);
+    End
+    Else If Expr is TASTBinaryExpr Then
+    Begin
+      RewritePubExpr(TASTBinaryExpr(Expr).Left, CallerModName, Shadow);
+      RewritePubExpr(TASTBinaryExpr(Expr).Right, CallerModName, Shadow);
+    End
+    Else If Expr is TASTUnaryExpr Then
+      RewritePubExpr(TASTUnaryExpr(Expr).Expr, CallerModName, Shadow)
+    Else If Expr is TASTCastExpr Then
+      RewritePubExpr(TASTCastExpr(Expr).Expr, CallerModName, Shadow)
+    Else If Expr is TASTAwaitExpr Then
+      RewritePubExpr(TASTAwaitExpr(Expr).Expr, CallerModName, Shadow)
+    Else If Expr is TASTSpawnExpr Then
+      RewritePubExpr(TASTSpawnExpr(Expr).CallExpr, CallerModName, Shadow)
+    Else If Expr is TASTCallExpr Then
+    Begin
+      CE := TASTCallExpr(Expr);
+      If CE.IsQualified And (CE.Args.Count > 0) And
+         (TASTCallArg(CE.Args[0]).Expr is TASTIdentifierExpr) Then
+      Begin
+        PrefixName := TASTIdentifierExpr(TASTCallArg(CE.Args[0]).Expr).Name;
+        If (Not IsShadowedNamePub(Shadow, PrefixName)) And
+           ResolveQualifiedOwner(CallerModName, PrefixName, CE.Callee, NewTarget) Then
+        Begin
+          CE.Args.Delete(0);
+          CE.IsQualified := False;
+          CE.Callee := NewTarget;
+          For Idx := 0 To CE.Args.Count - 1 Do
+            RewritePubExpr(TASTCallArg(CE.Args[Idx]).Expr, CallerModName, Shadow);
+          Exit;
+        End;
+      End;
+      If (Not CE.IsQualified) And (Pos('.', CE.Callee) = 0) And
+         (Not IsShadowedNamePub(Shadow, CE.Callee)) And
+         ResolveUnqualifiedOwner(CallerModName, CE.Callee, NewTarget) Then
+        CE.Callee := NewTarget;
+      RewritePubExpr(CE.CalleeExpr, CallerModName, Shadow);
+      For Idx := 0 To CE.Args.Count - 1 Do
+        RewritePubExpr(TASTCallArg(CE.Args[Idx]).Expr, CallerModName, Shadow);
+    End
+    Else If Expr is TASTIndexExpr Then
+    Begin
+      RewritePubExpr(TASTIndexExpr(Expr).Target, CallerModName, Shadow);
+      For Idx := 0 To TASTIndexExpr(Expr).Indices.Count - 1 Do
+        RewritePubExpr(TASTExpr(TASTIndexExpr(Expr).Indices[Idx]), CallerModName, Shadow);
+    End
+    Else If Expr is TASTSetLiteralExpr Then
+      For Idx := 0 To TASTSetLiteralExpr(Expr).Elements.Count - 1 Do
+        RewritePubExpr(TASTExpr(TASTSetLiteralExpr(Expr).Elements[Idx]), CallerModName, Shadow)
+    Else If Expr is TASTMapLiteralExpr Then
+      For Idx := 0 To TASTMapLiteralExpr(Expr).Keys.Count - 1 Do
+      Begin
+        RewritePubExpr(TASTExpr(TASTMapLiteralExpr(Expr).Keys[Idx]), CallerModName, Shadow);
+        If Idx < TASTMapLiteralExpr(Expr).Values.Count Then
+          RewritePubExpr(TASTExpr(TASTMapLiteralExpr(Expr).Values[Idx]), CallerModName, Shadow);
+      End
+    Else If Expr is TASTIfExpr Then
+    Begin
+      RewritePubExpr(TASTIfExpr(Expr).Condition, CallerModName, Shadow);
+      RewritePubExpr(TASTIfExpr(Expr).ThenExpr, CallerModName, Shadow);
+      RewritePubExpr(TASTIfExpr(Expr).ElseExpr, CallerModName, Shadow);
+    End
+    Else If Expr is TASTMatchExpr Then
+    Begin
+      ME := TASTMatchExpr(Expr);
+      RewritePubExpr(ME.Expr, CallerModName, Shadow);
+      For Idx := 0 To ME.Cases.Count - 1 Do
+      Begin
+        MC := TASTMatchCase(ME.Cases[Idx]);
+        CaseShadow := TStringList.Create;
+        Try
+          If Assigned(Shadow) Then CaseShadow.AddStrings(Shadow);
+          If Assigned(MC.Pattern) Then
+          Begin
+            If Assigned(MC.Pattern.Bindings) Then
+              For CIdx := 0 To MC.Pattern.Bindings.Count - 1 Do
+                CaseShadow.Add(MC.Pattern.Bindings[CIdx]);
+            If (MC.Pattern.SubPattern <> '') And (MC.Pattern.SubPattern <> '_') Then
+              CaseShadow.Add(MC.Pattern.SubPattern);
+          End;
+          RewritePubExpr(MC.Guard, CallerModName, CaseShadow);
+          RewritePubExpr(MC.ValueExpr, CallerModName, CaseShadow);
+        Finally
+          CaseShadow.Free;
+        End;
+      End;
+    End
+    Else If Expr is TASTTupleLiteralExpr Then
+      For Idx := 0 To TASTTupleLiteralExpr(Expr).Elements.Count - 1 Do
+        RewritePubExpr(TASTExpr(TASTTupleLiteralExpr(Expr).Elements[Idx]), CallerModName, Shadow)
+    Else If Expr is TASTRecordWithExpr Then
+    Begin
+      RewritePubExpr(TASTRecordWithExpr(Expr).BaseExpr, CallerModName, Shadow);
+      For Idx := 0 To TASTRecordWithExpr(Expr).FieldExprs.Count - 1 Do
+        RewritePubExpr(TASTExpr(TASTRecordWithExpr(Expr).FieldExprs[Idx]), CallerModName, Shadow);
+    End
+    Else If Expr is TASTLambdaExpr Then
+    Begin
+      LE := TASTLambdaExpr(Expr);
+      CaseShadow := TStringList.Create;
+      Try
+        If Assigned(Shadow) Then CaseShadow.AddStrings(Shadow);
+        For Idx := 0 To LE.Params.Count - 1 Do
+        Begin
+          BName := TASTParam(LE.Params[Idx]).Name;
+          CaseShadow.Add(BName);
+        End;
+        RewritePubExpr(LE.BodyExpr, CallerModName, CaseShadow);
+        RewritePubStmts(LE.BodyStmts, CallerModName, CaseShadow);
+      Finally
+        CaseShadow.Free;
+      End;
+    End;
+  End;
+
+  Procedure RewritePubStmts(Stmts: TASTNodeList; Const CallerModName: String; BaseShadow: TStringList);
+  Var
+    Idx, DIdx, CIdx: Integer;
+    S: TASTStmt;
+    VD: TASTVarDecl;
+    FS: TASTForStmt;
+    MS: TASTMatchStmt;
+    MC: TASTMatchCase;
+    ScopeShadow, InnerShadow: TStringList;
+  Begin
+    If Not Assigned(Stmts) Then Exit;
+    ScopeShadow := TStringList.Create;
+    Try
+      If Assigned(BaseShadow) Then ScopeShadow.AddStrings(BaseShadow);
+      For Idx := 0 To Stmts.Count - 1 Do
+      Begin
+        S := TASTStmt(Stmts[Idx]);
+        If S is TASTVarDeclStmt Then
+        Begin
+          For DIdx := 0 To TASTVarDeclStmt(S).Decls.Count - 1 Do
+          Begin
+            VD := TASTVarDecl(TASTVarDeclStmt(S).Decls[DIdx]);
+            RewritePubExpr(VD.InitialExpr, CallerModName, ScopeShadow);
+            ScopeShadow.Add(VD.Name);
+          End;
+        End
+        Else If S is TASTAssignStmt Then
+        Begin
+          RewritePubExpr(TASTAssignStmt(S).Target, CallerModName, ScopeShadow);
+          RewritePubExpr(TASTAssignStmt(S).Expr, CallerModName, ScopeShadow);
+        End
+        Else If S is TASTCallStmt Then
+          RewritePubExpr(TASTCallStmt(S).CallExpr, CallerModName, ScopeShadow)
+        Else If S is TASTReturnStmt Then
+          RewritePubExpr(TASTReturnStmt(S).Expr, CallerModName, ScopeShadow)
+        Else If S is TASTExprStmt Then
+          RewritePubExpr(TASTExprStmt(S).Expr, CallerModName, ScopeShadow)
+        Else If S is TASTRaiseStmt Then
+          RewritePubExpr(TASTRaiseStmt(S).Expr, CallerModName, ScopeShadow)
+        Else If S is TASTIfStmt Then
+        Begin
+          RewritePubExpr(TASTIfStmt(S).Condition, CallerModName, ScopeShadow);
+          RewritePubStmts(TASTIfStmt(S).ThenBranch, CallerModName, ScopeShadow);
+          RewritePubStmts(TASTIfStmt(S).ElseBranch, CallerModName, ScopeShadow);
+        End
+        Else If S is TASTWhileStmt Then
+        Begin
+          RewritePubExpr(TASTWhileStmt(S).Condition, CallerModName, ScopeShadow);
+          RewritePubStmts(TASTWhileStmt(S).Body, CallerModName, ScopeShadow);
+        End
+        Else If S is TASTRepeatStmt Then
+        Begin
+          RewritePubStmts(TASTRepeatStmt(S).Body, CallerModName, ScopeShadow);
+          RewritePubExpr(TASTRepeatStmt(S).Condition, CallerModName, ScopeShadow);
+        End
+        Else If S is TASTForStmt Then
+        Begin
+          FS := TASTForStmt(S);
+          RewritePubExpr(FS.StartExpr, CallerModName, ScopeShadow);
+          RewritePubExpr(FS.EndExpr, CallerModName, ScopeShadow);
+          RewritePubExpr(FS.CollectionExpr, CallerModName, ScopeShadow);
+          InnerShadow := TStringList.Create;
+          Try
+            InnerShadow.AddStrings(ScopeShadow);
+            If FS.VarName <> '' Then InnerShadow.Add(FS.VarName);
+            If FS.ValVarName <> '' Then InnerShadow.Add(FS.ValVarName);
+            RewritePubStmts(FS.Body, CallerModName, InnerShadow);
+          Finally
+            InnerShadow.Free;
+          End;
+        End
+        Else If S is TASTMatchStmt Then
+        Begin
+          MS := TASTMatchStmt(S);
+          RewritePubExpr(MS.Expr, CallerModName, ScopeShadow);
+          For DIdx := 0 To MS.Cases.Count - 1 Do
+          Begin
+            MC := TASTMatchCase(MS.Cases[DIdx]);
+            InnerShadow := TStringList.Create;
+            Try
+              InnerShadow.AddStrings(ScopeShadow);
+              If Assigned(MC.Pattern) Then
+              Begin
+                If Assigned(MC.Pattern.Bindings) Then
+                  For CIdx := 0 To MC.Pattern.Bindings.Count - 1 Do
+                    InnerShadow.Add(MC.Pattern.Bindings[CIdx]);
+                If (MC.Pattern.SubPattern <> '') And (MC.Pattern.SubPattern <> '_') Then
+                  InnerShadow.Add(MC.Pattern.SubPattern);
+              End;
+              RewritePubExpr(MC.Guard, CallerModName, InnerShadow);
+              RewritePubExpr(MC.ValueExpr, CallerModName, InnerShadow);
+              RewritePubStmts(MC.Body, CallerModName, InnerShadow);
+            Finally
+              InnerShadow.Free;
+            End;
+          End;
+        End
+        Else If S is TASTUnsafeStmt Then
+          RewritePubStmts(TASTUnsafeStmt(S).Body, CallerModName, ScopeShadow)
+        Else If S is TASTTryStmt Then
+        Begin
+          RewritePubStmts(TASTTryStmt(S).TryBody, CallerModName, ScopeShadow);
+          RewritePubStmts(TASTTryStmt(S).ExceptBody, CallerModName, ScopeShadow);
+        End
+        Else If S is TASTDeferStmt Then
+        Begin
+          If Assigned(TASTDeferStmt(S).Stmt) Then
+          Begin
+            If TASTDeferStmt(S).Stmt is TASTCallStmt Then
+              RewritePubExpr(TASTCallStmt(TASTDeferStmt(S).Stmt).CallExpr, CallerModName, ScopeShadow)
+            Else If TASTDeferStmt(S).Stmt is TASTExprStmt Then
+              RewritePubExpr(TASTExprStmt(TASTDeferStmt(S).Stmt).Expr, CallerModName, ScopeShadow);
+          End;
+        End;
+      End;
+    Finally
+      ScopeShadow.Free;
+    End;
+  End;
+
+  Procedure RewriteModuleScope(Const CallerModName: String);
+  Var
+    M, N, PIdx: Integer;
+  Begin
+    For M := 0 To TargetMod.Constants.Count - 1 Do
+      If SameText(TASTConstDecl(TargetMod.Constants[M]).SourceModule, CallerModName) Then
+        RewritePubExpr(TASTConstDecl(TargetMod.Constants[M]).ValueExpr, CallerModName, nil);
+
+    For M := 0 To TargetMod.ModuleVars.Count - 1 Do
+      If SameText(TASTVarDecl(TargetMod.ModuleVars[M]).SourceModule, CallerModName) Then
+        RewritePubExpr(TASTVarDecl(TargetMod.ModuleVars[M]).InitialExpr, CallerModName, nil);
+
+    For M := 0 To TargetMod.Functions.Count - 1 Do
+    Begin
+      Func := TASTFunction(TargetMod.Functions[M]);
+      If Not SameText(Func.SourceModule, CallerModName) Then Continue;
+      Shadowed.Clear;
+      For N := 0 To Func.Params.Count - 1 Do
+        Shadowed.Add(TASTParam(Func.Params[N]).Name);
+      For N := 0 To Func.Requires.Count - 1 Do
+        RewritePubExpr(TASTExpr(Func.Requires[N]), CallerModName, Shadowed);
+      For N := 0 To Func.Ensures.Count - 1 Do
+        RewritePubExpr(TASTExpr(Func.Ensures[N]), CallerModName, Shadowed);
+      For N := 0 To Func.LocalVars.Count - 1 Do
+      Begin
+        RewritePubExpr(TASTVarDecl(Func.LocalVars[N]).InitialExpr, CallerModName, Shadowed);
+        Shadowed.Add(TASTVarDecl(Func.LocalVars[N]).Name);
+      End;
+      RewritePubStmts(Func.Body, CallerModName, Shadowed);
+    End;
+
+    For M := 0 To TargetMod.Impls.Count - 1 Do
+    Begin
+      ImplD := TASTImplDecl(TargetMod.Impls[M]);
+      If Not SameText(ImplD.SourceModule, CallerModName) Then Continue;
+      For N := 0 To ImplD.Methods.Count - 1 Do
+      Begin
+        Func := TASTFunction(ImplD.Methods[N]);
+        Shadowed.Clear;
+        For PIdx := 0 To Func.Params.Count - 1 Do
+          Shadowed.Add(TASTParam(Func.Params[PIdx]).Name);
+        For PIdx := 0 To Func.Requires.Count - 1 Do
+          RewritePubExpr(TASTExpr(Func.Requires[PIdx]), CallerModName, Shadowed);
+        For PIdx := 0 To Func.Ensures.Count - 1 Do
+          RewritePubExpr(TASTExpr(Func.Ensures[PIdx]), CallerModName, Shadowed);
+        For PIdx := 0 To Func.LocalVars.Count - 1 Do
+        Begin
+          RewritePubExpr(TASTVarDecl(Func.LocalVars[PIdx]).InitialExpr, CallerModName, Shadowed);
+          Shadowed.Add(TASTVarDecl(Func.LocalVars[PIdx]).Name);
+        End;
+        RewritePubStmts(Func.Body, CallerModName, Shadowed);
+      End;
+    End;
+
+    If CallerModName = '' Then
+    Begin
+      If Assigned(TargetMod.ProgramBlock) Then
+      Begin
+        Shadowed.Clear;
+        For M := 0 To TargetMod.ProgramBlock.LocalVars.Count - 1 Do
+        Begin
+          RewritePubExpr(TASTVarDecl(TargetMod.ProgramBlock.LocalVars[M]).InitialExpr, '', Shadowed);
+          Shadowed.Add(TASTVarDecl(TargetMod.ProgramBlock.LocalVars[M]).Name);
+        End;
+        RewritePubStmts(TargetMod.ProgramBlock.Body, '', Shadowed);
+      End;
+      RewritePubStmts(TargetMod.InitBody, '', nil);
+      RewritePubStmts(TargetMod.FiniBody, '', nil);
+    End;
+  End;
+
+Begin
+  SetLength(Groups, 0);
+  DistinctMods := TStringList.Create;
+  DistinctMods.CaseSensitive := False;
+  DistinctMods.Duplicates := dupIgnore;
+  DistinctMods.Sorted := True;
+  ModNames := TStringList.Create;
+  ModNames.CaseSensitive := False;
+  ModNames.Duplicates := dupIgnore;
+  ModNames.Sorted := True;
+  Shadowed := TStringList.Create;
+  Try
+    For I := 0 To TargetMod.Functions.Count - 1 Do
+    Begin
+      Func := TASTFunction(TargetMod.Functions[I]);
+      If (Not Func.IsPublic) Or Func.IsExtern Or Func.IsExport Or Func.IsInterfaceDecl Or
+         (Func.GenericParams.Count > 0) Or (Func.GenericParam <> '') Then
+        Continue;
+      If FindPubGroup(Func.Name) >= 0 Then Continue;
+      DistinctMods.Clear;
+      DistinctMods.Add(Func.SourceModule);
+      For J := 0 To TargetMod.Functions.Count - 1 Do
+      Begin
+        OtherFunc := TASTFunction(TargetMod.Functions[J]);
+        If (Not OtherFunc.IsPublic) Or OtherFunc.IsExtern Or OtherFunc.IsExport Or OtherFunc.IsInterfaceDecl Or
+           (OtherFunc.GenericParams.Count > 0) Or (OtherFunc.GenericParam <> '') Then
+          Continue;
+        If SameText(Func.Name, OtherFunc.Name) Then
+          DistinctMods.Add(OtherFunc.SourceModule);
+      End;
+      If DistinctMods.Count >= 2 Then
+      Begin
+        GIdx := Length(Groups);
+        SetLength(Groups, GIdx + 1);
+        Groups[GIdx].OldName := Func.Name;
+        SetLength(Groups[GIdx].Owners, DistinctMods.Count);
+        For K := 0 To DistinctMods.Count - 1 Do
+        Begin
+          Groups[GIdx].Owners[K].SrcMod := DistinctMods[K];
+          If DistinctMods[K] = '' Then
+            Groups[GIdx].Owners[K].NewName := Func.Name
+          Else
+            Groups[GIdx].Owners[K].NewName := '__delsafe_mod_' + SanitizePubModIdent(DistinctMods[K]) + '__' + Func.Name;
+        End;
+      End;
+    End;
+
+    If Length(Groups) = 0 Then Exit;
+
+    // Rename colliding public declarations before rewriting call sites
+    For I := 0 To TargetMod.Functions.Count - 1 Do
+    Begin
+      Func := TASTFunction(TargetMod.Functions[I]);
+      If (Not Func.IsPublic) Or Func.IsExtern Or Func.IsExport Or Func.IsInterfaceDecl Or
+         (Func.GenericParams.Count > 0) Or (Func.GenericParam <> '') Then
+        Continue;
+      GIdx := FindPubGroup(Func.Name);
+      If GIdx < 0 Then Continue;
+      For K := 0 To High(Groups[GIdx].Owners) Do
+        If SameText(Func.SourceModule, Groups[GIdx].Owners[K].SrcMod) Then
+        Begin
+          Func.Name := Groups[GIdx].Owners[K].NewName;
+          Break;
+        End;
+    End;
+
+    // Collect every participating caller module
+    ModNames.Add('');
+    If Assigned(ModInfos) Then
+      For I := 0 To ModInfos.Count - 1 Do
+      Begin
+        CallerInfo := TModImportInfo(ModInfos[I]);
+        ModNames.Add(CallerInfo.ModName);
+      End;
+    For I := 0 To TargetMod.Functions.Count - 1 Do
+      ModNames.Add(TASTFunction(TargetMod.Functions[I]).SourceModule);
+    For I := 0 To TargetMod.Impls.Count - 1 Do
+      ModNames.Add(TASTImplDecl(TargetMod.Impls[I]).SourceModule);
+
+    For I := 0 To ModNames.Count - 1 Do
+      RewriteModuleScope(ModNames[I]);
+  Finally
+    Shadowed.Free;
+    ModNames.Free;
+    DistinctMods.Free;
+  End;
+End;
+
 Procedure ResolveModuleImports(TargetMod: TASTModule; Const BaseDir: String;
                                Visited: TStringList; DependencyFiles: TStrings = nil;
                                InterfaceOnly: Boolean = False;
@@ -1624,6 +2325,7 @@ Procedure ResolveModuleImports(TargetMod: TASTModule; Const BaseDir: String;
 Var 
   AllConsts, AllModVars, AllTypes, AllTraits, AllImpls, AllFuncs: TFPList;
   InitList, FiniList: TStringList;
+  ModInfos: TFPList;
   I: Integer;
 Begin
   AllConsts := TFPList.Create;
@@ -1634,11 +2336,13 @@ Begin
   AllFuncs := TFPList.Create;
   InitList := TStringList.Create;
   FiniList := TStringList.Create;
+  ModInfos := TFPList.Create;
   Try
+    RecordModImportInfo(ModInfos, TargetMod, '');
     CollectModuleImports(TargetMod, BaseDir, Visited, AllTypes, AllTraits,
                          AllImpls, AllFuncs, TargetMod.PascalImports, DependencyFiles,
                          AllConsts, AllModVars, InitList, FiniList, InterfaceOnly, TargetMod.ModuleFiles,
-                         TargetOS, TargetBackend, TargetArch);
+                         TargetOS, TargetBackend, TargetArch, ModInfos);
     For I := AllConsts.Count - 1 Downto 0 Do
       TargetMod.Constants.Insert(0, TASTNode(AllConsts[I]));
     For I := AllModVars.Count - 1 Downto 0 Do
@@ -1656,8 +2360,14 @@ Begin
     For I := 0 To FiniList.Count - 1 Do
       TargetMod.FiniProcs.Add(FiniList[I]);
     If Not InterfaceOnly Then
+    Begin
       DisambiguatePrivateImportedFunctions(TargetMod);
+      DisambiguatePublicImportedFunctions(TargetMod, ModInfos);
+    End;
   Finally
+    For I := 0 To ModInfos.Count - 1 Do
+      TModImportInfo(ModInfos[I]).Free;
+    ModInfos.Free;
     AllConsts.Free;
     AllModVars.Free;
     AllTypes.Free;

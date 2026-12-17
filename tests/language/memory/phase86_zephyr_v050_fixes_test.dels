@@ -1,0 +1,70 @@
+module phase86_zephyr_v050_fixes_test;
+
+import fixtures.builtin_shadow_helper;
+
+type
+    ChainClient = record
+        token: String;
+        header: String;
+        calls: Int32;
+    end record;
+
+impl ChainClient
+    function WithBearer(borrow self; borrow tok: String) return ChainClient is
+    begin
+        return ChainClient(tok, self.header, self.calls);
+    end WithBearer;
+
+    function WithHeader(mut borrow self; borrow k, v: String) return ChainClient is
+    begin
+        self.header := k + "=" + v;
+        return ChainClient(self.token, self.header, self.calls);
+    end WithHeader;
+
+    function Post(mut borrow self; borrow path, body: String) return String is
+    begin
+        self.calls := self.calls + 1;
+        return self.token + "|" + self.header + "|" + path + ":" + body;
+    end Post;
+end impl;
+
+function MakeClient(borrow tok: String) return ChainClient is
+begin
+    return ChainClient(tok, "", 0);
+end MakeClient;
+
+program Main;
+var
+    cli: ChainClient;
+    r1, r2, r3, r_lval: String;
+    ps1, ps2: String;
+    pc1: Int32;
+begin
+    // 1. Chained mut borrow self calls on temporary rvalues (1-level, 2-level, factory, and lvalue mutation)
+    cli := ChainClient("init", "none", 0);
+    r1 := cli.WithBearer("soa-secret").Post("/api/rpc", "hello");
+    Assert(r1 = "soa-secret|none|/api/rpc:hello", "1-level rvalue mut borrow chain failed");
+
+    r2 := cli.WithBearer("tok2").WithHeader("X-Mode", "pack").Post("/api/v2", "ok");
+    Assert(r2 = "tok2|X-Mode=pack|/api/v2:ok", "2-level rvalue mut borrow chain failed");
+
+    r3 := MakeClient("factory").WithHeader("A", "1").Post("/rpc", "go");
+    Assert(r3 = "factory|A=1|/rpc:go", "factory rvalue mut borrow chain failed");
+
+    // Verify real lvalue call still mutates cli.calls in-place (not copied to temp)
+    r_lval := cli.Post("/ping", "1");
+    Assert(r_lval = "init|none|/ping:1", "lvalue Post mismatch");
+    Assert(cli.calls = 1, "lvalue Post must mutate cli.calls to 1");
+    r_lval := cli.Post("/ping", "2");
+    Assert(cli.calls = 2, "second lvalue Post must mutate cli.calls to 2");
+
+    // 2. Module-exported ParamStr / ParamCount overriding non-polymorphic CLI builtins
+    ps1 := ParamStr("email", true);
+    ps2 := builtin_shadow_helper.ParamStr("id", false);
+    pc1 := ParamCount(10, 25);
+    Assert(ps1 = "REQ:email", "unqualified shadowed ParamStr mismatch");
+    Assert(ps2 = "OPT:id", "qualified shadowed ParamStr mismatch");
+    Assert(pc1 = 35, "shadowed ParamCount mismatch");
+
+    PrintLn("PHASE86_ZEPHYR_V050_FIXES_OK");
+end phase86_zephyr_v050_fixes_test.

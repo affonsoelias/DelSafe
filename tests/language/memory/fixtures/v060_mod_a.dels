@@ -1,0 +1,14 @@
+module v060_mod_a;
+
+interface
+
+function NewServer(port: Int32) return String;
+
+implementation
+
+function NewServer(port: Int32) return String is
+begin
+    return "MOD_A:" + IntToStr(port);
+end NewServer;
+
+end v060_mod_a.

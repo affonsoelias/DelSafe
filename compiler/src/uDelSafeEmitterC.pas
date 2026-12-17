@@ -3817,6 +3817,17 @@ begin
   end;
 end;
 
+function IsCPolymorphicStdIntrinsic(Func: TASTFunction): Boolean;
+begin
+  Result := Assigned(Func) and
+    (SameText(Func.Name, 'Abs') or SameText(Func.Name, 'Min') or
+     SameText(Func.Name, 'Max') or SameText(Func.Name, 'Clamp') or
+     SameText(Func.Name, 'AtomicLoad') or SameText(Func.Name, 'AtomicStore') or
+     SameText(Func.Name, 'AtomicFetchAdd') or SameText(Func.Name, 'AtomicCompareExchange') or
+     (Func.IsExtern and (Func.ExternLib = '') and
+      (SameText(Func.Name, 'sin') or SameText(Func.Name, 'cos') or SameText(Func.Name, 'sqrt'))));
+end;
+
 function TDelSafeEmitterC.GetExprTypeName(Expr: TASTExpr): string;
 var
   Id: TASTIdentifierExpr;
@@ -3828,6 +3839,7 @@ var
   Rec: TASTRecordDecl;
   V: TASTVarDecl;
   P: TASTParam;
+  UserFn: TASTFunction;
   FnParams: TStringList;
   FnRet: string;
 begin
@@ -4111,6 +4123,14 @@ begin
       LeftType := Copy(Call.Callee, 1, Pos('.', Call.Callee) - 1);
       if IsEnumName(LeftType) then
         Exit(LeftType);
+    end;
+    UserFn := FindFunction(Call.Callee);
+    if Assigned(UserFn) and (not IsCPolymorphicStdIntrinsic(UserFn)) then
+    begin
+      if UserFn.IsAsync then
+        Exit('Task<' + UserFn.ReturnType + '>')
+      else
+        Exit(UserFn.ReturnType);
     end;
     if SameText(Call.Callee, 'Default') and (Call.Args.Count = 1) and (TASTCallArg(Call.Args[0]).Expr is TASTIdentifierExpr) then
       Exit(TASTIdentifierExpr(TASTCallArg(Call.Args[0]).Expr).Name);
@@ -5018,6 +5038,9 @@ begin
       Exit;
     end;
 
+    FuncDecl := FindFunction(Call.Callee);
+    if (not Assigned(FuncDecl)) or IsCPolymorphicStdIntrinsic(FuncDecl) then
+    begin
     if (Call.Callee = 'PrintLn') or (Call.Callee = 'WriteLn') or (Call.Callee = 'Print') then
     begin
       if Call.Callee = 'Print' then ValF := '' else ValF := '\n';
@@ -6336,6 +6359,7 @@ begin
       else if SameText(Call.Callee, 'IsChannelClosed') then Result := Format('DelSafeChanIsClosed_%s(%s)', [MTag, TargetStr])
       else Result := Format('DelSafeChanDestroy_%s(%s)', [MTag, TargetStr]);
       Exit;
+    end;
     end;
 
     // Primitive or distinct typecast (e.g., Int32(x), UInt32(x), UserId(x))

@@ -1,0 +1,22 @@
+module v060_mod_b;
+
+import v060_mod_c;
+
+interface
+
+function NewServer(port: Int32) return String;
+function SignViaC(borrow msg: String) return String;
+
+implementation
+
+function NewServer(port: Int32) return String is
+begin
+    return "MOD_B:" + IntToStr(port);
+end NewServer;
+
+function SignViaC(borrow msg: String) return String is
+begin
+    return JwtSignHS256(msg);
+end SignViaC;
+
+end v060_mod_b.

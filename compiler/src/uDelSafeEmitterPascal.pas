@@ -4259,6 +4259,22 @@ Begin
     End;
 End;
 
+Function IsPasPolymorphicStdIntrinsic(Func: TASTFunction): Boolean;
+Begin
+  Result := Assigned(Func) And
+    (SameText(Func.Name, 'Abs') Or SameText(Func.Name, 'Min') Or
+     SameText(Func.Name, 'Max') Or SameText(Func.Name, 'Clamp') Or
+     SameText(Func.Name, 'AtomicLoad') Or SameText(Func.Name, 'AtomicStore') Or
+     SameText(Func.Name, 'AtomicFetchAdd') Or SameText(Func.Name, 'AtomicCompareExchange') Or
+     (Func.IsExtern And (Func.ExternLib = '') And
+      (SameText(Func.Name, 'sin') Or SameText(Func.Name, 'cos') Or SameText(Func.Name, 'sqrt'))));
+End;
+
+Function IsUserOverridingFunc(Func: TASTFunction): Boolean;
+Begin
+  Result := Assigned(Func) And (Not IsPasPolymorphicStdIntrinsic(Func));
+End;
+
 Function TDelSafeEmitterPascal.GetExprTypeName(Expr: TASTExpr): string;
 
 Var 
@@ -4271,6 +4287,7 @@ Var
   Rec: TASTRecordDecl;
   V: TASTVarDecl;
   P: TASTParam;
+  TargetFn: TASTFunction;
   FnParams: TStringList;
 Begin
   Result := '';
@@ -4617,6 +4634,14 @@ Begin
       LeftType := Copy(Call.Callee, 1, Pos('.', Call.Callee) - 1);
       If IsEnumName(LeftType) Then
         Exit(LeftType);
+    End;
+  TargetFn := FindFunction(Call.Callee);
+  If IsUserOverridingFunc(TargetFn) Then
+    Begin
+      If TargetFn.IsAsync Then
+        Exit('Task<' + TargetFn.ReturnType + '>')
+      Else
+        Exit(TargetFn.ReturnType);
     End;
   If SameText(Call.Callee, 'Default') And (Call.Args.Count = 1) And (TASTCallArg
      (Call.Args[0]).Expr is TASTIdentifierExpr) Then
@@ -5611,6 +5636,8 @@ Begin
           Exit;
         End;
 
+      If Not IsUserOverridingFunc(FindFunction(Call.Callee)) Then
+        Begin
       // PrintLn / Print translates to WriteLn / Write or Format(...)
       If (Call.Callee = 'PrintLn') Or (Call.Callee = 'Print') Then
         Begin
@@ -7137,6 +7164,7 @@ Begin
                                                                           ])
           Else Result := Format('DelSafeChanDestroy_%s(%s)', [MTag, TargetStr]);
           Exit;
+        End;
         End;
 
       // Normal call, enum variant constructor, or record constructor
@@ -12198,7 +12226,7 @@ Var
   ParamDecls, CallArgs, Sig, FwdSuffix, Tag, MakeParams: string;
   SkipNames, AutoNames, AutoTypes: TStringList;
   OldProg: TASTProgramBlock;
-  OldScopeList: TASTNodeList;
+  OldScopeList, OldBody: TASTNodeList;
   IsProc: Boolean;
 Begin
   If ForwardOnly Then FwdSuffix := ' forward;'
@@ -12280,6 +12308,9 @@ Begin
           TempFunc := TASTFunction.Create(L.Line, L.Col, '__delsafe_lambda_' +
                       IntToStr(L.LambdaId), L.ReturnType);
           TempFunc.IsProcedure := IsProc;
+          OldBody := TempFunc.Body;
+          If Assigned(L.BodyStmts) Then
+            TempFunc.Body := L.BodyStmts;
           For J := 0 To L.Params.Count - 1 Do
             TempFunc.Params.Add(CloneASTNode(TASTParam(L.Params[J])));
           For J := 0 To L.CaptureNames.Count - 1 Do
@@ -12309,11 +12340,11 @@ Begin
                 Emit('var');
                 IncIndent;
                 For J := 0 To TempFunc.LocalVars.Count - 1 Do
-                  Emit(Format('%s: %s;', [TASTVarDecl(TempFunc.LocalVars[J]).
-                  Name, EmitTypeRef(TASTVarDecl(TempFunc.LocalVars[J]).TypeName)
+                  Emit(Format('%s: %s;', [EscapePasIdent(TASTVarDecl(TempFunc.LocalVars[J]).
+                  Name), EmitTypeRef(TASTVarDecl(TempFunc.LocalVars[J]).TypeName)
                   ]));
                 For J := 0 To AutoNames.Count - 1 Do
-                  Emit(Format('%s: %s;', [AutoNames[J], AutoTypes[J]]));
+                  Emit(Format('%s: %s;', [EscapePasIdent(AutoNames[J]), AutoTypes[J]]));
                 DecIndent;
               End;
 
@@ -12358,6 +12389,7 @@ Begin
             FCurrentFunc := OldFunc;
             FProgramBlock := OldProg;
             FCurrentScopeList := OldScopeList;
+            TempFunc.Body := OldBody;
             TempFunc.Free;
         End;
     End;

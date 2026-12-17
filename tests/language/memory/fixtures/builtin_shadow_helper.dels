@@ -1,0 +1,23 @@
+module builtin_shadow_helper;
+
+interface
+
+function ParamStr(borrow name: String; req: Bool) return String;
+function ParamCount(a: Int32; b: Int32) return Int32;
+
+implementation
+
+function ParamStr(borrow name: String; req: Bool) return String is
+begin
+    if req then
+        return "REQ:" + name;
+    end if;
+    return "OPT:" + name;
+end ParamStr;
+
+function ParamCount(a: Int32; b: Int32) return Int32 is
+begin
+    return a + b;
+end ParamCount;
+
+end builtin_shadow_helper.

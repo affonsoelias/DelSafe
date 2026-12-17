@@ -1,0 +1,14 @@
+module v060_mod_c;
+
+interface
+
+function JwtSignHS256(borrow msg: String) return String;
+
+implementation
+
+function JwtSignHS256(borrow msg: String) return String is
+begin
+    return "C_JWT:" + msg;
+end JwtSignHS256;
+
+end v060_mod_c.

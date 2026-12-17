@@ -156,6 +156,14 @@ begin
       FSymbols[Idx] := Sym;
       Exit;
     end;
+    if (TSymbol(FSymbols[Idx]).Kind = skFunction) and
+       (TSymbol(FSymbols[Idx]).Line = 0) and (TSymbol(FSymbols[Idx]).Node = nil) and
+       (Sym.Kind = skFunction) and Assigned(Sym.Node) then
+    begin
+      TSymbol(FSymbols[Idx]).Free;
+      FSymbols[Idx] := Sym;
+      Exit;
+    end;
     raise Exception.CreateFmt('Symbol "%s" already defined in this scope at line %d', [Sym.Name, TSymbol(FSymbols[Idx]).Line]);
   end;
   FSymbols.Add(Sym);

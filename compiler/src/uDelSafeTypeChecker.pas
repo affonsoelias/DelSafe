@@ -5090,6 +5090,8 @@ begin
       end;
     end;
 
+    if not Assigned(FuncNode) then
+    begin
     // Built-in PrintLn with variadic parameters
     if (Call.Callee = 'PrintLn') or (Call.Callee = 'Print') then
     begin
@@ -6620,6 +6622,7 @@ begin
         Exit('Int32')
       else
         Exit('Bool');
+    end;
     end;
 
     if Assigned(Sym.Node) and (Sym.Node is TASTFunction) then
@@ -8596,6 +8599,17 @@ begin
   end;
 end;
 
+function IsPolymorphicStdIntrinsic(Func: TASTFunction): Boolean;
+begin
+  Result := Assigned(Func) and
+    (SameText(Func.Name, 'Abs') or SameText(Func.Name, 'Min') or
+     SameText(Func.Name, 'Max') or SameText(Func.Name, 'Clamp') or
+     SameText(Func.Name, 'AtomicLoad') or SameText(Func.Name, 'AtomicStore') or
+     SameText(Func.Name, 'AtomicFetchAdd') or SameText(Func.Name, 'AtomicCompareExchange') or
+     (Func.IsExtern and (Func.ExternLib = '') and
+      (SameText(Func.Name, 'sin') or SameText(Func.Name, 'cos') or SameText(Func.Name, 'sqrt'))));
+end;
+
 procedure TDelSafeTypeChecker.RegisterFunctions(AModule: TASTModule);
 var
   I: Integer;
@@ -8607,7 +8621,9 @@ begin
     Func := TASTFunction(AModule.Functions[I]);
     ExistingSym := FSymbols.Resolve(Func.Name);
     // Preserve polymorphic built-in intrinsics in SymbolTable (Line = 0, Node = nil)
-    if Assigned(ExistingSym) and (ExistingSym.Kind = skFunction) and (ExistingSym.Line = 0) and (ExistingSym.Node = nil) then
+    if Assigned(ExistingSym) and (ExistingSym.Kind = skFunction) and
+       (ExistingSym.Line = 0) and (ExistingSym.Node = nil) and
+       IsPolymorphicStdIntrinsic(Func) then
       Continue;
     Sym := TSymbol.Create(Func.Name, skFunction, Func.ReturnType, Func.Line, Func.Col, False, owNone, Func);
     Sym.IsPublic := Func.IsPublic;

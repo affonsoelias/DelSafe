@@ -1,0 +1,96 @@
+module phase86_zephyr_v060_fixes_test;
+
+import fixtures.v060_mod_b;
+import fixtures.v060_mod_auth;
+import fixtures.v060_mod_a as AliasA;
+
+type
+    MiniUser = record
+        sub: String;
+        role: String;
+    end record;
+
+function HasRole(borrow u: MiniUser; borrow target: String) return Bool is
+begin
+    return u.role = target;
+end HasRole;
+
+function TryAuthUser(borrow tok: String) return Result<MiniUser, String> is
+begin
+    if tok = "ok" then
+        return Ok(MiniUser("u1", "admin"));
+    end if;
+    return Err("invalid token");
+end TryAuthUser;
+
+function TryApiKey(borrow key: String) return Result<String, String> is
+begin
+    if key = "k1" then
+        return Ok("granted");
+    end if;
+    return Err("missing scope");
+end TryApiKey;
+
+function RunHandler(f: function(String): String; borrow arg: String) return String is
+begin
+    return f(arg);
+end RunHandler;
+
+program Main;
+var
+    lam_ok, lam_err, lam_key_err: String;
+begin
+    // 1. Block lambda with local var Result<MiniUser, String>, ar.value, Contains(ak_r.error, ...), and record with
+    lam_ok := RunHandler(fn(tok: String): String is
+    var
+        ar: Result<MiniUser, String>;
+        updated: MiniUser;
+    begin
+        ar := TryAuthUser(tok);
+        if ar.is_err then
+            return "ERR:" + ar.error;
+        end if;
+        if not HasRole(borrow ar.value, "admin") then
+            return "DENY";
+        end if;
+        updated := ar.value with (role: "super");
+        return "ALLOW:" + updated.sub + ":" + updated.role;
+    end fn, "ok");
+    Assert(lam_ok = "ALLOW:u1:super", "block lambda Result<T, E> .value + record with failed");
+
+    lam_err := RunHandler(fn(tok: String): String is
+    var
+        ar: Result<MiniUser, String>;
+    begin
+        ar := TryAuthUser(tok);
+        if ar.is_err then
+            return "ERR:" + ar.error;
+        end if;
+        return "OK";
+    end fn, "bad");
+    Assert(lam_err = "ERR:invalid token", "block lambda Result error branch failed");
+
+    lam_key_err := RunHandler(fn(k: String): String is
+    var
+        ak_r: Result<String, String>;
+    begin
+        ak_r := TryApiKey(k);
+        if ak_r.is_err then
+            if Contains(ak_r.error, "scope") then
+                return "SCOPE_ERR";
+            end if;
+            return "OTHER_ERR";
+        end if;
+        return ak_r.value;
+    end fn, "badkey");
+    Assert(lam_key_err = "SCOPE_ERR", "block lambda Contains(ak_r.error, ...) mismatch");
+
+    // 2. Aliased import isolation & transitive public collision disambiguation
+    Assert(NewServer(8080) = "MOD_B:8080", "unqualified NewServer should resolve to direct unaliased v060_mod_b");
+    Assert(AliasA.NewServer(9090) = "MOD_A:9090", "aliased AliasA.NewServer should resolve to v060_mod_a");
+    Assert(JwtSignHS256("hi") = "AUTH_JWT:hi", "JwtSignHS256 should resolve to direct v060_mod_auth over transitive v060_mod_c");
+    Assert(SignViaC("hi") = "C_JWT:hi", "v060_mod_b.SignViaC must still invoke v060_mod_c.JwtSignHS256");
+    Assert(AuthCheck() = "MOD_B:80|MOD_A:90|AUTH_JWT:x", "AuthCheck cross-module disambiguation mismatch");
+
+    PrintLn("PHASE86_ZEPHYR_V060_FIXES_OK");
+end phase86_zephyr_v060_fixes_test.

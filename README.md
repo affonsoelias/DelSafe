@@ -64,8 +64,24 @@ curl -fsSL https://raw.githubusercontent.com/affonsoelias/delsafe/main/scripts/i
 - **Docker / Podman** *(Optional)* — Containerized Linux cross-builds (`--cross-tool=docker`) for projects linking host Linux C libraries (`libcurl`, `sqlite3`, `openssl`).
 - **GCC / Clang & `pkg-config` on Linux / macOS** *(Recommended)* — Install via your system package manager (e.g., `sudo apt install fp-compiler gcc clang lld pkg-config libcurl4-openssl-dev` on Debian/Ubuntu, or `brew install fpc llvm pkg-config curl` on macOS).
 - **Pas2JS** *(Optional)* — Needed only for JavaScript output (`--target=js`; pre-bundled when using [BlaiseVue](https://github.com/affonsoelias/BlaiseVue)).
+- **[Z3](https://github.com/Z3Prover/z3) or [cvc5](https://cvc5.github.io/)** *(Optional — Formal Contract Verification)* — Not required to build or run DelSafe programs; needed only for `delsafec verify <file>` / `--verify` to mathematically prove `contract require`/`ensure`, subranges, division-by-zero, and overflow obligations (`--emit-smt` also works without a solver installed):
+  ```bash
+  # Windows
+  winget install Microsoft.Z3
+  # or inside MSYS2 UCRT64:
+  pacman -S --needed mingw-w64-ucrt-x86_64-z3
 
-After building, run `./bin/delsafec --doctor` to verify your detected host and cross-compilation toolchains (`FPC`, `GCC`, `Clang`, `MSYS2`, `pkg-config`, `vcpkg`, `Pas2JS`, `zig cc`, `clang+lld`, and `docker`).
+  # macOS
+  brew install z3
+  # or cvc5: brew install cvc5/cvc5/cvc5
+
+  # Linux (Debian/Ubuntu)
+  sudo apt install z3
+  # or cvc5: sudo apt install cvc5
+  ```
+  Prebuilt `cvc5` binaries are also available at `https://github.com/cvc5/cvc5/releases`. If the binary is not on `PATH`, set `DELSAFE_Z3` / `Z3_EXE` or `DELSAFE_CVC5` / `CVC5_EXE`.
+
+After building, run `./bin/delsafec --doctor` to verify your detected host, cross-compilation, and optional formal verification toolchains (`FPC`, `GCC`, `Clang`, `MSYS2`, `pkg-config`, `vcpkg`, `Pas2JS`, `zig cc`, `clang+lld`, `docker`, and optional `Z3` / `cvc5`).
 
 ### Building the Compiler
 
@@ -175,7 +191,7 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the B
 | `delsafec pkg add <pkg>` | Install dependency from remote `delsafe-ecosystem` registry (`--registry=`), Git, or local path and lock `sha256` digest |
 | `delsafec pkg publish` | Validate (`delsafe.json`, Git tag, `--check-only`, `test --target=all`) and publish via `delsafe-ecosystem` PR or `--local` registry |
 | `delsafec pkg add-sys <lib>` | Resolve/install native C library (`pkg-config`, MSYS2 `pacman`, or `--vcpkg --manifest --vcpkg-triplet=<t>`) |
-| `delsafec --doctor` | Diagnose host and cross toolchains (`FPC`, `GCC`, `Clang`, `Pas2JS`, `vcpkg`, `zig cc`, `clang+lld`, `docker`) |
+| `delsafec --doctor` | Diagnose host, cross, and optional SMT verification toolchains (`FPC`, `GCC`, `Clang`, `Pas2JS`, `vcpkg`, `zig cc`, `clang+lld`, `docker`, `Z3`, `cvc5`) |
 
 ---
 
