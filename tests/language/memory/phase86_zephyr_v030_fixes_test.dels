@@ -129,6 +129,9 @@ begin
     sent_res := Net.SendText(borrow cli, "POLL_PING");
     Assert(sent_res.is_ok, "SendText failed");
 
+    srv_ev := Net.SocketPollReady(borrow acc, Net.POLL_READ, 1000);
+    Assert((srv_ev and Net.POLL_READ) <> 0, "accepted socket should become readable");
+
     fds := [acc.fd, cli.fd];
     evs := [Net.POLL_READ, Net.POLL_WRITE];
     rev := Net.SocketPollFds(borrow fds, borrow evs, 1000);

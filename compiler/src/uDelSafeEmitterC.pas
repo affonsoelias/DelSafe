@@ -9123,9 +9123,8 @@ begin
   NeedDyn := (Pos('DelSafeDyn', ReachText) > 0) or (Pos('DelSafeStrSplit', ReachText) > 0) or
              (Pos('DelSafeStrJoin', ReachText) > 0) or (Pos('DelSafeListDir', ReachText) > 0) or
              (Pos('DelSafeReadFileBytes', ReachText) > 0) or (Pos('DelSafeWriteFileBytes', ReachText) > 0) or
-             (Pos('DelSafeSocketSendBytes', ReachText) > 0) or (Pos('DelSafeSocketRecvBytes', ReachText) > 0) or
              (Pos('DelSafeOsRandomBytes', ReachText) > 0) or (Pos('DelSafeExecProcess', ReachText) > 0) or
-             (Pos('DelSafeSocketPollMany', ReachText) > 0);
+             NeedSockets;
   NeedRaise := (Pos('DelSafeRaise', ReachText) > 0) or (Pos('g_delsafe_jmp_', ReachText) > 0);
   NeedTime := (Pos('DelSafeGetNanoseconds', ReachText) > 0) or (Pos('DelSafeSleepMs', ReachText) > 0) or
               (Pos('DelSafeGetUnixTimestampMs', ReachText) > 0) or (Pos('DelSafeGetLocalUtcOffsetSeconds', ReachText) > 0) or

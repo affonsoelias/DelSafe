@@ -9152,11 +9152,9 @@ Begin
              (Pos('DelSafeListDir', RefText) > 0) Or
              (Pos('DelSafeReadFileBytes', RefText) > 0) Or
              (Pos('DelSafeWriteFileBytes', RefText) > 0) Or
-             (Pos('DelSafeSocketSendBytes', RefText) > 0) Or
-             (Pos('DelSafeSocketRecvBytes', RefText) > 0) Or
              (Pos('DelSafeOsRandomBytes', RefText) > 0) Or
              (Pos('DelSafeExecProcess', RefText) > 0) Or
-             (Pos('DelSafeSocketPollMany', RefText) > 0));
+             (Pos('DelSafeSocket', RefText) > 0));
   NeedResult := (Not SkipCoreRuntime) And ((Pos('TDelSafeResult', RefText) > 0)
                 Or (Pos('TResultDoubleError', RefText) > 0) Or
                 (Pos('DelSafeOk(', RefText) > 0) Or (Pos('DelSafeErr(', RefText) >
@@ -13596,8 +13594,7 @@ Begin
            (Pos('DelSafeUnsetEnv', ReachText) > 0) Or
            (Pos('DelSafeGetUnixTimestampMs', ReachText) > 0) Or
            (Pos('DelSafeOsRandomBytes', ReachText) > 0) Or
-           (Pos('DelSafeSocketPoll', ReachText) > 0) Or
-           (Pos('DelSafeSocketSetNonBlocking', ReachText) > 0) Or
+           (Pos('DelSafeSocket', ReachText) > 0) Or
            (Pos('DelSafeSignal', ReachText) > 0) Then
           UsesClause := UsesClause +
                         '{$IFNDEF PAS2JS}{$IFDEF WINDOWS}, Windows{$ELSE}{$IFDEF UNIX}, BaseUnix, Unix{$ENDIF}{$ENDIF}{$ENDIF}';
