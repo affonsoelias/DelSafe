@@ -657,7 +657,50 @@ end;
 function LookupStdlibModuleForSymbol(const SymName: string): string;
 begin
   Result := '';
-  if SameText(SymName, 'FileInfo') or SameText(SymName, 'CreateDir') or SameText(SymName, 'HasDir') or
+  if SameText(SymName, 'Trim') or SameText(SymName, 'TrimLeft') or SameText(SymName, 'TrimRight') or
+     SameText(SymName, 'ToUpper') or SameText(SymName, 'ToLower') or SameText(SymName, 'StartsWith') or
+     SameText(SymName, 'EndsWith') or SameText(SymName, 'Contains') or SameText(SymName, 'ReplaceAll') or
+     SameText(SymName, 'Split') or SameText(SymName, 'Join') or SameText(SymName, 'IndexOfStr') or
+     SameText(SymName, 'PadLeft') or SameText(SymName, 'PadRight') or SameText(SymName, 'RepeatStr') then
+    Exit('std.strings')
+  else if SameText(SymName, 'ByteBuffer') or SameText(SymName, 'NewByteBuffer') or SameText(SymName, 'HexEncode') or
+          SameText(SymName, 'HexDecode') or SameText(SymName, 'Base64Encode') or SameText(SymName, 'Base64Decode') or
+          SameText(SymName, 'Base64UrlEncode') or SameText(SymName, 'Base64UrlDecode') then
+    Exit('std.bytes')
+  else if SameText(SymName, 'PathJoin') or SameText(SymName, 'PathNormalize') or SameText(SymName, 'PathDir') or
+          SameText(SymName, 'PathBase') or SameText(SymName, 'PathExt') or SameText(SymName, 'PathIsAbsolute') then
+    Exit('std.path')
+  else if SameText(SymName, 'EnvGet') or SameText(SymName, 'EnvSet') or SameText(SymName, 'EnvHas') or
+          SameText(SymName, 'EnvRemove') or SameText(SymName, 'EnvAll') then
+    Exit('std.env')
+  else if SameText(SymName, 'Url') or SameText(SymName, 'ParseUrl') or SameText(SymName, 'ParseQuery') or
+          SameText(SymName, 'QueryGet') or SameText(SymName, 'QueryGetAll') or SameText(SymName, 'PercentEncode') or
+          SameText(SymName, 'PercentDecode') then
+    Exit('std.url')
+  else if SameText(SymName, 'ProcessResult') or SameText(SymName, 'RunCommand') or SameText(SymName, 'RunShell') or
+          SameText(SymName, 'ExecCapture') then
+    Exit('std.process')
+  else if SameText(SymName, 'CliArgs') or SameText(SymName, 'ParseArgs') or SameText(SymName, 'HasFlag') or
+          SameText(SymName, 'GetFlagValue') then
+    Exit('std.cli')
+  else if SameText(SymName, 'Logger') or SameText(SymName, 'LogInfo') or SameText(SymName, 'LogWarn') or
+          SameText(SymName, 'LogError') or SameText(SymName, 'LogDebug') or SameText(SymName, 'NewLogger') then
+    Exit('std.log')
+  else if SameText(SymName, 'AssertEq') or SameText(SymName, 'AssertNe') or SameText(SymName, 'AssertTrue') or
+          SameText(SymName, 'AssertFalse') or SameText(SymName, 'AssertApprox') then
+    Exit('std.testing')
+  else if SameText(SymName, 'Mutex') or SameText(SymName, 'NewMutex') or SameText(SymName, 'AtomicInt32') or
+          SameText(SymName, 'AtomicInt64') or SameText(SymName, 'WaitGroup') then
+    Exit('std.sync')
+  else if SameText(SymName, 'ReadAllStdin') or SameText(SymName, 'WriteStdout') or SameText(SymName, 'WriteStderr') then
+    Exit('std.io')
+  else if SameText(SymName, 'Rng') or SameText(SymName, 'NewRng') or SameText(SymName, 'RandRange') or
+          SameText(SymName, 'RandFloat') then
+    Exit('std.random')
+  else if SameText(SymName, 'OnShutdownSignal') or SameText(SymName, 'SignalRequested') or
+          SameText(SymName, 'ClearShutdownSignal') then
+    Exit('std.signal')
+  else if SameText(SymName, 'FileInfo') or SameText(SymName, 'CreateDir') or SameText(SymName, 'HasDir') or
      SameText(SymName, 'GetFileInfo') or SameText(SymName, 'FileExists') or SameText(SymName, 'ReadFileToString') or
      SameText(SymName, 'WriteStringToFile') then
     Exit('std.fs')
@@ -681,7 +724,9 @@ begin
   else if SameText(SymName, 'JsonBuilder') or SameText(SymName, 'ParseJson') or SameText(SymName, 'JsonValue') then
     Exit('std.json')
   else if SameText(SymName, 'Socket') or SameText(SymName, 'SocketConnectClient') or SameText(SymName, 'SocketListenServer') or
-          SameText(SymName, 'SocketAcceptClient') or SameText(SymName, 'SocketSendString') or SameText(SymName, 'SocketRecvString') then
+          SameText(SymName, 'SocketAcceptClient') or SameText(SymName, 'SocketSendString') or SameText(SymName, 'SocketRecvString') or
+          SameText(SymName, 'SocketPoll') or SameText(SymName, 'SocketPollReady') or SameText(SymName, 'SocketPollFds') or
+          SameText(SymName, 'POLL_READ') or SameText(SymName, 'POLL_WRITE') then
     Exit('std.net')
   else if SameText(SymName, 'List') or SameText(SymName, 'Vec') or SameText(SymName, 'HashMap') then
     Exit('std.collections')
@@ -690,7 +735,9 @@ begin
     Exit('std.math')
   else if SameText(SymName, 'Regex') or SameText(SymName, 'RegexMatch') then
     Exit('std.regex')
-  else if SameText(SymName, 'Sha256') or SameText(SymName, 'Md5') or SameText(SymName, 'HmacSha256') then
+  else if SameText(SymName, 'Sha256') or SameText(SymName, 'Sha256Str') or SameText(SymName, 'Sha512Str') or
+          SameText(SymName, 'Md5') or SameText(SymName, 'HmacSha256') or SameText(SymName, 'RandomHex') or
+          SameText(SymName, 'Pbkdf2Sha256') then
     Exit('std.crypto');
 end;
 
@@ -855,6 +902,21 @@ begin
             InferTokenSpanOnLine(Lines, AMovedLine, Max(1, AMovedCol), TakeCol, MovedEndCol);
             Result.AddSpan(AFilePath, AMovedLine, TakeCol, AMovedLine, MovedEndCol,
                            'value moved here', False);
+            if Quotes.Count >= 1 then
+            begin
+              SymName := Quotes[0];
+              TokCol := FindWordColumnOnLine(LineText, SymName, Max(1, AMovedCol));
+              if TokCol > 1 then
+              begin
+                OwnerRec := TrimRight(Copy(LineText, 1, TokCol - 1));
+                if (OwnerRec <> '') and (OwnerRec[Length(OwnerRec)] in ['(', ',']) and
+                   (Pos('borrow', LowerCase(OwnerRec)) = 0) then
+                  Result.AddSingleEditSuggestion(
+                    Format('Insert "borrow " to avoid moving "%s"', [SymName]),
+                    daMaybeIncorrect,
+                    AFilePath, AMovedLine, TokCol, AMovedLine, TokCol, 'borrow ');
+              end;
+            end;
           end;
           Result.AddNote('Variables passed with "take" transfer ownership and cannot be read or moved again.');
           Result.AddHelp('Pass as "borrow" to read without moving, or call ".Clone()" if you need an independent owned copy.');
@@ -970,7 +1032,10 @@ begin
       else
       begin
         SymName := '';
-        if Quotes.Count >= 1 then SymName := Quotes[0];
+        if (Quotes.Count >= 2) and SameText(Quotes[0], 'let') then
+          SymName := Quotes[Quotes.Count - 1]
+        else if Quotes.Count >= 1 then
+          SymName := Quotes[0];
         if SymName <> '' then
         begin
           FindLetDeclaration(Lines, SymName, ALine, LetLine, LetStartCol, LetEndCol);
@@ -984,7 +1049,37 @@ begin
               AFilePath, LetLine, LetStartCol, LetLine, LetEndCol, 'var');
           end
           else
-            Result.AddHelp(Format('Replace "let %s" with "var %s" to allow mutation.', [SymName, SymName]));
+          begin
+            // Check if SymName is an immutable `borrow` parameter that can become `mut borrow`
+            LetLine := 0;
+            for I := Min(Lines.Count, ALine - 1) downto Max(1, ALine - 80) do
+            begin
+              LineText := Lines[I - 1];
+              TokCol := FindWordColumnOnLine(LineText, SymName);
+              if TokCol > 1 then
+              begin
+                OwnerRec := TrimLeft(Copy(LineText, TokCol + Length(SymName), Length(LineText)));
+                Closest := TrimRight(Copy(LineText, 1, TokCol - 1));
+                if (Length(OwnerRec) > 0) and (OwnerRec[1] = ':') and
+                   (Length(Closest) >= 6) and SameText(Copy(Closest, Length(Closest) - 5, 6), 'borrow') and
+                   ((Length(Closest) = 6) or (not IsIdentChar(Closest[Length(Closest) - 6]))) and
+                   (Pos('mut borrow', LowerCase(Copy(Closest, Max(1, Length(Closest) - 10), 11))) = 0) then
+                begin
+                  TakeCol := Length(Closest) - 5;
+                  LetLine := I;
+                  Result.AddSpan(AFilePath, LetLine, TakeCol, LetLine, TakeCol + 6,
+                                 Format('"%s" is borrowed immutably here', [SymName]), False);
+                  Result.AddSingleEditSuggestion(
+                    Format('change "borrow %s" to "mut borrow %s"', [SymName, SymName]),
+                    daMachineApplicable,
+                    AFilePath, LetLine, TakeCol, LetLine, TakeCol + 6, 'mut borrow');
+                  Break;
+                end;
+              end;
+            end;
+            if LetLine = 0 then
+              Result.AddHelp(Format('Replace "let %s" with "var %s" (or "borrow" with "mut borrow") to allow mutation.', [SymName, SymName]));
+          end;
         end;
       end;
     end
@@ -999,12 +1094,34 @@ begin
       begin
         if (Pos('expected "String"', CleanMsg) > 0) or (Pos('expects "String"', CleanMsg) > 0) or
            (Pos('found: CStr', CleanMsg) > 0) or (Pos('got "CStr"', CleanMsg) > 0) then
-          Result.AddHelp('Convert CStr to an owned String using "CStrToString(expr)".')
+        begin
+          Result.AddHelp('Convert CStr to an owned String using "CStrToString(expr)".');
+          if (ALine >= 1) and (ALine <= Lines.Count) and (ECol > SCol) then
+          begin
+            LineText := Copy(Lines[ALine - 1], SCol, ECol - SCol);
+            if (LineText <> '') and (LineText[1] in ['a'..'z', 'A'..'Z', '_']) then
+              Result.AddSingleEditSuggestion(
+                Format('Convert "%s" using CStrToString(%s)', [LineText, LineText]),
+                daMaybeIncorrect,
+                AFilePath, ALine, SCol, ALine, ECol, Format('CStrToString(%s)', [LineText]));
+          end;
+        end
         else
+        begin
           Result.AddHelp('Borrow a String as a C pointer using "StringAsCStr(borrow s)".');
+          if (ALine >= 1) and (ALine <= Lines.Count) and (ECol > SCol) then
+          begin
+            LineText := Copy(Lines[ALine - 1], SCol, ECol - SCol);
+            if (LineText <> '') and (LineText[1] in ['a'..'z', 'A'..'Z', '_']) then
+              Result.AddSingleEditSuggestion(
+                Format('Borrow "%s" as CStr using StringAsCStr(borrow %s)', [LineText, LineText]),
+                daMaybeIncorrect,
+                AFilePath, ALine, SCol, ALine, ECol, Format('StringAsCStr(borrow %s)', [LineText]));
+          end;
+        end;
       end
-      else if Pos('cdecl', LowerCase(CleanMsg)) > 0 then
-        Result.AddHelp('Mark the callback routine with "export cdecl;" so it matches the C-ABI signature.')
+      else if (Pos('cdecl', LowerCase(CleanMsg)) > 0) or (Pos('extern c', LowerCase(CleanMsg)) > 0) then
+        Result.AddHelp('Mark the callback routine with "extern c" (or "export extern c") so it matches the C-ABI signature.')
       else if Quotes.Count >= 2 then
         Result.AddHelp(Format('If a numeric/scalar conversion is intended, cast explicitly with "as %s".', [Quotes[0]]));
     end
@@ -1016,7 +1133,7 @@ begin
     // 6. Non-Exhaustive Match (`E0004`)
     else if ACode = 'E0004' then
     begin
-      Result.AddHelp('Handle every missing variant or add a wildcard fallback arm "case _: begin ... end;".');
+      Result.AddHelp('Handle every missing variant or add a wildcard fallback arm "case _: ...".');
     end
     // 6b. Pascal-only FFI on non-Pascal target (`E0701`)
     else if ACode = 'E0701' then
@@ -1051,6 +1168,12 @@ begin
           TokCol := FindWordColumnOnLine(LineText, SymName);
           if TokCol > 0 then
           begin
+            // Skip function/procedure signatures and parameter lists
+            if (Pos('function ', LowerCase(Copy(LineText, 1, TokCol))) > 0) or
+               (Pos('procedure ', LowerCase(Copy(LineText, 1, TokCol))) > 0) then
+              Continue;
+            if (Pos('(', Copy(LineText, 1, TokCol)) > 0) and (Pos(')', Copy(LineText, TokCol, Length(LineText))) > 0) then
+              Continue;
             ColonPos := Pos(':', Copy(LineText, TokCol + Length(SymName), Length(LineText)));
             SemiPos := Pos(';', Copy(LineText, TokCol + Length(SymName), Length(LineText)));
             if (ColonPos > 0) and (SemiPos > ColonPos) and (Pos(':=', LineText) = 0) and (Pos('=', LineText) = 0) then
@@ -1062,7 +1185,7 @@ begin
               begin
                 Result.AddSingleEditSuggestion(
                   Format('Initialize "%s" with Default(%s)', [SymName, DeclType]),
-                  daMaybeIncorrect,
+                  daMachineApplicable,
                   AFilePath, I, SemiPos, I, SemiPos, Format(' := Default(%s)', [DeclType]));
                 Break;
               end;
@@ -1137,6 +1260,131 @@ begin
         end;
         if Length(Result.Suggestions) = 0 then
           Result.AddHelp(Format('Close the block explicitly with "%s".', [CloserText]));
+      end
+      else if Pos('Keyword "pub" is no longer supported', CleanMsg) > 0 then
+      begin
+        if (ALine >= 1) and (ALine <= Lines.Count) then
+        begin
+          TokCol := FindWordColumnOnLine(Lines[ALine - 1], 'pub', Max(1, ACol - 2));
+          if TokCol > 0 then
+            Result.AddSingleEditSuggestion(
+              'Replace obsolete "pub" with "public"',
+              daMachineApplicable,
+              AFilePath, ALine, TokCol, ALine, TokCol + 3, 'public');
+        end;
+      end
+      else if Pos('Keyword "priv" is no longer supported', CleanMsg) > 0 then
+      begin
+        if (ALine >= 1) and (ALine <= Lines.Count) then
+        begin
+          TokCol := FindWordColumnOnLine(Lines[ALine - 1], 'priv', Max(1, ACol - 2));
+          if TokCol > 0 then
+            Result.AddSingleEditSuggestion(
+              'Replace obsolete "priv" with "private"',
+              daMachineApplicable,
+              AFilePath, ALine, TokCol, ALine, TokCol + 4, 'private');
+        end;
+      end
+      else if Pos('instead of "@derive(...)"', CleanMsg) > 0 then
+      begin
+        if (ALine >= 1) and (ALine <= Lines.Count) then
+        begin
+          LineText := Lines[ALine - 1];
+          TokCol := Pos('@derive(', LowerCase(LineText));
+          if TokCol > 0 then
+          begin
+            SemiPos := Pos(')', Copy(LineText, TokCol + 8, Length(LineText)));
+            if SemiPos > 0 then
+            begin
+              DeclType := Copy(LineText, TokCol + 8, SemiPos - 1);
+              Result.AddSingleEditSuggestion(
+                Format('Replace "@derive(%s)" with "[derive(%s)]"', [DeclType, DeclType]),
+                daMachineApplicable,
+                AFilePath, ALine, TokCol, ALine, TokCol + 8 + SemiPos, Format('[derive(%s)]', [DeclType]));
+            end;
+          end;
+        end;
+      end
+      else if Pos('"match ... with" is no longer supported', CleanMsg) > 0 then
+      begin
+        for I := ALine downto Max(1, ALine - 1) do
+        begin
+          if I <= Lines.Count then
+          begin
+            LineText := Lines[I - 1];
+            if Pos('match', LowerCase(LineText)) > 0 then
+            begin
+              TokCol := FindWordColumnOnLine(LineText, 'with');
+              if TokCol > 0 then
+              begin
+                Result.AddSingleEditSuggestion(
+                  'Replace "match ... with" with "match ... do"',
+                  daMachineApplicable,
+                  AFilePath, I, TokCol, I, TokCol + 4, 'do');
+                Break;
+              end;
+            end;
+          end;
+        end;
+      end
+      else if Pos('Match guard "when" is no longer supported', CleanMsg) > 0 then
+      begin
+        if (ALine >= 1) and (ALine <= Lines.Count) then
+        begin
+          TokCol := FindWordColumnOnLine(Lines[ALine - 1], 'when', Max(1, ACol - 2));
+          if TokCol > 0 then
+            Result.AddSingleEditSuggestion(
+              'Replace obsolete match guard "when" with "if"',
+              daMachineApplicable,
+              AFilePath, ALine, TokCol, ALine, TokCol + 4, 'if');
+        end;
+      end
+      else if Pos('Keyword "export cdecl" is no longer supported', CleanMsg) > 0 then
+      begin
+        if (ALine >= 1) and (ALine <= Lines.Count) then
+        begin
+          LineText := Lines[ALine - 1];
+          TokCol := Pos('export cdecl', LowerCase(LineText));
+          if TokCol > 0 then
+            Result.AddSingleEditSuggestion(
+              'Replace "export cdecl" with "export extern c"',
+              daMachineApplicable,
+              AFilePath, ALine, TokCol, ALine, TokCol + Length('export cdecl'), 'export extern c');
+        end;
+      end
+      else if (Pos('Keyword "cdecl" is no longer supported', CleanMsg) > 0) and
+              (Pos('Trailing "cdecl"', CleanMsg) = 0) then
+      begin
+        if (ALine >= 1) and (ALine <= Lines.Count) then
+        begin
+          TokCol := FindWordColumnOnLine(Lines[ALine - 1], 'cdecl', Max(1, ACol - 2));
+          if TokCol > 0 then
+            Result.AddSingleEditSuggestion(
+              'Replace obsolete "cdecl" with "extern c"',
+              daMachineApplicable,
+              AFilePath, ALine, TokCol, ALine, TokCol + 5, 'extern c');
+        end;
+      end
+      else if (Pos('Expected "return Type" instead of ": Type"', CleanMsg) > 0) or
+              (Pos('Use "return <Type>" instead of ": <Type>"', CleanMsg) > 0) then
+      begin
+        if (ALine >= 1) and (ALine <= Lines.Count) then
+        begin
+          LineText := Lines[ALine - 1];
+          TokCol := Pos(')', LineText);
+          if TokCol > 0 then
+          begin
+            ColonPos := Pos(':', Copy(LineText, TokCol + 1, Length(LineText)));
+            if ColonPos > 0 then
+            begin
+              ColonPos := TokCol + ColonPos;
+              Result.AddSingleEditSuggestion(
+                'Replace ": Type" with " return Type"',
+                daMachineApplicable,
+                AFilePath, ALine, ColonPos, ALine, ColonPos + 1, ' return');
+            end;
+          end;
+        end;
       end
       else if Pos('return <Type>', CleanMsg) > 0 then
         Result.AddHelp('Functions declare their return type using "function Name(... ) return RetType is".')
@@ -1557,7 +1805,7 @@ begin
       'E0004: Non-Exhaustive "match" Pattern' + LineEnding + LineEnding +
       'Every possible enum variant or value must be covered by a match arm.' + LineEnding + LineEnding +
       'Fixed example:' + LineEnding +
-      '  match color' + LineEnding +
+      '  match color do' + LineEnding +
       '      case Color.Red: PrintLn("red");' + LineEnding +
       '      case _: PrintLn("other");' + LineEnding +
       '  end match;'

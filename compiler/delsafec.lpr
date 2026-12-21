@@ -89,7 +89,7 @@ Begin
   WriteLn('  fmt [path]        Format DelSafe code according to canonical rules (--check for CI/CD)');
   WriteLn('  doc [path]        Generate canonical project documentation (HTML, Markdown, and Doctests)');
   WriteLn('  emit-header <file> Generate ANSI C/C++-compatible C header (.h)');
-  WriteLn('  bindgen <file>    Generate DelSafe Unit bindings from a C header (.h) or Pascal unit (--pascal)');
+  WriteLn('  bindgen <file>    Generate DelSafe Unit bindings from a C header (.h) or Pascal unit (--pascal, --safe-wrapper)');
   WriteLn('  channel [name]    View or switch the active release channel (stable, nightly)');
   WriteLn('  upgrade           Upgrade the DelSafe compiler toolchain (--check, --binary, --from-source, --rollback)');
   WriteLn('  clean             Clean project build artifacts (bin/ and generated/)');
@@ -4687,6 +4687,7 @@ Begin
   Opts.LibName := '';
   Opts.IsPascal := False;
   Opts.ToStdout := False;
+  Opts.SafeWrapper := False;
   Opts.IncludePaths := TStringList.Create;
   Try
     I := 2;
@@ -4697,6 +4698,8 @@ Begin
         Opts.IsPascal := True
       Else If Arg = '--stdout' Then
         Opts.ToStdout := True
+      Else If (Arg = '--safe-wrapper') Or (Arg = '--safe-wrappers') Then
+        Opts.SafeWrapper := True
       Else If (Arg = '-o') And (I + 1 <= ParamCount) Then
       Begin
         Inc(I);
@@ -4739,7 +4742,7 @@ Begin
 
     If Opts.InputFile = '' Then
     Begin
-      WriteLn(ErrOutput, 'Usage: delsafec bindgen <header.h | Unit.pas> [-o <out.dels>] [--pascal] [--module=<name>] [--lib=<lib>] [-I <dir>] [--stdout]');
+      WriteLn(ErrOutput, 'Usage: delsafec bindgen <header.h | Unit.pas> [-o <out.dels>] [--pascal] [--module=<name>] [--lib=<lib>] [--safe-wrapper] [-I <dir>] [--stdout]');
       Halt(1);
     End;
 
@@ -5237,12 +5240,12 @@ Begin
   WriteLn(Expl);
 End;
 
-Procedure HandleFixCommand;
+Procedure CollectDelSafeSourceFiles(Const RootDir: String; OutFiles: TStringList); forward;
+
+Procedure FixSingleFile(Const TargetPath: String; DryRun: Boolean; Out OutApplied: Integer; Out OutRemainingErrors: Boolean);
 Var
-  I, Pass, AppliedThisPass, TotalApplied: Integer;
-  Arg, TargetPath, Summary, SourceText: string;
-  DryRun: Boolean;
-  ProjConfig: TDelSafeProjectConfig;
+  Pass, AppliedThisPass, MaxPasses: Integer;
+  Summary, SourceText: string;
   Bag: TDiagnosticsBag;
   Lexer: TDelSafeLexer;
   Parser: TDelSafeParser;
@@ -5250,41 +5253,9 @@ Var
   Visited: TStringList;
   TypeChecker: TDelSafeTypeChecker;
   BorrowChecker: TDelSafeBorrowChecker;
-  MaxPasses: Integer;
 Begin
-  TargetPath := '';
-  DryRun := False;
-  I := 2;
-  While I <= ParamCount Do
-  Begin
-    Arg := ParamStr(I);
-    If ParsePathFlag(Arg, I) Then
-      // Consumed
-    Else If (Arg = '--dry-run') Or (Arg = '-n') Then
-      DryRun := True
-    Else If (Length(Arg) > 0) And (Arg[1] <> '-') And (TargetPath = '') Then
-      TargetPath := Arg;
-    Inc(I);
-  End;
-
-  If (TargetPath = '') Or (TargetPath = '.') Then
-  Begin
-    If LoadProjectConfig(ProjConfig) Then
-      TargetPath := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Entry, '/', PathDelim, [rfReplaceAll])
-    Else
-    Begin
-      WriteLn(ErrOutput, 'Usage: delsafec fix <file.dels | .> [--dry-run] [--no-color]');
-      Halt(1);
-    End;
-  End;
-
-  If Not FileExists(TargetPath) Then
-  Begin
-    WriteLn(ErrOutput, Format('Error: File "%s" not found.', [TargetPath]));
-    Halt(1);
-  End;
-
-  PrintBanner;
+  OutApplied := 0;
+  OutRemainingErrors := False;
   If DryRun Then
   Begin
     WriteLn(Format('[fix --dry-run] Analyzing "%s"...', [TargetPath]));
@@ -5293,10 +5264,9 @@ Begin
   Else
   Begin
     WriteLn(Format('[fix] Auto-fixing "%s"...', [TargetPath]));
-    MaxPasses := 3;
+    MaxPasses := 8;
   End;
 
-  TotalApplied := 0;
   For Pass := 1 To MaxPasses Do
   Begin
     SourceText := LoadFileContent(TargetPath);
@@ -5350,11 +5320,11 @@ Begin
       Summary := '';
       If ApplyDiagnosticFixes(Bag, DryRun, AppliedThisPass, Summary) Then
       Begin
-        Inc(TotalApplied, AppliedThisPass);
+        Inc(OutApplied, AppliedThisPass);
         Write(Summary);
         If DryRun Then
         Begin
-          WriteLn(Format('[fix --dry-run] Would apply %d machine-applicable fix(es). Re-run without --dry-run to write changes.', [TotalApplied]));
+          WriteLn(Format('[fix --dry-run] Would apply %d machine-applicable fix(es). Re-run without --dry-run to write changes.', [OutApplied]));
           Exit;
         End;
       End
@@ -5362,6 +5332,7 @@ Begin
       Begin
         If Bag.HasErrors Then
         Begin
+          OutRemainingErrors := True;
           WriteLn('');
           Write(ErrOutput, RenderDiagnosticsBag(Bag, ShouldUseColor, SourceText));
         End;
@@ -5375,9 +5346,9 @@ Begin
     End;
   End;
 
-  If TotalApplied > 0 Then
+  If OutApplied > 0 Then
   Begin
-    WriteLn(Format('[SUCCESS] Applied %d machine-applicable fix(es) to "%s".', [TotalApplied, TargetPath]));
+    WriteLn(Format('[SUCCESS] Applied %d machine-applicable fix(es) to "%s".', [OutApplied, TargetPath]));
     // Final verification check on patched source
     SourceText := LoadFileContent(TargetPath);
     Bag := TDiagnosticsBag.Create(GlobalMaxErrors);
@@ -5423,12 +5394,15 @@ Begin
       End;
       If Bag.HasErrors Then
       Begin
+        OutRemainingErrors := True;
         WriteLn('Remaining diagnostics after auto-fix:');
         Write(ErrOutput, RenderDiagnosticsBag(Bag, ShouldUseColor, SourceText));
-        Halt(1);
       End
       Else
+      Begin
+        OutRemainingErrors := False;
         WriteLn('Verification: 0 remaining errors!');
+      End;
     Finally
       If Assigned(ModuleNode) Then ModuleNode.Free;
       Parser.Free;
@@ -5438,6 +5412,89 @@ Begin
   End
   Else
     WriteLn('No machine-applicable fixes available.');
+End;
+
+Procedure HandleFixCommand;
+Var
+  I, AppliedInFile, TotalApplied, FilesFixed: Integer;
+  Arg, TargetPath: string;
+  DryRun, HasRemErr, AnyRemErr: Boolean;
+  ProjConfig: TDelSafeProjectConfig;
+  FixFiles: TStringList;
+Begin
+  TargetPath := '';
+  DryRun := False;
+  I := 2;
+  While I <= ParamCount Do
+  Begin
+    Arg := ParamStr(I);
+    If ParsePathFlag(Arg, I) Then
+      // Consumed
+    Else If (Arg = '--dry-run') Or (Arg = '-n') Then
+      DryRun := True
+    Else If (Length(Arg) > 0) And (Arg[1] <> '-') And (TargetPath = '') Then
+      TargetPath := Arg;
+    Inc(I);
+  End;
+
+  If (TargetPath = '') Or (TargetPath = '.') Then
+  Begin
+    If LoadProjectConfig(ProjConfig) Then
+      TargetPath := ProjConfig.RootDir + PathDelim + StringReplace(ProjConfig.Entry, '/', PathDelim, [rfReplaceAll])
+    Else
+    Begin
+      WriteLn(ErrOutput, 'Usage: delsafec fix <file.dels | dir | .> [--dry-run] [--no-color]');
+      Halt(1);
+    End;
+  End;
+
+  If DirectoryExists(TargetPath) Then
+  Begin
+    PrintBanner;
+    FixFiles := TStringList.Create;
+    FixFiles.Sorted := True;
+    FilesFixed := 0;
+    TotalApplied := 0;
+    AnyRemErr := False;
+    Try
+      CollectDelSafeSourceFiles(TargetPath, FixFiles);
+      If FixFiles.Count = 0 Then
+      Begin
+        WriteLn(ErrOutput, Format('No .dels files found in "%s".', [TargetPath]));
+        Halt(1);
+      End;
+      For I := 0 To FixFiles.Count - 1 Do
+      Begin
+        FixSingleFile(FixFiles[I], DryRun, AppliedInFile, HasRemErr);
+        If AppliedInFile > 0 Then Inc(FilesFixed);
+        Inc(TotalApplied, AppliedInFile);
+        If HasRemErr Then AnyRemErr := True;
+      End;
+      WriteLn('--------------------------------------------------------');
+      If DryRun Then
+        WriteLn(Format('[fix --dry-run] Scanned %d file(s): %d file(s) with %d fix(es) available.',
+          [FixFiles.Count, FilesFixed, TotalApplied]))
+      Else
+        WriteLn(Format('Auto-fixed %d file(s), %d total fix(es) applied (scanned %d file(s)).',
+          [FilesFixed, TotalApplied, FixFiles.Count]));
+      If AnyRemErr And (Not DryRun) Then
+        Halt(1);
+    Finally
+      FixFiles.Free;
+    End;
+    Exit;
+  End;
+
+  If Not FileExists(TargetPath) Then
+  Begin
+    WriteLn(ErrOutput, Format('Error: File or directory "%s" not found.', [TargetPath]));
+    Halt(1);
+  End;
+
+  PrintBanner;
+  FixSingleFile(TargetPath, DryRun, TotalApplied, AnyRemErr);
+  If AnyRemErr And (Not DryRun) Then
+    Halt(1);
 End;
 
 Procedure ExecuteSingleProjectBuildOrRun(Const ProjConfig: TDelSafeProjectConfig;

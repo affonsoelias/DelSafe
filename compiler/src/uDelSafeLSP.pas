@@ -1518,7 +1518,7 @@ end;
 function HandleCodeAction(Params: TJSONObject): TJSONArray;
 var
   URI, DiagMsg, DiagCode, TargetFile, TargetURI, SeenKey, LocalDocPath: string;
-  ContextObj, DiagObj, ActionObj, EditObj, ChangesObj, TextEditObj, RangeObj, ParamRangeObj, PosObj: TJSONObject;
+  ContextObj, DiagObj, ActionObj, EditObj, ChangesObj, TextEditObj, RangeObj, ParamRangeObj, PosObj, MatchedDiagObj: TJSONObject;
   DiagsArr, EditsArr: TJSONArray;
   DocIdx, I, J, K, LineStart0, LineEnd0, DiagLine0, CtxDiagLine0: Integer;
   Bag: TDiagnosticsBag;
@@ -1560,6 +1560,7 @@ begin
 
         DiagLine0 := Math.Max(0, Diag.Line - 1);
         Matched := False;
+        MatchedDiagObj := nil;
 
         if Assigned(DiagsArr) and (DiagsArr.Count > 0) then
         begin
@@ -1579,6 +1580,7 @@ begin
             if (CtxDiagLine0 = DiagLine0) and ((DiagCode = '') or (DiagCode = Diag.Code)) then
             begin
               Matched := True;
+              MatchedDiagObj := DiagObj;
               Break;
             end;
           end;
@@ -1603,6 +1605,8 @@ begin
           ActionObj.Add('title', Sug.Title);
           ActionObj.Add('kind', 'quickfix');
           ActionObj.Add('isPreferred', Sug.Applicability = daMachineApplicable);
+          if Assigned(MatchedDiagObj) then
+            ActionObj.Add('diagnostics', TJSONArray.Create([MatchedDiagObj.Clone]));
 
           EditObj := TJSONObject.Create;
           ChangesObj := TJSONObject.Create;

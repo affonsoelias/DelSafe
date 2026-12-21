@@ -25,6 +25,7 @@ type
     LibName: string;
     IsPascal: Boolean;
     ToStdout: Boolean;
+    SafeWrapper: Boolean;
     IncludePaths: TStringList;
   end;
 
@@ -153,15 +154,91 @@ begin
   Result := True;
 end;
 
+function StripCAttrNoise(const RawS: string): string;
+var
+  S, LowerS: string;
+  P, Depth, I, EndPos: Integer;
+begin
+  S := RawS;
+  // Strip __attribute__((...))
+  repeat
+    LowerS := LowerCase(S);
+    P := Pos('__attribute__', LowerS);
+    if P = 0 then Break;
+    I := P + Length('__attribute__');
+    while (I <= Length(S)) and (S[I] in [' ', #9]) do Inc(I);
+    if (I <= Length(S)) and (S[I] = '(') then
+    begin
+      Depth := 0;
+      EndPos := 0;
+      while I <= Length(S) do
+      begin
+        if S[I] = '(' then Inc(Depth)
+        else if S[I] = ')' then
+        begin
+          Dec(Depth);
+          if Depth = 0 then begin EndPos := I; Break; end;
+        end;
+        Inc(I);
+      end;
+      if EndPos > 0 then
+        S := Copy(S, 1, P - 1) + ' ' + Copy(S, EndPos + 1, Length(S))
+      else
+        Break;
+    end
+    else
+      Break;
+  until False;
+
+  // Strip calling convention keywords as standalone tokens
+  S := StringReplace(S, '__cdecl', ' ', [rfReplaceAll, rfIgnoreCase]);
+  S := StringReplace(S, '__stdcall', ' ', [rfReplaceAll, rfIgnoreCase]);
+  S := StringReplace(S, '__fastcall', ' ', [rfReplaceAll, rfIgnoreCase]);
+  S := StringReplace(S, ' __attribute__((cdecl))', ' ', [rfReplaceAll, rfIgnoreCase]);
+  S := StringReplace(S, ' cdecl ', ' ', [rfReplaceAll, rfIgnoreCase]);
+  S := StringReplace(S, ' stdcall ', ' ', [rfReplaceAll, rfIgnoreCase]);
+  // Collapse double spaces
+  while Pos('  ', S) > 0 do
+    S := StringReplace(S, '  ', ' ', [rfReplaceAll]);
+  Result := Trim(S);
+end;
+
+function FindFnPtrMarker(const S: string; out MarkerPos, MarkerLen: Integer): Boolean;
+var
+  I, J, K: Integer;
+begin
+  Result := False;
+  MarkerPos := 0;
+  MarkerLen := 0;
+  for I := 1 to Length(S) do
+  begin
+    if S[I] <> '(' then Continue;
+    J := I + 1;
+    while (J <= Length(S)) and (S[J] in [' ', #9]) do Inc(J);
+    if (J > Length(S)) or (S[J] <> '*') then Continue;
+    Inc(J);
+    while (J <= Length(S)) and (S[J] in [' ', #9]) do Inc(J);
+    if (J > Length(S)) or (S[J] <> ')') then Continue;
+    K := J + 1;
+    while (K <= Length(S)) and (S[K] in [' ', #9]) do Inc(K);
+    if (K <= Length(S)) and (S[K] = '(') then
+    begin
+      MarkerPos := I;
+      MarkerLen := (K - I) + 1;
+      Exit(True);
+    end;
+  end;
+end;
+
 function MapCQualTypeToDelSafe(const QualType: string): string;
 var
   S, RetStr, ParamsRaw, Dims, ElemStr, MappedParams, PType: string;
-  PStar, POpen, PClose, PBrk, I: Integer;
+  PStar, MarkerLen, POpen, PClose, PBrk, I: Integer;
   Depth: Integer;
   Params: TStringList;
   Dummy: Boolean;
 begin
-  S := Trim(QualType);
+  S := StripCAttrNoise(QualType);
   if S = '' then Exit('Void');
 
   // Remove trailing whitespace around * and []
@@ -170,12 +247,11 @@ begin
   S := StringReplace(S, ' *__restrict', '*', [rfReplaceAll]);
   S := StringReplace(S, ' *volatile', '*', [rfReplaceAll]);
 
-  // Function pointer pattern: Ret (*)(P1, P2)
-  PStar := Pos('(*)(', S);
-  if PStar > 0 then
+  // Function pointer pattern: Ret (*)(P1, P2) or Ret ( * ) (P1, P2)
+  if FindFnPtrMarker(S, PStar, MarkerLen) then
   begin
     RetStr := Trim(Copy(S, 1, PStar - 1));
-    ParamsRaw := Copy(S, PStar + 4, Length(S));
+    ParamsRaw := Copy(S, PStar + MarkerLen, Length(S));
     // Find matching ')' for parameter list
     Depth := 1;
     PClose := 0;
@@ -415,20 +491,431 @@ begin
   end;
 end;
 
-procedure ExtractCDefinesFromFile(const HeaderFile: string; ConstNames, ConstLines: TStrings);
+function TryEvalDefineIntExpr(const Expr: string; KnownConsts: TStrings; out OutVal: Int64): Boolean;
 var
-  SL: TStringList;
-  I, P, Sp: Integer;
-  Line, Rest, MacroName, MacroVal, DelT, DelL: string;
+  PosIdx, Len: Integer;
+  Ok: Boolean;
+
+  procedure SkipWs;
+  begin
+    while (PosIdx <= Len) and (Expr[PosIdx] in [' ', #9]) do
+      Inc(PosIdx);
+  end;
+
+  function ParseBitOr: Int64; forward;
+
+  function ParseCastTypePrefix: Boolean;
+  var
+    SavePos, ClosePos: Integer;
+    Inner, LowInner: string;
+  begin
+    Result := False;
+    SkipWs;
+    if (PosIdx > Len) or (Expr[PosIdx] <> '(') then Exit;
+    SavePos := PosIdx;
+    ClosePos := PosIdx + 1;
+    while (ClosePos <= Len) and (Expr[ClosePos] <> ')') do Inc(ClosePos);
+    if ClosePos > Len then Exit;
+    Inner := Trim(Copy(Expr, PosIdx + 1, ClosePos - PosIdx - 1));
+    // Collapse multiple spaces
+    while Pos('  ', Inner) > 0 do Inner := StringReplace(Inner, '  ', ' ', [rfReplaceAll]);
+    LowInner := LowerCase(Inner);
+    if (LowInner = 'int') or (LowInner = 'unsigned') or (LowInner = 'unsigned int') or
+       (LowInner = 'signed') or (LowInner = 'signed int') or (LowInner = 'long') or
+       (LowInner = 'unsigned long') or (LowInner = 'long long') or (LowInner = 'unsigned long long') or
+       (LowInner = 'short') or (LowInner = 'unsigned short') or (LowInner = 'char') or
+       (LowInner = 'unsigned char') or (LowInner = 'signed char') or
+       (LowInner = 'int8_t') or (LowInner = 'uint8_t') or
+       (LowInner = 'int16_t') or (LowInner = 'uint16_t') or
+       (LowInner = 'int32_t') or (LowInner = 'uint32_t') or
+       (LowInner = 'int64_t') or (LowInner = 'uint64_t') or
+       (LowInner = 'size_t') or (LowInner = 'ssize_t') or
+       (LowInner = 'intptr_t') or (LowInner = 'uintptr_t') or
+       (LowInner = 'sqlite3_int64') or (LowInner = 'sqlite3_uint64') then
+    begin
+      PosIdx := ClosePos + 1;
+      Exit(True);
+    end;
+    PosIdx := SavePos;
+  end;
+
+  function ParseUnary: Int64; forward;
+
+  function ParsePrimary: Int64;
+  var
+    StartPos, Idx: Integer;
+    Tok, Digits, ValStr: string;
+    QVal: QWord;
+  begin
+    Result := 0;
+    SkipWs;
+    if (not Ok) or (PosIdx > Len) then
+    begin
+      Ok := False;
+      Exit(0);
+    end;
+
+    // Parenthesized expression
+    if Expr[PosIdx] = '(' then
+    begin
+      Inc(PosIdx);
+      Result := ParseBitOr;
+      SkipWs;
+      if (PosIdx <= Len) and (Expr[PosIdx] = ')') then
+        Inc(PosIdx)
+      else
+        Ok := False;
+      Exit(Result);
+    end;
+
+    // Single char literal 'A' or '\n'
+    if Expr[PosIdx] = '''' then
+    begin
+      Inc(PosIdx);
+      if PosIdx > Len then begin Ok := False; Exit(0); end;
+      if Expr[PosIdx] = '\' then
+      begin
+        Inc(PosIdx);
+        if PosIdx > Len then begin Ok := False; Exit(0); end;
+        case Expr[PosIdx] of
+          'n': Result := 10;
+          'r': Result := 13;
+          't': Result := 9;
+          '0': Result := 0;
+          '\': Result := Ord('\');
+          '''': Result := Ord('''');
+        else
+          Result := Ord(Expr[PosIdx]);
+        end;
+        Inc(PosIdx);
+      end
+      else
+      begin
+        Result := Ord(Expr[PosIdx]);
+        Inc(PosIdx);
+      end;
+      if (PosIdx <= Len) and (Expr[PosIdx] = '''') then
+        Inc(PosIdx)
+      else
+        Ok := False;
+      Exit(Result);
+    end;
+
+    // Numeric literal (hex 0x, bin 0b, octal 0..., decimal)
+    if Expr[PosIdx] in ['0'..'9'] then
+    begin
+      StartPos := PosIdx;
+      while (PosIdx <= Len) and (Expr[PosIdx] in ['0'..'9', 'a'..'f', 'A'..'F', 'x', 'X', 'u', 'U', 'l', 'L']) do
+        Inc(PosIdx);
+      Tok := Copy(Expr, StartPos, PosIdx - StartPos);
+      Digits := Tok;
+      while (Length(Digits) > 1) and (UpCase(Digits[Length(Digits)]) in ['U', 'L']) do
+        Delete(Digits, Length(Digits), 1);
+      if (Length(Digits) > 2) and (Digits[1] = '0') and (UpCase(Digits[2]) = 'X') then
+      begin
+        if TryStrToQWord('$' + Copy(Digits, 3, Length(Digits)), QVal) then
+          Exit(Int64(QVal));
+        Ok := False;
+        Exit(0);
+      end
+      else if (Length(Digits) > 2) and (Digits[1] = '0') and (UpCase(Digits[2]) = 'B') then
+      begin
+        QVal := 0;
+        for Idx := 3 to Length(Digits) do
+        begin
+          if Digits[Idx] = '0' then QVal := QVal shl 1
+          else if Digits[Idx] = '1' then QVal := (QVal shl 1) or 1
+          else begin Ok := False; Exit(0); end;
+        end;
+        Exit(Int64(QVal));
+      end
+      else if (Length(Digits) > 1) and (Digits[1] = '0') then
+      begin
+        // Octal literal
+        QVal := 0;
+        for Idx := 2 to Length(Digits) do
+        begin
+          if Digits[Idx] in ['0'..'7'] then
+            QVal := (QVal shl 3) or QWord(Ord(Digits[Idx]) - Ord('0'))
+          else
+          begin
+            // Might be decimal fallback if contains 8/9? In C that's invalid; fail cleanly.
+            Ok := False;
+            Exit(0);
+          end;
+        end;
+        Exit(Int64(QVal));
+      end
+      else
+      begin
+        if TryStrToInt64(Digits, Result) then Exit(Result);
+        if TryStrToQWord(Digits, QVal) then Exit(Int64(QVal));
+        Ok := False;
+        Exit(0);
+      end;
+    end;
+
+    // Identifier lookup in KnownConsts
+    if Expr[PosIdx] in ['a'..'z', 'A'..'Z', '_'] then
+    begin
+      StartPos := PosIdx;
+      while (PosIdx <= Len) and (Expr[PosIdx] in ['a'..'z', 'A'..'Z', '0'..'9', '_']) do
+        Inc(PosIdx);
+      Tok := Copy(Expr, StartPos, PosIdx - StartPos);
+      if Assigned(KnownConsts) then
+      begin
+        Idx := KnownConsts.IndexOfName(Tok);
+        if Idx >= 0 then
+        begin
+          ValStr := KnownConsts.ValueFromIndex[Idx];
+          if TryStrToInt64(ValStr, Result) then
+            Exit(Result);
+        end;
+      end;
+      Ok := False;
+      Exit(0);
+    end;
+
+    Ok := False;
+  end;
+
+  function ParseUnary: Int64;
+  var
+    V: Int64;
+  begin
+    SkipWs;
+    if (not Ok) or (PosIdx > Len) then
+    begin
+      Ok := False;
+      Exit(0);
+    end;
+    if ParseCastTypePrefix then
+      Exit(ParseUnary);
+    if Expr[PosIdx] = '+' then
+    begin
+      Inc(PosIdx);
+      Exit(ParseUnary);
+    end
+    else if Expr[PosIdx] = '-' then
+    begin
+      Inc(PosIdx);
+      Exit(-ParseUnary);
+    end
+    else if Expr[PosIdx] = '~' then
+    begin
+      Inc(PosIdx);
+      Exit(not ParseUnary);
+    end
+    else if Expr[PosIdx] = '!' then
+    begin
+      Inc(PosIdx);
+      V := ParseUnary;
+      if V = 0 then Exit(1) else Exit(0);
+    end;
+    Result := ParsePrimary;
+  end;
+
+  function ParseMul: Int64;
+  var
+    Op: Char;
+    Rhs: Int64;
+  begin
+    Result := ParseUnary;
+    while Ok do
+    begin
+      SkipWs;
+      if (PosIdx <= Len) and (Expr[PosIdx] in ['*', '/', '%']) then
+      begin
+        Op := Expr[PosIdx];
+        Inc(PosIdx);
+        Rhs := ParseUnary;
+        if not Ok then Exit(0);
+        if Op = '*' then Result := Result * Rhs
+        else if Op = '/' then
+        begin
+          if Rhs = 0 then begin Ok := False; Exit(0); end;
+          Result := Result div Rhs;
+        end
+        else
+        begin
+          if Rhs = 0 then begin Ok := False; Exit(0); end;
+          Result := Result mod Rhs;
+        end;
+      end
+      else
+        Break;
+    end;
+  end;
+
+  function ParseAdd: Int64;
+  var
+    Op: Char;
+    Rhs: Int64;
+  begin
+    Result := ParseMul;
+    while Ok do
+    begin
+      SkipWs;
+      if (PosIdx <= Len) and (Expr[PosIdx] in ['+', '-']) then
+      begin
+        Op := Expr[PosIdx];
+        Inc(PosIdx);
+        Rhs := ParseMul;
+        if not Ok then Exit(0);
+        if Op = '+' then Result := Result + Rhs
+        else Result := Result - Rhs;
+      end
+      else
+        Break;
+    end;
+  end;
+
+  function ParseShift: Int64;
+  var
+    Rhs: Int64;
+  begin
+    Result := ParseAdd;
+    while Ok do
+    begin
+      SkipWs;
+      if (PosIdx + 1 <= Len) and (Expr[PosIdx] = '<') and (Expr[PosIdx + 1] = '<') then
+      begin
+        Inc(PosIdx, 2);
+        Rhs := ParseAdd;
+        if (not Ok) or (Rhs < 0) or (Rhs > 63) then begin Ok := False; Exit(0); end;
+        Result := Result shl Rhs;
+      end
+      else if (PosIdx + 1 <= Len) and (Expr[PosIdx] = '>') and (Expr[PosIdx + 1] = '>') then
+      begin
+        Inc(PosIdx, 2);
+        Rhs := ParseAdd;
+        if (not Ok) or (Rhs < 0) or (Rhs > 63) then begin Ok := False; Exit(0); end;
+        Result := Result shr Rhs;
+      end
+      else
+        Break;
+    end;
+  end;
+
+  function ParseBitAnd: Int64;
+  var
+    Rhs: Int64;
+  begin
+    Result := ParseShift;
+    while Ok do
+    begin
+      SkipWs;
+      if (PosIdx <= Len) and (Expr[PosIdx] = '&') and ((PosIdx = Len) or (Expr[PosIdx + 1] <> '&')) then
+      begin
+        Inc(PosIdx);
+        Rhs := ParseShift;
+        if not Ok then Exit(0);
+        Result := Result and Rhs;
+      end
+      else
+        Break;
+    end;
+  end;
+
+  function ParseBitXor: Int64;
+  var
+    Rhs: Int64;
+  begin
+    Result := ParseBitAnd;
+    while Ok do
+    begin
+      SkipWs;
+      if (PosIdx <= Len) and (Expr[PosIdx] = '^') then
+      begin
+        Inc(PosIdx);
+        Rhs := ParseBitAnd;
+        if not Ok then Exit(0);
+        Result := Result xor Rhs;
+      end
+      else
+        Break;
+    end;
+  end;
+
+  function ParseBitOr: Int64;
+  var
+    Rhs: Int64;
+  begin
+    Result := ParseBitXor;
+    while Ok do
+    begin
+      SkipWs;
+      if (PosIdx <= Len) and (Expr[PosIdx] = '|') and ((PosIdx = Len) or (Expr[PosIdx + 1] <> '|')) then
+      begin
+        Inc(PosIdx);
+        Rhs := ParseBitXor;
+        if not Ok then Exit(0);
+        Result := Result or Rhs;
+      end
+      else
+        Break;
+    end;
+  end;
+
+begin
+  OutVal := 0;
+  Len := Length(Expr);
+  if Len = 0 then Exit(False);
+  PosIdx := 1;
+  Ok := True;
+  OutVal := ParseBitOr;
+  SkipWs;
+  Result := Ok and (PosIdx > Len);
+end;
+
+function FormatDefineIntLit(Val: Int64; const RawExpr: string): string;
+var
+  LowExpr: string;
+begin
+  LowExpr := LowerCase(RawExpr);
+  if (Val >= 0) and ((Pos('0x', LowExpr) > 0) or (Pos('<<', LowExpr) > 0) or
+     (Pos('>>', LowExpr) > 0) or (Pos('|', LowExpr) > 0) or
+     (Pos('&', LowExpr) > 0) or (Pos('~', LowExpr) > 0)) then
+    Result := '$' + IntToHex(QWord(Val), 1)
+  else
+    Result := IntToStr(Val);
+end;
+
+procedure ExtractCDefinesFromFile(const HeaderFile: string; ConstNames, ConstLines,
+                                  KnownIntConsts, KnownStrConsts: TStrings);
+var
+  SL, Joined: TStringList;
+  I, P, Sp, StrIdx: Integer;
+  Line, AccLine, Rest, RawMacroName, MacroName, MacroVal, DelT, DelL: string;
   InBlockComment, Dummy: Boolean;
+  EvalVal: Int64;
 begin
   SL := TStringList.Create;
+  Joined := TStringList.Create;
   InBlockComment := False;
   try
     SL.LoadFromFile(HeaderFile);
+    // Join backslash-continued lines first
+    AccLine := '';
     for I := 0 to SL.Count - 1 do
     begin
-      Line := Trim(SL[I]);
+      Line := TrimRight(SL[I]);
+      if (Length(Line) > 0) and (Line[Length(Line)] = '\') then
+      begin
+        AccLine := AccLine + Copy(Line, 1, Length(Line) - 1) + ' ';
+      end
+      else
+      begin
+        Joined.Add(AccLine + Line);
+        AccLine := '';
+      end;
+    end;
+    if AccLine <> '' then
+      Joined.Add(AccLine);
+
+    for I := 0 to Joined.Count - 1 do
+    begin
+      Line := Trim(Joined[I]);
       if InBlockComment then
       begin
         P := Pos('*/', Line);
@@ -470,33 +957,156 @@ begin
       while (Sp <= Length(Rest)) and (Rest[Sp] in ['a'..'z', 'A'..'Z', '0'..'9', '_']) do
         Inc(Sp);
       if Sp <= 1 then Continue;
-      MacroName := Copy(Rest, 1, Sp - 1);
+      RawMacroName := Copy(Rest, 1, Sp - 1);
       // Skip function-like macros: #define FOO(x) ...
       if (Sp <= Length(Rest)) and (Rest[Sp] = '(') then Continue;
       MacroVal := Trim(Copy(Rest, Sp, Length(Rest)));
+      if MacroVal = '' then Continue;
+      MacroName := SanitizeDelSafeIdent(RawMacroName, Dummy);
+
       if TryParseDefineLiteral(MacroVal, DelT, DelL) then
       begin
-        MacroName := SanitizeDelSafeIdent(MacroName, Dummy);
+        if (DelT = 'Int64') and Assigned(KnownIntConsts) then
+        begin
+          if TryEvalDefineIntExpr(MacroVal, KnownIntConsts, EvalVal) then
+            KnownIntConsts.Values[RawMacroName] := IntToStr(EvalVal);
+        end
+        else if (DelT = 'String') and Assigned(KnownStrConsts) then
+          KnownStrConsts.Values[RawMacroName] := DelL;
+
         if ConstNames.IndexOf(MacroName) < 0 then
         begin
           ConstNames.Add(MacroName);
           ConstLines.Add(Format('    %s: %s = %s;', [MacroName, DelT, DelL]));
         end;
+      end
+      else if Assigned(KnownStrConsts) and (KnownStrConsts.IndexOfName(MacroVal) >= 0) then
+      begin
+        StrIdx := KnownStrConsts.IndexOfName(MacroVal);
+        DelL := KnownStrConsts.ValueFromIndex[StrIdx];
+        KnownStrConsts.Values[RawMacroName] := DelL;
+        if ConstNames.IndexOf(MacroName) < 0 then
+        begin
+          ConstNames.Add(MacroName);
+          ConstLines.Add(Format('    %s: String = %s;', [MacroName, DelL]));
+        end;
+      end
+      else if TryEvalDefineIntExpr(MacroVal, KnownIntConsts, EvalVal) then
+      begin
+        if Assigned(KnownIntConsts) then
+          KnownIntConsts.Values[RawMacroName] := IntToStr(EvalVal);
+        if ConstNames.IndexOf(MacroName) < 0 then
+        begin
+          ConstNames.Add(MacroName);
+          ConstLines.Add(Format('    %s: Int64 = %s;', [MacroName, FormatDefineIntLit(EvalVal, MacroVal)]));
+        end;
       end;
     end;
   finally
+    Joined.Free;
     SL.Free;
   end;
 end;
 
-function ExtractEnumConstIntValue(ECNode: TJSONObject; out Val: Int64): Boolean;
+function EvalClangConstExprNode(Node: TJSONObject; KnownIntConsts: TStrings; out Val: Int64): Boolean;
+var
+  Kind, ValStr, OpCode, RefName: string;
+  InnerArr: TJSONArray;
+  D: TJSONData;
+  Lhs, Rhs: Int64;
+  Idx: Integer;
+begin
+  Result := False;
+  Val := 0;
+  if Node = nil then Exit;
+  Kind := Node.Get('kind', '');
+
+  if Kind = 'ConstantExpr' then
+  begin
+    ValStr := Node.Get('value', '');
+    if (ValStr <> '') and TryStrToInt64(ValStr, Val) then Exit(True);
+    D := Node.Find('inner');
+    if (D <> nil) and (D.JSONType = jtArray) and (TJSONArray(D).Count > 0) and (TJSONArray(D)[0].JSONType = jtObject) then
+      Exit(EvalClangConstExprNode(TJSONObject(TJSONArray(D)[0]), KnownIntConsts, Val));
+    Exit(False);
+  end
+  else if (Kind = 'ImplicitCastExpr') or (Kind = 'ParenExpr') or (Kind = 'CStyleCastExpr') then
+  begin
+    D := Node.Find('inner');
+    if (D <> nil) and (D.JSONType = jtArray) and (TJSONArray(D).Count > 0) and (TJSONArray(D)[0].JSONType = jtObject) then
+      Exit(EvalClangConstExprNode(TJSONObject(TJSONArray(D)[0]), KnownIntConsts, Val));
+    Exit(False);
+  end
+  else if Kind = 'IntegerLiteral' then
+  begin
+    ValStr := Node.Get('value', '');
+    Exit(TryStrToInt64(ValStr, Val));
+  end
+  else if Kind = 'CharacterLiteral' then
+  begin
+    Val := Node.Get('value', 0);
+    Exit(True);
+  end
+  else if Kind = 'DeclRefExpr' then
+  begin
+    D := Node.Find('referencedDecl');
+    if (D <> nil) and (D.JSONType = jtObject) then
+    begin
+      RefName := TJSONObject(D).Get('name', '');
+      if (RefName <> '') and Assigned(KnownIntConsts) then
+      begin
+        Idx := KnownIntConsts.IndexOfName(RefName);
+        if Idx >= 0 then
+          Exit(TryStrToInt64(KnownIntConsts.ValueFromIndex[Idx], Val));
+      end;
+    end;
+    Exit(False);
+  end
+  else if Kind = 'UnaryOperator' then
+  begin
+    OpCode := Node.Get('opcode', '');
+    D := Node.Find('inner');
+    if (D <> nil) and (D.JSONType = jtArray) and (TJSONArray(D).Count > 0) and (TJSONArray(D)[0].JSONType = jtObject) then
+    begin
+      if not EvalClangConstExprNode(TJSONObject(TJSONArray(D)[0]), KnownIntConsts, Lhs) then Exit(False);
+      if OpCode = '-' then begin Val := -Lhs; Exit(True); end
+      else if OpCode = '+' then begin Val := Lhs; Exit(True); end
+      else if OpCode = '~' then begin Val := not Lhs; Exit(True); end;
+    end;
+    Exit(False);
+  end
+  else if Kind = 'BinaryOperator' then
+  begin
+    OpCode := Node.Get('opcode', '');
+    D := Node.Find('inner');
+    if (D <> nil) and (D.JSONType = jtArray) then
+    begin
+      InnerArr := TJSONArray(D);
+      if (InnerArr.Count >= 2) and (InnerArr[0].JSONType = jtObject) and (InnerArr[1].JSONType = jtObject) then
+      begin
+        if not EvalClangConstExprNode(TJSONObject(InnerArr[0]), KnownIntConsts, Lhs) then Exit(False);
+        if not EvalClangConstExprNode(TJSONObject(InnerArr[1]), KnownIntConsts, Rhs) then Exit(False);
+        if OpCode = '|' then begin Val := Lhs or Rhs; Exit(True); end
+        else if OpCode = '&' then begin Val := Lhs and Rhs; Exit(True); end
+        else if OpCode = '^' then begin Val := Lhs xor Rhs; Exit(True); end
+        else if (OpCode = '<<') and (Rhs >= 0) and (Rhs <= 63) then begin Val := Lhs shl Rhs; Exit(True); end
+        else if (OpCode = '>>') and (Rhs >= 0) and (Rhs <= 63) then begin Val := Lhs shr Rhs; Exit(True); end
+        else if OpCode = '+' then begin Val := Lhs + Rhs; Exit(True); end
+        else if OpCode = '-' then begin Val := Lhs - Rhs; Exit(True); end
+        else if OpCode = '*' then begin Val := Lhs * Rhs; Exit(True); end
+        else if (OpCode = '/') and (Rhs <> 0) then begin Val := Lhs div Rhs; Exit(True); end
+        else if (OpCode = '%') and (Rhs <> 0) then begin Val := Lhs mod Rhs; Exit(True); end;
+      end;
+    end;
+    Exit(False);
+  end;
+end;
+
+function ExtractEnumConstIntValue(ECNode: TJSONObject; KnownIntConsts: TStrings; out Val: Int64): Boolean;
 var
   InnerArr: TJSONArray;
-  Child, UnChild: TJSONObject;
-  ChildInner: TJSONArray;
   D: TJSONData;
   I: Integer;
-  ValStr: string;
 begin
   Result := False;
   Val := 0;
@@ -506,54 +1116,37 @@ begin
   for I := 0 to InnerArr.Count - 1 do
   begin
     if InnerArr[I].JSONType <> jtObject then Continue;
-    Child := TJSONObject(InnerArr[I]);
-    if Child.Get('kind', '') = 'ConstantExpr' then
-    begin
-      ValStr := Child.Get('value', '');
-      if (ValStr <> '') and TryStrToInt64(ValStr, Val) then Exit(True);
-      D := Child.Find('inner');
-      if (D <> nil) and (D.JSONType = jtArray) and (TJSONArray(D).Count > 0) and (TJSONArray(D)[0].JSONType = jtObject) then
-        Child := TJSONObject(TJSONArray(D)[0]);
-    end;
-    if Child.Get('kind', '') = 'IntegerLiteral' then
-    begin
-      ValStr := Child.Get('value', '');
-      if TryStrToInt64(ValStr, Val) then Exit(True);
-    end
-    else if (Child.Get('kind', '') = 'UnaryOperator') and (Child.Get('opcode', '') = '-') then
-    begin
-      D := Child.Find('inner');
-      if (D <> nil) and (D.JSONType = jtArray) then
-      begin
-        ChildInner := TJSONArray(D);
-        if (ChildInner.Count > 0) and (ChildInner[0].JSONType = jtObject) then
-        begin
-          UnChild := TJSONObject(ChildInner[0]);
-          if (UnChild.Get('kind', '') = 'IntegerLiteral') and TryStrToInt64(UnChild.Get('value', ''), Val) then
-          begin
-            Val := -Val;
-            Exit(True);
-          end;
-        end;
-      end;
-    end;
+    if EvalClangConstExprNode(TJSONObject(InnerArr[I]), KnownIntConsts, Val) then
+      Exit(True);
   end;
 end;
+
+type
+  TBoundFuncInfo = record
+    Name: string;
+    RetType: string;
+    ParamNames: array of string;
+    ParamTypes: array of string;
+    IsVariadic: Boolean;
+  end;
 
 function GenerateBindingsFromCHeader(const Opts: TBindgenOptions; out GeneratedCode, ErrMsg: string): Boolean;
 var
   Info: TToolchainInfo;
   ClangParams, JsonText, ErrText, AbsHeader, NormHeader, HeaderBase, CurFile, NodeFile: string;
-  ModName, RecId, RecName, TagUsed, FieldName, FieldType, RawQual, RetC, FuncName, OrigFuncName, ParamsStr, ParamName, ParamType, AliasTarget: string;
-  Code, I, J, K, POpen, ArgIdx: Integer;
+  ModName, RecId, RecName, TagUsed, FieldName, OrigFieldName, FieldType, RawQual, RetC, FuncName, OrigFuncName, ParamsStr, ParamName, ParamType, AliasTarget: string;
+  Code, I, J, K, POpen, ArgIdx, FIdx: Integer;
   RootData, D, TypeData: TJSONData;
   RootObj, NodeObj, ChildObj, RecObj, RefObj: TJSONObject;
   TopInner, SelectedNodes, RecInner, TypedefInner: TJSONArray;
-  AnonIdList, AnonNameList, ConsumedTypedefIds, CompleteRecNames: TStringList;
-  ConstNames, ConstLines, TypeNames, TypeLines, FuncNames, FuncLines: TStringList;
+  AnonIdList, AnonNameList, ConsumedTypedefIds, CompleteRecNames, OpaqueRecNames: TStringList;
+  ConstNames, ConstLines, KnownIntConsts, KnownStrConsts, TypeNames, TypeLines, FuncNames, FuncLines: TStringList;
+  WrapperDeclLines, WrapperImplLines: TStringList;
+  BoundFuncs: array of TBoundFuncInfo;
   ForwardOpaqueNodes: TFPList;
-  IsPacked, HasFields, HasCompound, HasVarArgs, WasRenamed, MatchFile: Boolean;
+  IsPacked, HasFields, HasCompound, HasVarArgs, WasRenamed, MatchFile, NeedsWrap: Boolean;
   EnumNextVal, ExplicitVal: Int64;
+  WrapName, WrapParams, CallArgs, WrapRet, LocalRawDecl: string;
   OutSL: TStringList;
 begin
   Result := False;
@@ -599,12 +1192,20 @@ begin
   AnonNameList := TStringList.Create;
   ConsumedTypedefIds := TStringList.Create;
   CompleteRecNames := TStringList.Create;
+  OpaqueRecNames := TStringList.Create;
   ConstNames := TStringList.Create;
   ConstLines := TStringList.Create;
+  KnownIntConsts := TStringList.Create;
+  KnownIntConsts.CaseSensitive := True;
+  KnownStrConsts := TStringList.Create;
+  KnownStrConsts.CaseSensitive := True;
   TypeNames := TStringList.Create;
   TypeLines := TStringList.Create;
   FuncNames := TStringList.Create;
   FuncLines := TStringList.Create;
+  WrapperDeclLines := TStringList.Create;
+  WrapperImplLines := TStringList.Create;
+  SetLength(BoundFuncs, 0);
   ForwardOpaqueNodes := TFPList.Create;
   OutSL := TStringList.Create;
   try
@@ -708,8 +1309,8 @@ begin
       end;
     end;
 
-    // 3. Extract #define literal macros
-    ExtractCDefinesFromFile(AbsHeader, ConstNames, ConstLines);
+    // 3. Extract #define literal and constant-expression macros (pass 1)
+    ExtractCDefinesFromFile(AbsHeader, ConstNames, ConstLines, KnownIntConsts, KnownStrConsts);
 
     // 4. Process selected AST nodes
     for I := 0 to SelectedNodes.Count - 1 do
@@ -739,15 +1340,24 @@ begin
         if (D <> nil) and (D.JSONType = jtArray) then
         begin
           RecInner := TJSONArray(D);
+          if RecInner.Count > 0 then
+          begin
+            if RecName <> '' then
+              ConstLines.Add(Format('    // enum %s', [RecName]))
+            else
+              ConstLines.Add('    // anonymous enum');
+          end;
           EnumNextVal := 0;
           for J := 0 to RecInner.Count - 1 do
           begin
             if RecInner[J].JSONType <> jtObject then Continue;
             ChildObj := TJSONObject(RecInner[J]);
             if ChildObj.Get('kind', '') <> 'EnumConstantDecl' then Continue;
-            FieldName := SanitizeDelSafeIdent(ChildObj.Get('name', ''), WasRenamed);
-            if ExtractEnumConstIntValue(ChildObj, ExplicitVal) then
+            OrigFieldName := ChildObj.Get('name', '');
+            FieldName := SanitizeDelSafeIdent(OrigFieldName, WasRenamed);
+            if ExtractEnumConstIntValue(ChildObj, KnownIntConsts, ExplicitVal) then
               EnumNextVal := ExplicitVal;
+            KnownIntConsts.Values[OrigFieldName] := IntToStr(EnumNextVal);
             if ConstNames.IndexOf(FieldName) < 0 then
             begin
               ConstNames.Add(FieldName);
@@ -880,6 +1490,14 @@ begin
         else
           RetC := 'Void';
 
+        FIdx := Length(BoundFuncs);
+        SetLength(BoundFuncs, FIdx + 1);
+        BoundFuncs[FIdx].Name := FuncName;
+        BoundFuncs[FIdx].RetType := RetC;
+        SetLength(BoundFuncs[FIdx].ParamNames, 0);
+        SetLength(BoundFuncs[FIdx].ParamTypes, 0);
+        BoundFuncs[FIdx].IsVariadic := False;
+
         ParamsStr := '';
         ArgIdx := 0;
         if (D <> nil) and (D.JSONType = jtArray) then
@@ -900,6 +1518,10 @@ begin
             if (TypeData <> nil) and (TypeData.JSONType = jtObject) then
               RawQual := TJSONObject(TypeData).Get('qualType', '');
             ParamType := MapCQualTypeToDelSafe(RawQual);
+            SetLength(BoundFuncs[FIdx].ParamNames, ArgIdx + 1);
+            SetLength(BoundFuncs[FIdx].ParamTypes, ArgIdx + 1);
+            BoundFuncs[FIdx].ParamNames[ArgIdx] := ParamName;
+            BoundFuncs[FIdx].ParamTypes[ArgIdx] := ParamType;
             if ParamsStr <> '' then ParamsStr := ParamsStr + '; ';
             ParamsStr := ParamsStr + ParamName + ': ' + ParamType;
             Inc(ArgIdx);
@@ -907,6 +1529,7 @@ begin
         end;
 
         HasVarArgs := NodeObj.Get('variadic', False) and (ArgIdx > 0);
+        BoundFuncs[FIdx].IsVariadic := HasVarArgs;
         if HasVarArgs then
           ParamsStr := ParamsStr + '; ...';
 
@@ -932,6 +1555,9 @@ begin
       end;
     end;
 
+    // 4b. Second #define pass so macros referencing enum constants also resolve
+    ExtractCDefinesFromFile(AbsHeader, ConstNames, ConstLines, KnownIntConsts, KnownStrConsts);
+
     // Emit any remaining opaque forward structs that had no complete definition
     for I := 0 to ForwardOpaqueNodes.Count - 1 do
     begin
@@ -940,10 +1566,121 @@ begin
       if (RecName <> '') and (TypeNames.IndexOf(RecName) < 0) then
       begin
         TypeNames.Add(RecName);
+        OpaqueRecNames.Add(RecName);
         TypeLines.Add('    @repr(C)');
         TypeLines.Add(Format('    %s = record', [RecName]));
         TypeLines.Add('        _opaque: UInt8;');
         TypeLines.Add('    end record;');
+      end;
+    end;
+
+    // 4c. Optional safe-wrapper scaffolding (--safe-wrapper)
+    if Opts.SafeWrapper then
+    begin
+      if OpaqueRecNames.Count > 0 then
+      begin
+        WrapperDeclLines.Add('// Opaque C handle types detected: ' + OpaqueRecNames.CommaText);
+        WrapperDeclLines.Add('// Tip: Pair create/open calls with close/free via `defer` for deterministic cleanup.');
+      end;
+      for I := 0 to High(BoundFuncs) do
+      begin
+        if BoundFuncs[I].IsVariadic then Continue;
+        NeedsWrap := (BoundFuncs[I].RetType = 'CStr') or
+                     (BoundFuncs[I].RetType = 'Pointer') or
+                     ((Length(BoundFuncs[I].RetType) > 1) and (BoundFuncs[I].RetType[1] = '^'));
+        if not NeedsWrap then
+          for J := 0 to High(BoundFuncs[I].ParamTypes) do
+            if BoundFuncs[I].ParamTypes[J] = 'CStr' then
+            begin
+              NeedsWrap := True;
+              Break;
+            end;
+        if not NeedsWrap then Continue;
+
+        WrapName := 'Safe_' + BoundFuncs[I].Name;
+        if (FuncNames.IndexOf(WrapName) >= 0) or (TypeNames.IndexOf(WrapName) >= 0) then Continue;
+        FuncNames.Add(WrapName);
+
+        WrapParams := '';
+        CallArgs := '';
+        for J := 0 to High(BoundFuncs[I].ParamNames) do
+        begin
+          if WrapParams <> '' then WrapParams := WrapParams + '; ';
+          if CallArgs <> '' then CallArgs := CallArgs + ', ';
+          if BoundFuncs[I].ParamTypes[J] = 'CStr' then
+          begin
+            WrapParams := WrapParams + 'borrow ' + BoundFuncs[I].ParamNames[J] + ': String';
+            CallArgs := CallArgs + 'StringAsCStr(borrow ' + BoundFuncs[I].ParamNames[J] + ')';
+          end
+          else
+          begin
+            WrapParams := WrapParams + BoundFuncs[I].ParamNames[J] + ': ' + BoundFuncs[I].ParamTypes[J];
+            CallArgs := CallArgs + BoundFuncs[I].ParamNames[J];
+          end;
+        end;
+
+        if BoundFuncs[I].RetType = 'CStr' then
+        begin
+          WrapRet := 'String';
+          LocalRawDecl := '    raw: CStr;';
+          WrapperDeclLines.Add(Format('function %s(%s) return %s;', [WrapName, WrapParams, WrapRet]));
+          WrapperImplLines.Add(Format('function %s(%s) return %s is', [WrapName, WrapParams, WrapRet]));
+          WrapperImplLines.Add('var');
+          WrapperImplLines.Add(LocalRawDecl);
+          WrapperImplLines.Add('begin');
+          WrapperImplLines.Add('    unsafe');
+          WrapperImplLines.Add(Format('        raw := %s(%s);', [BoundFuncs[I].Name, CallArgs]));
+          WrapperImplLines.Add('        if raw = nil then');
+          WrapperImplLines.Add('            return "";');
+          WrapperImplLines.Add('        end if;');
+          WrapperImplLines.Add('        return CStrToString(raw);');
+          WrapperImplLines.Add('    end unsafe;');
+          WrapperImplLines.Add(Format('end %s;', [WrapName]));
+          WrapperImplLines.Add('');
+        end
+        else if (BoundFuncs[I].RetType = 'Pointer') or
+                ((Length(BoundFuncs[I].RetType) > 1) and (BoundFuncs[I].RetType[1] = '^')) then
+        begin
+          WrapRet := 'Option<' + BoundFuncs[I].RetType + '>';
+          LocalRawDecl := '    raw: ' + BoundFuncs[I].RetType + ';';
+          WrapperDeclLines.Add(Format('function %s(%s) return %s;', [WrapName, WrapParams, WrapRet]));
+          WrapperImplLines.Add(Format('function %s(%s) return %s is', [WrapName, WrapParams, WrapRet]));
+          WrapperImplLines.Add('var');
+          WrapperImplLines.Add(LocalRawDecl);
+          WrapperImplLines.Add('begin');
+          WrapperImplLines.Add('    unsafe');
+          WrapperImplLines.Add(Format('        raw := %s(%s);', [BoundFuncs[I].Name, CallArgs]));
+          WrapperImplLines.Add('    end unsafe;');
+          WrapperImplLines.Add('    if raw = nil then');
+          WrapperImplLines.Add('        return None;');
+          WrapperImplLines.Add('    end if;');
+          WrapperImplLines.Add('    return Some(raw);');
+          WrapperImplLines.Add(Format('end %s;', [WrapName]));
+          WrapperImplLines.Add('');
+        end
+        else if SameText(BoundFuncs[I].RetType, 'Void') then
+        begin
+          WrapperDeclLines.Add(Format('procedure %s(%s);', [WrapName, WrapParams]));
+          WrapperImplLines.Add(Format('procedure %s(%s) is', [WrapName, WrapParams]));
+          WrapperImplLines.Add('begin');
+          WrapperImplLines.Add('    unsafe');
+          WrapperImplLines.Add(Format('        %s(%s);', [BoundFuncs[I].Name, CallArgs]));
+          WrapperImplLines.Add('    end unsafe;');
+          WrapperImplLines.Add(Format('end %s;', [WrapName]));
+          WrapperImplLines.Add('');
+        end
+        else
+        begin
+          WrapRet := BoundFuncs[I].RetType;
+          WrapperDeclLines.Add(Format('function %s(%s) return %s;', [WrapName, WrapParams, WrapRet]));
+          WrapperImplLines.Add(Format('function %s(%s) return %s is', [WrapName, WrapParams, WrapRet]));
+          WrapperImplLines.Add('begin');
+          WrapperImplLines.Add('    unsafe');
+          WrapperImplLines.Add(Format('        return %s(%s);', [BoundFuncs[I].Name, CallArgs]));
+          WrapperImplLines.Add('    end unsafe;');
+          WrapperImplLines.Add(Format('end %s;', [WrapName]));
+          WrapperImplLines.Add('');
+        end;
       end;
     end;
 
@@ -982,8 +1719,23 @@ begin
       OutSL.Add('');
     end;
 
+    if WrapperDeclLines.Count > 0 then
+    begin
+      OutSL.Add('// Safe idiomatic wrappers (--safe-wrapper)');
+      for I := 0 to WrapperDeclLines.Count - 1 do
+        OutSL.Add(WrapperDeclLines[I]);
+      OutSL.Add('');
+    end;
+
     OutSL.Add('implementation');
     OutSL.Add('');
+
+    if WrapperImplLines.Count > 0 then
+    begin
+      for I := 0 to WrapperImplLines.Count - 1 do
+        OutSL.Add(WrapperImplLines[I]);
+    end;
+
     OutSL.Add('end ' + ModName + '.');
 
     GeneratedCode := OutSL.Text;
@@ -991,12 +1743,17 @@ begin
   finally
     OutSL.Free;
     ForwardOpaqueNodes.Free;
+    WrapperImplLines.Free;
+    WrapperDeclLines.Free;
     FuncLines.Free;
     FuncNames.Free;
     TypeLines.Free;
     TypeNames.Free;
+    KnownStrConsts.Free;
+    KnownIntConsts.Free;
     ConstLines.Free;
     ConstNames.Free;
+    OpaqueRecNames.Free;
     CompleteRecNames.Free;
     ConsumedTypedefIds.Free;
     AnonNameList.Free;

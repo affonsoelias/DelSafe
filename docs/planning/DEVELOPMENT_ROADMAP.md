@@ -808,12 +808,12 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
   - Added `delsafec check [file.dels | dir]` (plus project/workspace `-p`/`--workspace` mode) running lexer, parser, type checker, borrow checker, and optional `--verify` proofs without invoking Free Pascal or GCC/Clang codegen/linking, reporting elapsed time in milliseconds.
 - [x] **88.2 Live File Watcher (`delsafec watch`)**:
   - Added `delsafec watch [check|run|test|build] [target]` with recursive `.dels` + `delsafe.json` polling (`--interval=<ms>`, `--once`, `--max-runs=<N>`, `--watch-dir=<dir>`, `--clear`) and inherited stdio child execution across Windows, Linux, and macOS.
-- [ ] **88.3 Enhanced `delsafec bindgen` for Real-World C & Pascal Headers**:
-  - Extend `compiler/src/uDelSafeBindgen.pas` to extract `#define` integer/flag/string constants, C `enum` definitions, and function-pointer `typedef`s cleanly (plus optional `--safe-wrapper` scaffolding) for libraries such as OpenSSL, SQLite, libpq, Raylib, and SDL2.
+- [x] **88.3 Enhanced `delsafec bindgen` for Real-World C & Pascal Headers**:
+  - Extended `compiler/src/uDelSafeBindgen.pas` with backslash-continued `#define` parsing, a full C integer constant-expression evaluator (`|`, `^`, `&`, `<<`, `>>`, `+`, `-`, `*`, `/`, `%`, unary, casts, hex/bin/octal, cross-referencing `#define` and `enum` constants across two passes), full Clang AST `enum` constant evaluation, attribute-tolerant function-pointer `typedef`s emitting canonical `extern c`, and optional `--safe-wrapper` scaffolding (`String`/`CStr` and `Option<Pointer>`/`Option<^T>`).
 - [x] **88.4 Recursive Native DLL Diagnostics (`--bundle-dlls` & `--doctor`)**:
   - Added recursive PE import inspection (`InspectBinaryDllDependencies`, `DiagnoseMissingDllsForBinary`), `objdump`/`llvm-objdump` fallback, version-mismatch hints (e.g., `libcrypto`/`libssl` `pacman -Syu` guidance), automatic `STATUS_DLL_NOT_FOUND` (`-1073741515`) diagnostics on `run`/`test` failure, and `delsafec --doctor --check-dlls[=<file>]`.
-- [ ] **88.5 Expanded LSP Quick-Fixes & `delsafec fix` Automation**:
-  - Add more `MachineApplicable` fixes in `compiler/src/uDelSafeLSP.pas` and `delsafec fix` (such as `E0381` `:= Default(...)`, missing `borrow`/`mut borrow` qualifiers, and auto-imports) so the compiler and editor teach while resolving errors.
+- [x] **88.5 Expanded LSP Quick-Fixes & `delsafec fix` Automation**:
+  - Expanded `compiler/src/uDelSafeDiagnostics.pas` (`E0381` `:= Default(...)` upgraded to `MachineApplicable` with signature-safe filtering, `E0382` `borrow ` insertion, `E0384` `borrow` -> `mut borrow`, `E0308` `CStrToString`/`StringAsCStr`, all 23 `std/` auto-imports, and Phase 89 migration fixes for `pub`, `priv`, `@derive`, `match ... with`, `when`, `cdecl`/`export cdecl`, and `: Type` return annotations), attached matching diagnostics in `uDelSafeLSP.pas` `codeAction`, and added directory mode + 8-pass convergence to `delsafec fix`.
 - [ ] **88.6 Incremental Multi-Module Build & Test Cache**:
   - Expand `compiler/src/uDelSafeIncremental.pas` caching across `delsafec build` and `delsafec test` to avoid recompiling unchanged `.dels` modules and keep large projects fast.
 - [ ] **88.7 Test Coverage Reporting (`delsafec test --coverage`)**:
