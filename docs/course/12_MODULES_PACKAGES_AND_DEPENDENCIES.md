@@ -92,10 +92,42 @@ begin
 end main.
 ```
 
-### Structured Units & Visibility (`interface` / `implementation` / `pub` / `priv`)
-- Modules without `program Main;` are **Units** and require Object Pascal sections: `interface` (exported public declarations, routine signatures, contracts, and public module variables) followed by `implementation` (routine bodies and module-private state), plus optional `initialization` and `finalization` sections, closed with `end <ModuleName>.`.
+### Structured Units & Visibility (`interface` / `implementation` / `public` / `private`)
+- Modules without `program Main;` are **library Units** and **always** require Object Pascal sections: `interface` (exported public declarations, routine signatures, contracts, and public module variables) followed by `implementation` (routine bodies and module-private state), plus optional `initialization` and `finalization` sections, closed with `end <ModuleName>.`.
+- At module level inside a library unit, **`interface` is public by default** and **`implementation` is private by default**, so you do not need to write redundant `public`/`private` keywords on every top-level routine or type.
+- Use `public` and `private` (full keywords; `pub` / `priv` were removed) specifically to **encapsulate fields inside a `record`** or **control methods inside an `impl` block** (and optionally for local visibility in executable `program Main;` files). Accessing a `private` item from another module raises `[E0603]`.
+- **Case-insensitive identifier uniqueness (`E0428`):** Because DelSafe targets Free Pascal alongside C99, avoid naming two symbols in the same scope, record, or `program Main;` block so they differ only by case (e.g., type `Acc` and variable `acc`).
 - Use `import module_path as alias;` to bind a short qualifier and reference symbols cleanly (`alias.Func()`, `alias.CONST`, `alias.Enum.Variant`, `alias.Record.Method()`).
-- Prefix declarations (`const`, `type`, `trait`, `function`, `procedure`, record fields, or `impl` methods) with `pub` or `priv` inside `interface`/`impl` to fine-tune access (`[E0603]` if a private item is accessed externally).
+
+```delsafe
+module wallet;
+
+interface
+
+type
+    Wallet = record
+        public label: String;
+        private cents: Int64;
+    end record;
+
+function NewWallet(borrow label: String; initial: Int64) return Wallet;
+
+implementation
+
+function NewWallet(borrow label: String; initial: Int64) return Wallet is
+begin
+    return Wallet(label, initial);
+end NewWallet;
+
+impl Wallet
+    public function Balance(borrow self) return Int64 is
+    begin
+        return self.cents;
+    end Balance;
+end impl;
+
+end wallet.
+```
 
 ---
 

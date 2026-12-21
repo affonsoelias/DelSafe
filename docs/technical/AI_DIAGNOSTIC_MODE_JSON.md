@@ -88,8 +88,9 @@ When invoked with `--emit-json-diag` (or `--emit-json-diagnostics`), the compile
 - **`E0384`:** Attempt to reassign an immutable `let` variable or `const`.
 - **`E0412`:** Unrecognized type identifier.
 - **`E0425`:** Unresolved variable, type, or function identifier in scope (including calling an undeclared foreign symbol without a typed `extern c` / `extern pascal` signature).
+- **`E0428`:** Case-insensitive identifier collision in the same scope, record, or `program Main;` block (Free Pascal backend parity).
 - **`E0502`:** Mutable borrow conflict with active shared borrows.
-- **`E0603`:** Access to a private (`priv`) module/unit member from outside its module.
+- **`E0603`:** Access to a `private` module/unit member from outside its module.
 - **`E0701`:** Pascal-only FFI (`import pascal`, `extern pascal`, `extern pascal class`) used under `--target=c` or `--target=wasm` without a `@cfg(target = "pascal")` guard.
 - **`E0950`:** Hosted/heap/OS construct (`String`, dynamic `array of T`, `map`, `Box<T>`, `async`/`spawn`/`await`, `try`/`raise`, capturing closure, `initialization`/`finalization`, module initializer, dynamic shared FFI library, or hosted built-in such as `CStrToString`/`StringAsCStr`) used in `--freestanding` mode (`.a`/`.lib`/`"static"` archives remain permitted).
 - **`E0951`:** Unsupported instruction or wrong operand count in C99 freestanding inline `asm` (move complex assembly to `.s` via `extern asm`).
@@ -106,3 +107,4 @@ When invoked with `--emit-json-diag` (or `--emit-json-diagnostics`), the compile
 - **`L005` (`redundant-boolean`):** Redundant boolean comparison (`expr = true` / `expr = false`).
 - **`L006` (`naming-convention`):** Non-PascalCase type name (`record` / `enum`).
 - **`L007` (`ptr-from-addr-style`):** Integer-to-raw-pointer style mismatch (`PtrFromAddr<T>(addr)` vs. `addr as ^T`). Configurable via global `lint.ptr_from_addr_style` / `lint.ptr_from_addr_severity` and path-matched `lint.overrides` in `delsafe.json`, `--ptr-style=both|intrinsic|cast` on `delsafec lint`, suppressible with `@allow(ptr-from-addr-style)` or `@allow(L007)` (or `@allow(all)`), and auto-convertible via `--fix`.
+- **`L008` (`mixed-logical-precedence`):** Unparenthesized mix of `and` with `or` / `xor` (suggests adding explicit parentheses; suppressible with `@allow(mixed-logical-precedence)` or `@allow(L008)`).

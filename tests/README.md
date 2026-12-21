@@ -95,11 +95,11 @@ module my_driver_test;
 
 interface
 
-export cdecl procedure DriverInit;
+export extern c procedure DriverInit;
 
 implementation
 
-export cdecl procedure DriverInit is
+export extern c procedure DriverInit is
 begin
     asm
         nop

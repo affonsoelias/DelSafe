@@ -200,6 +200,8 @@ delsafec lint src/ --fix
 # Output machine-readable JSON lint report
 delsafec lint src/ --json
 ```
+Optional rule **`L008` (`mixed-logical-precedence`)** warns when `and` and `or` / `xor` are mixed without explicit parentheses (suppressible with `@allow(mixed-logical-precedence)` or `@allow(L008)`).
+
 Optional rule **`L007` (`ptr-from-addr-style`)** checks integer-to-raw-pointer conversions (`PtrFromAddr<T>(addr)` vs. `addr as ^T`) with 3-level precedence (`--ptr-style` CLI flag → `@allow(ptr-from-addr-style)` on a module or function → `lint.overrides` path globs in `delsafe.json` → global `lint.ptr_from_addr_style` / `lint.ptr_from_addr_severity` in `delsafe.json`, default `"both"` / `"warning"`):
 ```json
 {
@@ -426,7 +428,7 @@ Generates an **ANSI C99 / C++ compatible** header (`.h`) with `extern "C"` linka
 - Exported compile-time literal constants as `#define NAME VALUE`;
 - `DelSafeSpan_<T>` struct definitions for `Span<T>` / `Slice<T>` parameters and fields;
 - Exported `struct` and `union` definitions (including `packed` / `@repr(C)` / `@align(N)` and fixed-size array fields such as `uint8_t bytes[4]`), `enum`, and `cfn` callback typedefs/parameters;
-- Prototypes for all exported `cdecl` / `stdcall` functions (respecting `@link_name`, `borrow`/`mut borrow` C99-aligned parameters, variadic `, ...`, `@noreturn`, and doc comments `///`).
+- Prototypes for all exported `extern c` / `stdcall` functions (respecting `@link_name`, `borrow`/`mut borrow` C99-aligned parameters, variadic `, ...`, `@noreturn`, and doc comments `///`).
 
 ---
 
@@ -603,7 +605,7 @@ You can also specify these flags directly on the CLI:
 - `-l <lib>`: Link with a system/external library or direct static archive (`.a` / `.lib`, e.g., `-lraylib`, `-llibtiny.a`).
 - `--c-source <file.c>`: Compile an extra C source file into the executable.
 - `--shared-lib <file.dll/.so>`: Copy a shared library to the output directory.
-- `--lib` or `--shared`: Build as a **shared dynamic library** (`.dll` on Windows, `.so` on Linux/macOS) exporting `cdecl` symbols.
+- `--lib` or `--shared`: Build as a **shared dynamic library** (`.dll` on Windows, `.so` on Linux/macOS) exporting `extern c` symbols.
 - `--emit-header`: Automatically generate the matching C header (`.h`) next to the built library.
 - `--sys-lib=<lib>`: Resolve a native C library via `pkg-config` / `vcpkg` and bundle MSYS2/`vcpkg` DLLs.
 - `--vcpkg-triplet=<triplet>`: Select the `vcpkg` triplet (`x64-mingw-dynamic`, `x64-windows`, `x64-linux`, `arm64-linux`, `arm64-osx`), overriding `delsafe.json` (`"vcpkg_triplet"`).

@@ -142,11 +142,12 @@ This ensures your DelSafe code protects against passing bad data to foreign C ro
 
 ## 5. Function Types, Lambdas & Closures (`fn`)
 
-Routines are first-class values in DelSafe. You can declare named function/procedure callback types, pass named routines, or write inline **expression lambdas** (`fn(...) => expr`) and **block lambdas** (`fn(...) begin ... end fn`) that capture outer variables:
+Routines are first-class values in DelSafe. You can declare named function/procedure callback types (always using `return Type`), pass named routines, or write inline **expression lambdas** (`fn(...) [return Type] => expr`) and **block lambdas** (`fn(...) [return Type] is [var ...] begin ... end fn`) that capture outer variables:
 
 ```delsafe
 type
     IntTransform = function(Int32) return Int32;
+    IntPredicate = function(Int32) return Bool;
     IntSink = procedure(Int32);
 
 function ApplyTransform(x: Int32; op: IntTransform) return Int32 is
@@ -156,12 +157,24 @@ end ApplyTransform;
 
 function MakeAdder(base: Int32) return IntTransform is
 begin
-    // Closure capturing `base`
+    // Closure capturing `base` (expression lambda uses =>, no `is`)
     return fn(delta: Int32) return Int32 => base + delta;
 end MakeAdder;
+
+function MakeWeighted(factor: Int32) return IntTransform is
+begin
+    // Block lambda requires `is` before [var ...] begin ... end fn
+    return fn(x: Int32) return Int32 is
+    var
+        scaled: Int32;
+    begin
+        scaled := x * factor;
+        return scaled + 1;
+    end fn;
+end MakeWeighted;
 ```
 
-At call sites, parameter and return types can also be inferred (`ApplyTransform(5, fn(x) => x + 7)`), and multi-statement lambdas use `begin ... end fn`.
+At call sites, parameter and return types can also be inferred (`ApplyTransform(5, fn(x) => x + 7)`). Use `return Type` everywhere (never `: Type`) for function types and lambdas, reserving `:` strictly for variable/parameter/field types.
 
 ---
 

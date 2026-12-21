@@ -25,7 +25,7 @@ DelSafe satisfies all fundamental pillars of OOP with **Zero-Cost Abstractions**
 | **Methods & Behavior** | Methods inside class body | **UFCS** (`instance.Method()`) with explicit ownership |
 | **Polymorphism** | `virtual` / `override` vtables | **`trait`** contracts & Generics with Trait Bounds |
 | **Code Reuse** | Subclassing (`class B : A`) | **Composition** (nesting records) & `[derive(...)]` |
-| **Visibility** | `private` / `protected` / `public` | Unit `interface`/`implementation` sections and `pub`/`priv` modifiers |
+| **Visibility** | `private` / `protected` / `public` | Unit `interface`/`implementation` sections, plus `public`/`private` inside `record` and `impl` |
 
 ---
 
@@ -208,12 +208,38 @@ The compiler synthesizes:
 ## 6. Immutable Copy-Update (`record with (...)`) & UFCS Collection Pipelines
 
 ### 6.1 Updating Records Without Mutating the Original (`with (...)`)
-When working with immutable `let` bindings or configuration structs, `record with (...)` creates a new record copying every unchanged field and overriding only the ones you name:
+When working with immutable `let` bindings or configuration structs, `record with (...)` creates a new **copy** of the record while overriding only the fields you name — the original record is never modified:
 
 ```delsafe
-let dev := ServerConfig(host: "127.0.0.1", port: 8080, tls: false);
-let prod := dev with (host: "0.0.0.0", port: 443, tls: true);
-// `dev` still has port 8080; `prod` gets 443!
+let dev   := ServerConfig(host: "127.0.0.1", port: 8080, tls: false, workers: 2);
+let stage := dev with (port: 8443, tls: true);
+let prod  := stage with (host: "0.0.0.0", port: 443) with (workers: 16);
+
+// `dev` stays completely unchanged: host="127.0.0.1", port=8080, tls=false, workers=2
+// `stage` keeps host="127.0.0.1", workers=2 and overrides port=8443, tls=true
+// `prod` chains another `with (...)` update to set workers=16
+```
+
+You can also encapsulate internal `record` fields with `public` and `private` (so callers in other modules must go through your `impl` methods instead of mutating internal state directly):
+
+```delsafe
+type
+    Account = record
+        public owner: String;
+        private balance: Int64;
+    end record;
+
+impl Account
+    public function Open(owner: String; initial: Int64) return Self is
+    begin
+        return Account(owner, initial);
+    end Open;
+
+    public function Balance(borrow self) return Int64 is
+    begin
+        return self.balance;
+    end Balance;
+end impl;
 ```
 
 ### 6.2 UFCS Functional Helpers (`std/collections.dels`)

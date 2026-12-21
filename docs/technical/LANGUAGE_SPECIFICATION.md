@@ -23,17 +23,17 @@
 ## 2. Lexical Elements (Lexer)
 
 ### 2.1 Identifiers and Keywords
-- **Identifiers:** Begin with an ASCII letter (`a-z`, `A-Z`) or underscore (`_`), followed by letters, digits (`0-9`), or underscores. Case-sensitive (`PascalCase` for types/modules, `camelCase` or `snake_case` for variables and routines).
+- **Identifiers:** Begin with an ASCII letter (`a-z`, `A-Z`) or underscore (`_`), followed by letters, digits (`0-9`), or underscores. Uniqueness is enforced case-insensitively (`E0428`) for Free Pascal backend parity (`PascalCase` for types/modules, `camelCase` or `snake_case` for variables and routines).
 - **Reserved Keywords:**
   ```text
   and, as, asm, async, await, begin, borrow, break, case, const, contract,
   continue, default, defer, distinct, div, do, downto, else, end, ensure, enum,
   errdefer, except, export, extern, false, finalization, for, function, if, impl,
   implies, import, in, initialization, interface, implementation, is,
-  let, match, mod, module, mut, nil, not, of, or, out, packed, priv, procedure,
-  program, pub, raise, record, repeat, require, return, set, shl, shr,
+  let, match, mod, module, mut, nil, not, of, or, out, packed, private, procedure,
+  program, public, raise, record, repeat, require, return, set, shl, shr,
   spawn, struct, take, then, to, trait, true, try, type, union, unsafe, until,
-  var, when, while, with, xor
+  var, while, with, xor
   ```
 
 ### 2.2 Literals
@@ -47,7 +47,7 @@
 - **Assignment:** `:=` and compound `+=`, `-=`, `*=`, `/=`, `%=`, `mod=`, `&=`, `|=`, `^=`, `<<=`, `>>=`
 - **Relational Operators:** `=` (equal), `<>` (not equal), `<`, `<=`, `>`, `>=`
 - **Arithmetic Operators:** `+`, `-`, `*`, `/`, `div`, `mod`
-- **Logical & Bitwise Operators:** `and`, `or`, `xor`, `not`, `shl`, `shr`, `implies`, `in`
+- **Logical & Bitwise Operators:** `and`, `or`, `xor`, `implies` (boolean; no `&&`/`||`), `&`, `|` (pure integer bitwise, higher precedence than comparisons), `not`, `shl`, `shr`, `in`
 - **Punctuation:** `;`, `:`, `,`, `.`, `..`, `(`, `)`, `[`, `]`, `<`, `>`, `@`, `^`, `?`
 - **Wildcard / Discard:** `_`
 
@@ -82,11 +82,11 @@ TopLevelDecl  ::= ConstDecl | TypeDecl | VarSection | FuncDecl | ProcDecl | Trai
 
 ### 3.2 Type Declarations
 ```ebnf
-TypeDecl      ::= "type" { [ DeriveAttr ] [ "pub" | "priv" ] Identifier [ "<" GenericParamList ">" ] "=" TypeDef ";" }
+TypeDecl      ::= "type" { [ DeriveAttr ] [ "public" | "private" ] Identifier [ "<" GenericParamList ">" ] "=" TypeDef ";" }
 TypeDef       ::= RecordDef | UnionDef | EnumDef | ArrayDef | MapDef | SetDef | SubrangeDef | PointerDef | TupleDef | FuncTypeDef | AliasDef
 
-RecordDef     ::= [ "packed" ] "record" { [ "pub" | "priv" ] Identifier ":" TypeRef ";" } "end" "record"
-UnionDef      ::= [ "packed" ] "union" { [ "pub" | "priv" ] Identifier ":" TypeRef ";" } "end" "union"
+RecordDef     ::= [ "packed" ] "record" { [ "public" | "private" ] Identifier ":" TypeRef ";" } "end" "record"
+UnionDef      ::= [ "packed" ] "union" { [ "public" | "private" ] Identifier ":" TypeRef ";" } "end" "union"
 (* Note: `@packed` and `@align(N)` apply to records and unions. Unions only permit POD fields. *)
 EnumDef       ::= "enum" EnumVariant { "," EnumVariant } "end" "enum"
                 | "(" EnumVariant { "," EnumVariant } ")"
@@ -95,8 +95,8 @@ FieldList     ::= FieldDef { "," FieldDef }
 FieldDef      ::= Identifier ":" TypeRef
 TupleDef      ::= "(" TypeRef "," TypeRef { "," TypeRef } ")"
 MapDef        ::= "map" "[" TypeRef "]" TypeRef
-FuncTypeDef   ::= [ "cdecl" | "extern" "c" ]
-                  ( ( "function" "(" [ ParamTypeList ] ")" ( "return" | ":" ) TypeRef )
+FuncTypeDef   ::= [ "extern" "c" ]
+                  ( ( "function" "(" [ ParamTypeList ] ")" "return" TypeRef )
                   | ( "procedure" [ "(" [ ParamTypeList ] ")" ] ) )
 
 AliasDef      ::= TypeRef
@@ -171,8 +171,8 @@ RepeatStmt    ::= "repeat" { Statement ";" } "until" Expr
 ForStmt       ::= "for" Identifier ":=" Expr ( "to" | "downto" ) Expr "do" { Statement ";" } "end" "for"
                 | "for" Identifier [ "," Identifier ] "in" Expr "do" { Statement ";" } "end" "for"
 
-MatchStmt     ::= "match" Expr ( "do" | "with" )
-                      { [ "case" ] PatternList [ ( "if" | "when" ) Expr ] ( "=>" | ":" ) { Statement ";" } }
+MatchStmt     ::= "match" Expr "do"
+                      { [ "case" ] PatternList [ "if" Expr ] ":" { Statement ";" } }
                   "end" "match"
 
 TryStmt       ::= "try" { Statement ";" } "except" { Statement ";" } "end" "try"
@@ -182,8 +182,12 @@ UnsafeStmt    ::= "unsafe" { Statement ";" } "end" "unsafe"
 ### 3.5 Expressions, Calls, Lambdas, and UFCS
 ```ebnf
 Expr          ::= LogicalExpr
-LogicalExpr   ::= RelationalExpr { ( "and" | "or" | "xor" | "implies" ) RelationalExpr }
-RelationalExpr::= AdditiveExpr [ ( "=" | "<>" | "<" | "<=" | ">" | ">=" | "in" ) AdditiveExpr ]
+LogicalExpr   ::= LogicalOrExpr { "implies" LogicalOrExpr }
+LogicalOrExpr ::= LogicalAndExpr { ( "or" | "xor" ) LogicalAndExpr }
+LogicalAndExpr::= RelationalExpr { "and" RelationalExpr }
+RelationalExpr::= BitwiseOrExpr [ ( "=" | "<>" | "<" | "<=" | ">" | ">=" | "in" ) BitwiseOrExpr ]
+BitwiseOrExpr ::= BitwiseAndExpr { "|" BitwiseAndExpr }
+BitwiseAndExpr::= AdditiveExpr { "&" AdditiveExpr }
 AdditiveExpr  ::= MultiplicativeExpr { ( "+" | "-" ) MultiplicativeExpr }
 MultiplicativeExpr ::= UnaryExpr { ( "*" | "/" | "div" | "mod" | "shl" | "shr" ) UnaryExpr }
 UnaryExpr     ::= [ "-" | "not" | "@" | "await" | "spawn" | "try" ] PrimaryExpr [ "^" | "?" ]
@@ -200,8 +204,8 @@ PrimaryExpr   ::= Literal
                 | "if" Expr "then" Expr "else" Expr
                 | "(" Expr ")"
 
-LambdaExpr    ::= "fn" "(" [ ParamList ] ")" [ "return" TypeRef ] ( "=>" Expr | "begin" { Statement ";" } "end" "fn" )
-MatchExpr     ::= "match" Expr ( "do" | "with" ) { [ "case" ] PatternList [ ( "if" | "when" ) Expr ] "=>" Expr ";" } "end" "match"
+LambdaExpr    ::= "fn" "(" [ ParamList ] ")" [ "return" TypeRef ] ( "=>" Expr | "is" { VarSection } "begin" { Statement ";" } "end" "fn" )
+MatchExpr     ::= "match" Expr "do" { [ "case" ] PatternList [ "if" Expr ] ":" Expr ";" } "end" "match"
 MapLiteral    ::= "[" ( ":" | Expr ":" Expr { "," Expr ":" Expr } ) "]"
 RecordInstantiation ::= Identifier "(" [ ArgList ] ")"
 FuncCall      ::= Identifier "(" [ CallArgList ] ")"
@@ -355,7 +359,7 @@ Real OS-level sockets and production web/SaaS primitives built into both compile
 ## 8. Unit Emission & Lazarus Packaging (`delsafec emit pascal --unit` / `--lpk`)
 
 When transpiled in unit mode:
-1. Emits `unit <ModuleName>;` in `<ModuleName>.pas` with strict `pub`/`priv` visibility enforcement and transitive promotion of publicly referenced types.
+1. Emits `unit <ModuleName>;` in `<ModuleName>.pas` with strict `public`/`private` visibility enforcement and transitive promotion of publicly referenced types.
 2. Publicly exports record types, enums, function signatures, and monadic helpers in `interface` (pass `--pascal-helpers` for `{$modeswitch typehelpers}` UFCS dot-notation wrappers, and `--shared-runtime` to factor helpers into `uDelSafeRuntime.pas`).
 3. Isolates private declarations and implementations in `implementation`.
 4. Generates installable Lazarus `.lpk` packages via `--lpk` (`--pkg-name=<Name>`), ready for immediate import in Free Pascal, Lazarus, and BlaiseVue (`uses <ModuleName>;`).
@@ -381,7 +385,7 @@ DelSafe supports systems programming, drivers, and bare-metal kernels while pres
 ### 9.2 Freestanding / Bare-Metal Profile (`--freestanding`)
 - **Activation & Conditional Compilation:** Activated via `--freestanding` on the CLI or `"profile": "freestanding"` in `delsafe.json` (overridable via `--hosted` / `--no-freestanding`). Source blocks may query `@cfg(freestanding)`, `@cfg(hosted)`, or `@cfg(profile = "freestanding")`.
 - **Semantic Restrictions (`E0950`):** Forbids managed `String`, dynamic `array of T`, `map`, `Box<T>`, `Task<T>`, `Channel<T>`, `async`/`await`/`spawn`, `try`/`raise`, capturing lambdas, `initialization`/`finalization`, module variable initializers, dynamic FFI libraries, and hosted OS/stdlib built-ins (including `CStrToString` / `StringAsCStr`), while permitting static archives (`.a` / `.lib` / `"static"`).
-- **Contract & Panic Lowering:** Pre/post-conditions (`require`/`ensure`) and `Assert` route to `DelSafePanic(msg, fileName, line)`, implemented by the kernel (`export cdecl procedure DelSafePanic`).
+- **Contract & Panic Lowering:** Pre/post-conditions (`require`/`ensure`) and `Assert` route to `DelSafePanic(msg, fileName, line)`, implemented by the kernel (`export extern c procedure DelSafePanic`).
 - **Modular Bare-Metal Emission (`--unit --freestanding`):**
   - **Free Pascal:** Emits `{$mode fpc}{$modeswitch result}{$H-}{$asmmode intel}{$assertions off}{$implicitexceptions off}` with direct `uses` only (no `SysUtils`).
   - **C99:** Emits paired `<module>.h` + `<module>.c` files using `<stdint.h>`, `<stdbool.h>`, `<stddef.h>` with `static` private isolation, zero `libc`, and no synthetic `int main`.

@@ -38,10 +38,10 @@ var
 begin
     search := FindUserIndex("Charlie");
 
-    match search with
-        IntOption.Some(idx) =>
+    match search do
+        IntOption.Some(let idx):
             PrintLn("User found at index: " + IntToStr(idx));
-        IntOption.None =>
+        IntOption.None:
             PrintLn("User does not exist in registry.");
     end match;
 end option_demo.
@@ -80,18 +80,18 @@ var
     res: MathResult;
 begin
     res := SafeDivide(100, 4);
-    match res with
-        MathResult.Ok(val) =>
+    match res do
+        MathResult.Ok(let val):
             PrintLn("Division succeeded: " + IntToStr(val));
-        MathResult.Err(msg) =>
+        MathResult.Err(let msg):
             PrintLn("Operation failed: " + msg);
     end match;
 
     res := SafeDivide(100, 0);
-    match res with
-        MathResult.Ok(val) =>
+    match res do
+        MathResult.Ok(let val):
             PrintLn("Division succeeded: " + IntToStr(val));
-        MathResult.Err(msg) =>
+        MathResult.Err(let msg):
             PrintLn("Handled gracefully: " + msg);
     end match;
 end result_demo.

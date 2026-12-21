@@ -330,16 +330,16 @@ type
 
 function GetStatusDescription(st: OrderStatus) return String is
 begin
-    match st with
-        OrderStatus.Draft =>
+    match st do
+        OrderStatus.Draft:
             return "Order is being edited.";
-        OrderStatus.Paid =>
+        OrderStatus.Paid:
             return "Payment confirmed, ready to pack.";
-        OrderStatus.Shipped =>
+        OrderStatus.Shipped:
             return "In transit to customer.";
-        OrderStatus.Delivered =>
+        OrderStatus.Delivered:
             return "Package received by customer.";
-        OrderStatus.Cancelled =>
+        OrderStatus.Cancelled:
             return "Order was cancelled.";
     end match;
 end GetStatusDescription;
@@ -361,19 +361,19 @@ Error: Non-exhaustive match pattern! Missing variant: OrderStatus.Cancelled
 
 ### 4.1 Matching Primitives, `Result`, `Option`, and Wildcards (`_`)
 
-In addition to `Enum` variants with `with` or `do`, `match` supports integers (including negative values), strings, characters, booleans, `Option<T>` (`Some`/`None`), `Result<T, E>` (`Ok`/`Err`), optional `case` labels, `:` or `=>` arm separators, and `_` catch-all arms across both Free Pascal and GCC C99 backends:
+In addition to `Enum` variants, `match` (Delphi-style `match <expr> do ... end match;`) supports integers (including negative values), strings, characters, booleans, `Option<T>` (`Some(let v)` / `None`), `Result<T, E>` (`Ok(let v)` / `Err(let e)`), optional `case` labels, `:` arm separators, and `_` catch-all arms across both Free Pascal and GCC C99 backends:
 
 ```delsafe
 match statusCode do
-    200 =>
+    200:
         PrintLn("OK");
-    -1 =>
+    -1:
         PrintLn("Error");
-    _ =>
+    _:
         PrintLn("Other");
 end match;
 
-match command with
+match command do
     "start":
         BeginWork();
     "stop":
@@ -382,7 +382,7 @@ match command with
         PrintLn("Unknown command");
 end match;
 
-match optVal with
+match optVal do
     case Some(let v):
         total += v;
     case None:
@@ -390,34 +390,36 @@ match optVal with
 end match;
 ```
 
+> **Canonical `match` rules (Phase 89):** Use `do` (not `with`), `:` (not `=>`, which is reserved for single-expression lambdas), `if` guards (not `when`), explicit `Some(let v)` / `Ok(let v)` bindings, and `;` between `match` expression arms (not `,`). Write multi-statement arm bodies directly under the arm (no optional `begin ... end;`). When using `case let x ...:` in a `match` statement, keep the `case` keyword so it is unambiguous from a local `let` variable declaration.
+
 ### 4.2 Multi-Value & Inclusive Range Patterns (`a, b, c` and `low..high`)
 
 `match` arms also accept comma-separated pattern lists (including `Enum` variants, which participate in exhaustiveness checking) as well as inclusive `low..high` ranges for integers and characters:
 
 ```delsafe
 match httpCode do
-    1, 3, 5 =>
+    1, 3, 5:
         category := "odd-small";
-    200..299 =>
+    200..299:
         category := "success";
-    -10..-1, 0 =>
+    -10..-1, 0:
         category := "non-positive";
-    _ =>
+    _:
         category := "other";
 end match;
 
 match ch do
-    'a'..'z' =>
+    'a'..'z':
         kind := "lowercase";
-    'A'..'Z' =>
+    'A'..'Z':
         kind := "uppercase";
-    '0', '1', '2' =>
+    '0', '1', '2':
         kind := "small-digit";
-    _ =>
+    _:
         kind := "symbol";
 end match;
 
-match st with
+match st do
     case OrderStatus.Draft, OrderStatus.Paid:
         group := 1;
     case OrderStatus.Shipped, OrderStatus.Delivered, OrderStatus.Cancelled:
@@ -425,29 +427,34 @@ match st with
 end match;
 ```
 
-### 4.3 `match` Expressions & Conditional Pattern Guards (`if` / `when`)
+### 4.3 `match` Expressions & Conditional Pattern Guards (`if`)
 
-`match` can also be used directly as an expression returning a unified value type, and individual arms can bind variables and attach conditional guards using `if` or `when`:
+`match` can also be used directly as an expression returning a unified value type, terminating each arm with `;`. Individual arms can bind variables and attach conditional guards using `if`:
 
 ```delsafe
 let statusLabel := match code do
-    case 200, 201 => "OK";
-    case let c if c >= 500 => "SERVER_ERR";
-    case let c when c >= 400 => "CLIENT_ERR";
-    case _ => "OTHER";
+    case 200, 201: "OK";
+    case let c if c >= 500: "SERVER_ERR";
+    case let c if c >= 400: "CLIENT_ERR";
+    case _: "OTHER";
 end match;
 
 function ScoreResultExpr(res: Result<Int32, String>) return Int32 is
 begin
     return match res do
-        case Ok(let v) if v > 50 => v * 2;
-        case Ok(let v) => v + 1;
-        case Err(let _msg) => -1;
+        case Ok(let v) if v > 50: v * 2;
+        case Ok(let v): v + 1;
+        case Err(let _msg): -1;
     end match;
 end ScoreResultExpr;
 ```
 
 Guarded patterns do not act as unconditional wildcards during exhaustiveness checking, preserving full compile-time safety.
+
+### 4.4 Operator Hygiene (`and` / `or` vs. `&` / `|`)
+
+- **Boolean logic:** Use `and` and `or` (`&&` and `||` are intentionally excluded in DelSafe). `and` binds tighter than `or` / `xor`, which bind tighter than `implies`. When mixing `and` and `or`, add parentheses for clarity — `delsafec lint` warns with **`L008`** if unparenthesized.
+- **Bitwise math:** `&` and `|` are **pure integer bitwise operators** (they reject `Bool` with `E0308`) and bind tighter than comparisons (`=`, `<>`, `<`, `>`), so `if flags & $0F = $05 then` parses as `(flags & $0F) = $05`.
 
 ---
 
@@ -455,7 +462,7 @@ Guarded patterns do not act as unconditional wildcards during exhaustiveness che
 1. `if...then...else...end if;` provides unambiguous nesting without `begin` (including flat `else if` chains), and inline `if <cond> then <exprA> else <exprB>` evaluates conditional expressions cleanly inside initializers and arguments.
 2. Loops use `while <cond> do ... end while;`, `for` (`to` / `downto` / `in` over arrays, `String`, and `map[K]V`) closing with `end for;`, and `repeat ... until` with `break` and `continue`, plus `div`, `+=`/`-=`/`*=`/`/=`/`mod=`/`&=`/`|=`/`^=`/`<<=`/`>>=`, inline `var`/`let` blocks, and `Inc`/`Dec`.
 3. `defer` ensures deterministic LIFO cleanup, `try ... except` and `raise` handle system faults, and `?` / `try` propagates `Result<T, E>` and `Option<T>` errors ergonomically.
-4. Enums are algebraic types, and `match` (statement or expression) handles `Enum`, value `Option<T>`, typed `Result<T, E>`, primitives, multi-value comma lists, inclusive `low..high` ranges, `if`/`when` guards, and `_` wildcards with compile-time exhaustiveness checking.
+4. Enums are algebraic types, and canonical Delphi-style `match` (`do`, `:`, `if`, `;` in expressions, `Some(let v)`) handles `Enum`, value `Option<T>`, typed `Result<T, E>`, primitives, multi-value comma lists, inclusive `low..high` ranges, and `_` wildcards with compile-time exhaustiveness checking.
 
 ## 6. Hands-On Exercise
 1. Write a `match` expression mapping HTTP status codes (`200..299` -> `"ok"`, `400..499` -> `"client error"`, `500..599` -> `"server error"`, `_` -> `"other"`).

@@ -111,8 +111,8 @@ begin
 
     // Query 1: Cache Hit
     lookup := QueryItem(mut borrow cache, "  user:session:1001  ");
-    match lookup with
-        CacheLookupResult.Hit(item) =>
+    match lookup do
+        CacheLookupResult.Hit(let item):
             PrintLn("[CACHE HIT] Key: " + item.key);
             PrintLn("Payload (JSON): " + item.payload);
             PrintLn("Debug Repr:     " + item.ToString());
@@ -122,9 +122,9 @@ begin
             if item.Equals(borrow item_clone) then
                 PrintLn("[INTEGRITY] Cloned item matches original perfectly!");
             end if;
-        CacheLookupResult.Miss =>
+        CacheLookupResult.Miss:
             PrintLn("[CACHE MISS] Key not found.");
-        CacheLookupResult.Expired =>
+        CacheLookupResult.Expired:
             PrintLn("[CACHE EXPIRED] Item TTL exceeded.");
     end match;
 
@@ -132,12 +132,12 @@ begin
 
     // Query 2: Cache Miss
     lookup := QueryItem(mut borrow cache, "user:session:9999");
-    match lookup with
-        CacheLookupResult.Hit(it) =>
+    match lookup do
+        CacheLookupResult.Hit(let it):
             PrintLn("[CACHE HIT] " + it.key);
-        CacheLookupResult.Miss =>
+        CacheLookupResult.Miss:
             PrintLn("[CACHE MISS] Key 'user:session:9999' not found in cache.");
-        CacheLookupResult.Expired =>
+        CacheLookupResult.Expired:
             PrintLn("[CACHE EXPIRED] Key expired.");
     end match;
 

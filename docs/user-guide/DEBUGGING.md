@@ -3,7 +3,7 @@
 DelSafe supports native source-level debugging in **GDB**, **LLDB**, and **VS Code** (`cppdbg` / `CodeLLDB`).
 
 When compiled with `--debug` (or `-g`), `delsafec`:
-1. Embeds ANSI C99 `#line <line> "<source.dels>"` source-map directives in emitted `.c` files so DWARF debuggers resolve breakpoints and stack frames directly onto your original `.dels` files — across single files, imported modules, `contract require` / `contract ensure` checks, and `@derive(...)` generated methods.
+1. Embeds ANSI C99 `#line <line> "<source.dels>"` source-map directives in emitted `.c` files so DWARF debuggers resolve breakpoints and stack frames directly onto your original `.dels` files — across single files, imported modules, `contract require` / `contract ensure` checks, and `[derive(...)]` generated methods.
 2. Passes native DWARF debug flags to the downstream compiler (`-O0 -g` for GCC/Clang, or `-O- -gw -gl` for Free Pascal).
 
 ---
@@ -39,10 +39,10 @@ delsafec src/app.dels --target=pascal --debug -o bin/app_pas.exe
 delsafec src/app.dels --target=c --sanitize=all --debug -o bin/app_asan.exe
 ```
 
-### Multi-File, Contract & `@derive` Line Mapping
+### Multi-File, Contract & `[derive]` Line Mapping
 
 - **Imported Units:** `delsafec` tracks each module's originating file path on the AST (`ModuleFiles`), so `#line` directives inside functions or methods imported from another `.dels` file resolve directly to that imported `.dels` file rather than the root entry file.
-- **Contracts & Derives:** Runtime `contract require` / `contract ensure` assertions and synthesized `@derive(...)` / `impl` methods preserve the originating `.dels` source line numbers.
+- **Contracts & Derives:** Runtime `contract require` / `contract ensure` assertions and synthesized `[derive(...)]` / `impl` methods preserve the originating `.dels` source line numbers.
 - **Headers & Optimizations:** Header emission (`delsafec emit-header`) and tree-shaking pre-passes never emit `#line` directives.
 
 ---

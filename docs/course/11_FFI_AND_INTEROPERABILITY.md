@@ -26,7 +26,7 @@ DelSafe features a unified compilation architecture that allows simultaneous com
    │     C99 / C++ Native Bridge    │       │   Object Pascal (FPC) Bridge   │
    │  • import c "<header.h>"       │       │  • import pascal UnitName      │
    │  • extern c "lib" function     │       │  • extern pascal function      │
-   │  • export cdecl (emit-header)  │       │  • emit pascal --unit          │
+   │  • export extern c (emit-hdr)  │       │  • emit pascal --unit          │
    └────────────────────────────────┘       └────────────────────────────────┘
                     │                                        │
                     ▼                                        ▼
@@ -131,9 +131,9 @@ extern c "sqlite3" function sqlite3_libversion() return CStr;
 extern c "raylib" procedure InitWindow(width, height: CInt; title: CStr);
 ```
 
-### 2. Calling Conventions: `cdecl` vs `stdcall`
+### 2. Calling Conventions: `extern c` (default) vs `stdcall`
 
-By default, `extern c` uses the standard **`cdecl`** calling convention. For Windows Win32 APIs, specify `stdcall` (on exports, `export stdcall` emits `DELSAFE_STDCALL` in C headers/sources and `stdcall` on Windows / `cdecl` elsewhere in FPC):
+DelSafe unifies all C-ABI declarations, function pointers, callbacks, and exports under **`extern c`** (retiring legacy `cdecl` syntax in DelSafe source; Free Pascal still emits `cdecl;` internally where required). For Windows Win32 APIs, specify `stdcall` (on exports, `export stdcall` emits `DELSAFE_STDCALL` in C headers/sources and `stdcall` on Windows / `cdecl` elsewhere in FPC):
 
 ```delsafe
 extern c "kernel32" stdcall function GetCurrentProcessId() return UInt32;
@@ -207,7 +207,7 @@ When interfacing with C, types map directly according to the C ABI without conve
 | `@repr(C)` `record` | `struct { ... }` | Standard C struct alignment (`{$PACKRECORDS C}` in FPC) |
 | `@repr(C, packed)` / `packed record` | `struct { ... } __attribute__((packed))` | Unpadded ABI layout (`packed record` in FPC) |
 | `union` / `packed union` | `union { ... }` | Overlapping ABI layout (`case Integer of` in FPC; field reads gated by `unsafe`) |
-| `cdecl function(...) return T` | `T (*)(...)` | Zero-overhead C-ABI function pointer callback (no closure heap thunk) |
+| `extern c function(...) return T` | `T (*)(...)` | Zero-overhead C-ABI function pointer callback (no closure heap thunk) |
 | `Span<T>` / `Slice<T>` | `DelSafeSpan_<T>` (`{ T* ptr; size_t len; }`) | Non-owning contiguous view ABI-compatible across both backends |
 
 ---
@@ -274,7 +274,7 @@ end class;
 
 Interoperability in DelSafe is **bidirectional**. You can write high-performance, memory-safe algorithms in DelSafe and export them to external ecosystems:
 
-### Step 1: Write your DelSafe library with `export cdecl`, `@repr(C)`, `@link_name`
+### Step 1: Write your DelSafe library with `export extern c`, `@repr(C)`, `@link_name`
 
 Create `algorithms.dels`:
 
@@ -293,16 +293,16 @@ type
         tag: UInt32;
     end record;
 
-    BinaryOp = cdecl function(Int32, Int32) return Int32;
+    BinaryOp = extern c function(Int32, Int32) return Int32;
 
 @link_name("algo_compute_hash")
-export cdecl function ComputeHash(data: CStr) return UInt32;
-export cdecl function FastMultiply(op: BinaryOp; a, b: Int32) return Int32;
+export extern c function ComputeHash(data: CStr) return UInt32;
+export extern c function FastMultiply(op: BinaryOp; a, b: Int32) return Int32;
 
 implementation
 
 @link_name("algo_compute_hash")
-export cdecl function ComputeHash(data: CStr) return UInt32 is
+export extern c function ComputeHash(data: CStr) return UInt32 is
 var
     hash: UInt32;
     i: Int32;
@@ -316,7 +316,7 @@ begin
     return hash;
 end ComputeHash;
 
-export cdecl function FastMultiply(op: BinaryOp; a, b: Int32) return Int32 is
+export extern c function FastMultiply(op: BinaryOp; a, b: Int32) return Int32 is
 begin
     return op(a, b);
 end FastMultiply;
@@ -431,7 +431,7 @@ DelSafe discovers native C/C++ libraries via **`pkg-config`**, **MSYS2 UCRT64**,
 
 ## 🛠️ Level 7: External Assembly (`extern asm`) & Freestanding Kernel Units
 
-For kernels, bootloaders, and hardware drivers without a host OS or C runtime (`--freestanding`), DelSafe links directly to external `.s` assembly routines using `extern asm` and exports ABI-stable functions with `export cdecl`:
+For kernels, bootloaders, and hardware drivers without a host OS or C runtime (`--freestanding`), DelSafe links directly to external `.s` assembly routines using `extern asm` and exports ABI-stable functions with `export extern c`:
 
 ```delsafe
 module kernel_entry;
@@ -439,11 +439,11 @@ module kernel_entry;
 interface
 
 extern asm "boot_halt" procedure BootHalt;
-export cdecl procedure KernelMain(magic: UInt32);
+export extern c procedure KernelMain(magic: UInt32);
 
 implementation
 
-export cdecl procedure KernelMain(magic: UInt32) is
+export extern c procedure KernelMain(magic: UInt32) is
 begin
     if magic <> $2BADB002 then
         BootHalt();
@@ -475,8 +475,8 @@ When bridging between DelSafe and foreign code, follow these three golden rules:
 - **For headers and Pascal units:** Combine `import c "<header.h>"` / `import pascal UnitName` with strict typed `extern c` / `extern pascal` declarations (`E0425` catches undeclared foreign calls), or generate binding units automatically with `delsafec bindgen`.
 - **For native C libraries & static archives:** Use `extern c "<lib>"` (with `@link_name`, `...` variadics, `@repr(C)`, and `import link "libfoo.a"` for `.a`/`.lib` static archives).
 - **For safety:** Protect foreign C routines with DelSafe `contract require` and explicit `CStrToString` / `StringAsCStr` conversions.
-- **For exporting:** Use `export cdecl` / `export stdcall` (`@link_name` optional) and generate complete C99/C++ headers with `delsafec emit-header`.
-- **ABI Tiers & FFI Boundary Guards (`E0960`):** DelSafe refuses compiler-internal managed types (`map[...]`, capturing closures, `Task<T>`, `Channel<T>`, `Box<T>`, dynamic `array of T`) in `export cdecl`/`extern c` signatures (`E0960`) so C callers rely only on stable C-ABI types. See the full [ABI & Stability Policy](../technical/ABI_AND_STABILITY.md).
+- **For exporting:** Use `export extern c` / `export stdcall` (`@link_name` optional) and generate complete C99/C++ headers with `delsafec emit-header`.
+- **ABI Tiers & FFI Boundary Guards (`E0960`):** DelSafe refuses compiler-internal managed types (`map[...]`, capturing closures, `Task<T>`, `Channel<T>`, `Box<T>`, dynamic `array of T`) in `export extern c`/`extern c` signatures (`E0960`) so C callers rely only on stable C-ABI types. See the full [ABI & Stability Policy](../technical/ABI_AND_STABILITY.md).
 
 ---
 
@@ -492,9 +492,9 @@ delsafec bindgen include/mylib.h --lib=libmylib.a --module=mylib_bindings -Iincl
 delsafec bindgen --pascal PasDemo.pas --module=pasdemo_bindings -o pasdemo_bindings.dels
 ```
 
-- **C Headers:** Emits `#define` literal constants, enums, `@repr(C)` / `@repr(C, packed)` records, fixed-size arrays, unions, opaque handle stubs, `cdecl` function-pointer aliases, variadic `...` declarations, `import link`, and `extern c` prototypes compatible with both `--target=pascal` and `--target=c`.
+- **C Headers:** Emits `#define` literal constants, enums, `@repr(C)` / `@repr(C, packed)` records, fixed-size arrays, unions, opaque handle stubs, `extern c` function-pointer aliases, variadic `...` declarations, `import link`, and `extern c` prototypes compatible with both `--target=pascal` and `--target=c`.
 - **Pascal Units:** Emits `import pascal <Unit>` and `extern pascal` routines mapping `const`/`var` parameters to `borrow`/`mut borrow` and `PChar` to `CStr`.
 
-**Exercise:** Export a tiny `export cdecl function AddI32(a, b: Int32) return Int32` in a unit, run `delsafec emit-header` on it, and inspect the generated `.h` file!
+**Exercise:** Export a tiny `export extern c function AddI32(a, b: Int32) return Int32` in a unit, run `delsafec emit-header` on it, and inspect the generated `.h` file!
 
 ➡️ **Next:** **[Chapter 12: Modules, Multi-File Projects & Package Management](12_MODULES_PACKAGES_AND_DEPENDENCIES.md)**

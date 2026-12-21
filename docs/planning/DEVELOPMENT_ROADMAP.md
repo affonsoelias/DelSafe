@@ -821,7 +821,7 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
 
 ---
 
-### 📋 Phase 89: Semantic Clarity & Dual-Backend Hygiene (`Post-v0.6.0`) (Planned)
+### ✅ Phase 89: Semantic Clarity & Dual-Backend Hygiene (`Post-v0.6.0`) (Completed)
 
 > **Pascal/Ada Clarity Principle**: Eliminate subtle operator precedence and backend-parity surprises with clear DelSafe diagnostics — without introducing C-style `&&` / `||` operators or breaking DelSafe's readable DNA:
 
@@ -846,5 +846,5 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
 - [x] **89.8 Canonical Visibility Keywords (`public` / `private`, Remove `pub` / `priv`)**:
   - Standardize visibility on full Pascal/Ada-style words `public` and `private`, removing abbreviated `pub` and `priv` aliases with didactic errors.
   - Preserve mandatory `interface` / `implementation` sections for all library units (where `interface` is public by default and `implementation` is private by default without redundant module-level keywords), using `public` and `private` specifically for `record` field encapsulation and `impl` methods (and optional local visibility in executable `program Main;` files).
-- [ ] **89.9 Phase 89 Documentation Refresh (`docs/course/` & `docs/user-guide/`)**:
+- [x] **89.9 Phase 89 Documentation Refresh (`docs/course/` & `docs/user-guide/`)**:
   - Update `docs/course/12_MODULES_PACKAGES_AND_DEPENDENCIES.md`, `docs/course/06_RECORDS_AND_UFCS.md`, `docs/course/03_CONTROL_FLOW_AND_MATCH.md`, `docs/course/04_FUNCTIONS_AND_CONTRACTS.md`, `docs/course/11_FFI_AND_INTEROPERABILITY.md`, and `docs/user-guide/SYNTAX_CHEATSHEET.md` with clear, beginner-friendly examples of `public`/`private` on `record`/`impl` vs. `interface`/`implementation`, expanded `record with (...)` copy-update walkthroughs, canonical Delphi-style `match`, `extern c`, `[derive(...)]`, and canonical `fn(...) return Type` / `is` lambdas.
