@@ -825,8 +825,8 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
 
 > **Pascal/Ada Clarity Principle**: Eliminate subtle operator precedence and backend-parity surprises with clear DelSafe diagnostics — without introducing C-style `&&` / `||` operators or breaking DelSafe's readable DNA:
 
-- [x] **89.1 Logical vs. Bitwise Operator Hygiene (`and`/`or` vs. `&`/`|`, No `&&`/`||`)**:
-  - Preserve `and` / `or` as DelSafe's boolean operators (intentionally excluding `&&` and `||`).
+- [x] **89.1 Logical vs. Bitwise Operator Hygiene (`and`/`or` vs. `&`/`|`, No `&&`/`||`, `<>` Only)**:
+  - Preserve `and` / `or` as DelSafe's boolean operators (intentionally excluding `&&` and `||`) and standardize inequality on `<>` (rejecting `!=` with `E0000` and a `MachineApplicable` quick-fix).
   - Fix flat left-to-right precedence in `compiler/src/uDelSafeParser.pas` (`ParseLogicalExpr`) so `and` binds tighter than `or` (or require explicit parentheses when mixing `and` and `or`, Ada-style).
   - Separate `&` and `|` in `compiler/src/uDelSafeLexer.pas` / `uDelSafeTypeChecker.pas` as pure bitwise operators (emitting a didactic error suggesting `and`/`or` if used on `Bool`), preceded by non-breaking `delsafec lint` warnings for `&`/`|` on `Bool` and unparenthesized mixed `and`/`or`.
 - [x] **89.2 Case-Insensitive Identifier Collision Detection (Pascal Backend Parity)**:

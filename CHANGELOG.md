@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **DelSafe Language Reference (`docs/reference/README.md`, chapters `01`–`13`)**:
+  - Added a topic-by-topic manual covering basic syntax, constants/variables, data types, full operator precedence, decision making, loops, arrays/matrices/spans, sets/maps, records/unions/traits, functions/procedures/lambdas, pointers/`unsafe`, memory management, and modules/units — with every example checked via `delsafec check`.
 - **Developer Experience & Zero-Syntax Tooling (Phase 88 — `88.1`–`88.7`)**:
   - **Instant Check Mode (`delsafec check [file|dir]`)**: Runs lexer, parser, type checker, borrow checker, and optional `--verify` proofs without native codegen/linking, with millisecond timing and workspace `-p`/`--workspace` support.
   - **Live File Watcher (`delsafec watch [check|run|test|build]`)**: Cross-platform recursive `.dels` + `delsafe.json` polling (`--interval=<ms>`, `--once`, `--max-runs=<N>`, `--watch-dir=<dir>`, `--clear`) with inherited stdio execution.
@@ -25,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Canonical Syntax Standardization (Phase 89 — Breaking for Pre-89 Code)**:
-  - **Operators (`89.1`):** Separated `&` and `|` as pure integer bitwise operators above comparisons (rejecting `Bool` operands with `E0308` and rejecting `&&`/`||` with didactic lexer errors); kept `and` > `or`/`xor` > `implies`.
+  - **Operators (`89.1`):** Separated `&` and `|` as pure integer bitwise operators above comparisons (rejecting `Bool` operands with `E0308` and rejecting `&&`/`||` with didactic lexer errors); kept `and` > `or`/`xor` > `implies`. Retired C-style `!=` (`E0000`) in favor of canonical `<>` with a `MachineApplicable` `delsafec fix` / LSP quick-fix.
   - **Lambdas & Function Types (`89.3`, `89.5`):** Standardized on `return Type` (rejecting `: Type`) and mandatory `is` before block lambda bodies (`fn(...) [return Type] is [var ...] begin ... end fn`); kept `=>` for single-expression lambdas.
   - **Attributes & Visibility (`89.4`, `89.8`):** Standardized on `[derive(...)]` (rejecting `@derive(...)`) and `public`/`private` (rejecting `pub`/`priv`).
   - **C-ABI & `match` (`89.6`, `89.7`):** Unified C-ABI declarations, function pointers, callbacks, and exports on `extern c` (retiring `cdecl`). Standardized Delphi-style `match expr do`, `:` arm separator (removing `=>` from `match`), `if` guards (removing `when`), explicit `Some(let v)`/`Ok(let v)` bindings, `;`-only terminators in `match` expressions, and removed `match ... with` and optional `begin ... end;` arm blocks.

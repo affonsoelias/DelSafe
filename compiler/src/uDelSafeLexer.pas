@@ -555,7 +555,9 @@ begin
         if PeekChar = '=' then
         begin
           ReadChar;
-          Result := CreateToken(tokNotEqual, '!=', StartLine, StartCol);
+          raise EDelSafeLexerError.Create(
+            'Operator "!=" is not supported in DelSafe; use "<>" instead',
+            StartLine, StartCol);
         end
         else
           Result := CreateToken(tokUnknown, '!', StartLine, StartCol);

@@ -1,6 +1,6 @@
 # DelSafe Syntax Cheatsheet (v0.6.0)
 
-A concise, authoritative reference of DelSafe's modern syntax, mandatory typed closers, ownership rules, and low-level constructs.
+A concise, authoritative reference of DelSafe's modern syntax, mandatory typed closers, ownership rules, and low-level constructs. For full explanations, precedence tables, and compiler-verified examples of every core topic, see the **[Language Reference (`docs/reference/`)](../reference/README.md)**.
 
 ---
 
@@ -148,7 +148,7 @@ end SumPoints;
 - **Linter Suppression (`@allow`):** `@allow(ptr-from-addr-style)` / `@allow(L007)`, `@allow(mixed-logical-precedence)` / `@allow(L008)`, or `@allow(all)` on modules, functions, or procedures
 - **Optional Formal Contract Verification (`delsafec verify`):** Opt-in SMT proofs (`z3` or `cvc5`) over `contract require` / `contract ensure`, subranges, div-by-zero, and overflow checks: `delsafec verify file.dels [--solver=auto|z3|cvc5] [--emit-smt] [--json]` or `delsafec file.dels --verify` (check solver availability with `delsafec --doctor`)
 - **Inline `if` Expression:** `let tag := if x > 0 then "pos" else "neg";`
-- **Operators:** `div`, `mod`, `shl`, `shr`, `&`, `|` (pure integer bitwise, higher precedence than comparisons), `and` > `or` / `xor` > `implies` (no `&&`/`||`; `L008` warns on unparenthesized mixed `and`/`or`), `not`, `in`, `+=`, `-=`, `*=`, `/=`, `mod=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `Inc(x)`, `Dec(x)`
+- **Operators:** `div`, `mod`, `shl`, `shr`, `&`, `|` (pure integer bitwise, higher precedence than comparisons), `=`, `<>` (`!=`, `&&`, `||` are disallowed), `and` > `or` / `xor` > `implies` (`L008` warns on unparenthesized mixed `and`/`or`), `not`, `in`, `+=`, `-=`, `*=`, `/=`, `mod=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `Inc(x)`, `Dec(x)` — full table in [04. Operators and Precedence](../reference/04_OPERATORS.md)
 
 ---
 

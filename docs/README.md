@@ -14,16 +14,22 @@ Welcome to the official documentation for the **DelSafe Programming Language (De
 A comprehensive, progressive 15-chapter curriculum (`00`–`14`) written in plain English that takes you from zero prerequisites to application services and bare-metal kernels:
 - **[Curriculum Index](course/README.md):** Starts with no-jargon fundamentals (`00_FUNDAMENTALS.md`), walks step by step through types, contracts, the Borrow Checker, records/UFCS, `errdefer`, concurrency, and FFI, and concludes with capstone projects (`13_CAPSTONE_PROJECT.md` and `14_SYSTEMS_BAREMETAL.md`).
 
-### 2. [Plain-English Glossary](GLOSSARY.md)
+### 2. [Language Reference (`reference/`)](reference/README.md)
+Direct, topic-by-topic manual with compiler-verified examples for every core construct:
+- **[01. Basic Syntax](reference/01_BASIC_SYNTAX.md)** · **[02. Constants & Variables](reference/02_CONSTANTS_AND_VARIABLES.md)** · **[03. Data Types](reference/03_DATA_TYPES.md)** · **[04. Operators & Precedence](reference/04_OPERATORS.md)**
+- **[05. Decision Making](reference/05_DECISION_MAKING.md)** · **[06. Loops](reference/06_LOOPS.md)** · **[07. Arrays, Matrices & Spans](reference/07_ARRAYS_MATRICES_AND_SPANS.md)** · **[08. Sets & Maps](reference/08_SETS_AND_MAPS.md)**
+- **[09. Records, Unions & Traits](reference/09_RECORDS_UNIONS_AND_TRAITS.md)** · **[10. Functions, Procedures & Lambdas](reference/10_FUNCTIONS_PROCEDURES_AND_LAMBDAS.md)** · **[11. Pointers & Unsafe](reference/11_POINTERS_AND_UNSAFE.md)** · **[12. Memory Management](reference/12_MEMORY_MANAGEMENT.md)** · **[13. Modules & Units](reference/13_MODULES_AND_UNITS.md)**
+
+### 3. [Plain-English Glossary](GLOSSARY.md)
 - **[Glossary of Concepts](GLOSSARY.md):** Clear, analogy-driven explanations of every term used across the docs (Compiler, Lexer, Parser, AST, Lowering, Stack vs. Heap, Ownership/Borrow, ABI, `Span<T>`/`ReadOnlySpan<T>`, `errdefer`, Bitfields, Freestanding, UFCS, and Monomorphization).
 
-### 3. [Compiler Internals Book (`compiler-guide/`)](compiler-guide/README.md)
+### 4. [Compiler Internals Book (`compiler-guide/`)](compiler-guide/README.md)
 A 7-chapter, plain-English walkthrough showing how `delsafec` works inside:
 - **[Compiler Guide Index](compiler-guide/README.md):** Reading tracks from overview (`00_PROJECT_MAP.md`, `01_LIFE_OF_A_PROGRAM.md`) through Frontend (`02`), Semantics/Safety/Lowering (`03`), Backends/ABI (`04`), Tooling (`05`), and Contribution Recipes (`06_HOW_TO_CONTRIBUTE.md`).
 
 ---
 
-### 4. [User Guides](user-guide/)
+### 5. [User Guides](user-guide/)
 Practical manuals for writing, building, and maintaining applications in DelSafe:
 - **[Beginner's Guide](user-guide/BEGINNERS_GUIDE.md):** Environment requirements (Free Pascal, MSYS2/GCC, Clang, `vcpkg`, Zig `zig cc` for cross-compilation, `pkg-config`), quickstart, `delsafec --doctor`, `delsafec config`, and creating projects with `delsafec new`.
 - **[Syntax Cheatsheet](user-guide/SYNTAX_CHEATSHEET.md):** Concise reference for `program Main;`, `interface`/`implementation` Units, mandatory typed `end` closers, `distinct type`, `ReadOnlySpan<T>`, `record with (...)`, `errdefer`, `packed record` bitfields, and `asm ... end asm;`.
@@ -36,7 +42,7 @@ Practical manuals for writing, building, and maintaining applications in DelSafe
 
 ---
 
-### 5. [Technical Documentation](technical/)
+### 6. [Technical Documentation](technical/)
 Formal specifications and compiler architecture:
 - **[ABI & Stability Policy](technical/ABI_AND_STABILITY.md):** Three-tier ABI compatibility contract (C-ABI, Freestanding Bare-Metal, Pascal Units), versioning guarantees, and FFI boundary rules (`E0960`).
 - **[Language Specification](technical/LANGUAGE_SPECIFICATION.md):** Formal EBNF grammar, type system, UFCS, traits, tuples/closures, `asm ... end asm;`, and zero-boilerplate FFI (`import c`, `import pascal`).
@@ -48,13 +54,13 @@ Formal specifications and compiler architecture:
 
 ---
 
-### 6. [Roadmap & Planning](planning/)
+### 7. [Roadmap & Planning](planning/)
 Project evolution, milestones, and release readiness records:
 - **[Development Roadmap](planning/DEVELOPMENT_ROADMAP.md):** Complete project phase history and future ecosystem milestones.
 - **[`v0.6.0` Release Readiness & Stability Evaluation](planning/V0_6_0_RELEASE_READINESS.md):** Pre-release verification matrix, bare-metal **Kernel Safira** validation, ecosystem audit, and release checklist.
 
 ---
 
-### 7. [Testing & Verification](../tests/README.md)
+### 8. [Testing & Verification](../tests/README.md)
 Automated multi-backend test suite guidelines:
 - **[Test Suite Guide](../tests/README.md):** Directory layout (`abi/`, `language/`, `compile_fail/`, `freestanding/`, `fuzz/`, `fixtures/`, `tooling/`), running `delsafec test` (`--target=all`, `--diff`, `--sanitize=...`), `delsafec fuzz --replay`, and supported `//` test directives.

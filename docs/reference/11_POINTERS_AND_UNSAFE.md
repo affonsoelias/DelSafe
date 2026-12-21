@@ -1,0 +1,88 @@
+# 11. Pointers and Unsafe
+
+Safe DelSafe code relies on values, `borrow` / `mut borrow`, `Span<T>`, and `Box<T>`. When interfacing with C libraries, hardware registers, or OS kernels, DelSafe provides explicit raw pointers confined to `unsafe ... end unsafe;` blocks.
+
+---
+
+## 1. Pointer Types & Operations
+
+| Syntax | Meaning |
+| :--- | :--- |
+| `^T` | Typed raw pointer to `T` (e.g., `^Int32`, `^UInt16`) |
+| `Pointer` | Untyped raw pointer (equivalent to C `void*`) |
+| `nil` | Null pointer constant |
+| `@varName` | Address of variable `varName` |
+| `@FuncName` | Address of function or procedure |
+| `ptr^` | Dereference pointer (read/write inside `unsafe`) |
+| `ptr[i]` | Pointer indexing (inside `unsafe`) |
+| `PtrFromAddr<T>(addr)` | Create typed pointer `^T` from integer address `USize` (inside `unsafe`) |
+| `AddrOf(ptr)` | Convert pointer to integer address `USize` |
+| `VolatileRead<T>(ptr)` | Uncached hardware/MMIO read (inside `unsafe`) |
+| `VolatileWrite<T>(ptr, val)` | Uncached hardware/MMIO write (inside `unsafe`) |
+
+---
+
+## 2. Layout Intrinsics
+
+- `SizeOf(T)` / `SizeOf<T>()` — size in bytes.
+- `AlignOf(T)` / `AlignOf<T>()` — alignment requirement in bytes.
+- `OffsetOf(RecType, fieldName)` — byte offset of a field within a record.
+
+---
+
+## 3. What Requires `unsafe ... end unsafe;`
+
+The compiler enforces `unsafe` blocks for:
+- Dereferencing or indexing raw pointers (`p^`, `p[i]`)
+- `PtrFromAddr<T>(addr)` and `SpanFromPtr<T>(ptr, len)`
+- `VolatileRead<T>` / `VolatileWrite<T>`
+- Freestanding atomic intrinsics (`AtomicLoad<T>`, `AtomicStore<T>`, `AtomicExchange<T>`, `AtomicFetchAdd<T>`, `AtomicFetchSub<T>`, `AtomicCompareExchange<T>`)
+- Reading fields of a `union` / `packed union`
+
+---
+
+## 4. Complete Example
+
+```delsafe
+module pointers_unsafe_demo;
+
+type
+    Pair = packed record
+        lo: UInt16;
+        hi: UInt16;
+    end record;
+
+program Main;
+var
+    value: Int32;
+    ptr: ^Int32;
+    prev: Int32;
+    arr: array[4] of UInt16;
+    uptr: ^UInt16;
+    readBack: UInt16;
+begin
+    value := 100;
+    ptr := nil;
+
+    unsafe
+        ptr := @value;
+        prev := ptr^;
+        ptr^ := 250;
+    end unsafe;
+
+    Assert((prev = 100) and (value = 250) and (ptr <> nil));
+
+    // PtrFromAddr + VolatileRead/Write
+    arr := Default(array[4] of UInt16);
+    unsafe
+        uptr := PtrFromAddr<UInt16>(AddrOf(@arr));
+        VolatileWrite<UInt16>(uptr, $1234);
+        readBack := VolatileRead<UInt16>(uptr);
+    end unsafe;
+
+    Assert((readBack = $1234) and (arr[0] = $1234));
+    Assert((SizeOf(Pair) = 4) and (OffsetOf(Pair, hi) = 2));
+
+    PrintLn("Pointers and unsafe demo passed.");
+end pointers_unsafe_demo.
+```

@@ -1221,6 +1221,30 @@ begin
     begin
       Result.AddHelp('Keep `errdefer` cleanup statements self-contained: do not use `return`, `?`, or escaping `break`/`continue` inside `errdefer` or `defer`.');
     end
+    // 6h. Lexer Errors (`E0000`)
+    else if ACode = 'E0000' then
+    begin
+      if Pos('Operator "!=" is not supported', CleanMsg) > 0 then
+      begin
+        if (ALine >= 1) and (ALine <= Lines.Count) then
+        begin
+          LineText := Lines[ALine - 1];
+          if (ACol >= 1) and (Copy(LineText, ACol, 2) = '!=') then
+            TokCol := ACol
+          else
+            TokCol := Pos('!=', LineText);
+          if TokCol > 0 then
+            Result.AddSingleEditSuggestion(
+              'Replace obsolete "!=" with "<>"',
+              daMachineApplicable,
+              AFilePath, ALine, TokCol, ALine, TokCol + 2, '<>');
+        end;
+      end
+      else if Pos('Operator "&&" is not supported', CleanMsg) > 0 then
+        Result.AddHelp('Use "and" for boolean logic or "&" for bitwise integer AND.')
+      else if Pos('Operator "||" is not supported', CleanMsg) > 0 then
+        Result.AddHelp('Use "or" for boolean logic or "|" for bitwise integer OR.');
+    end
     // 7. Syntax Errors (`E0001`)
     else if ACode = 'E0001' then
     begin

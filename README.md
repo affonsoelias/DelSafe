@@ -218,6 +218,7 @@ DelSafe uses a streamlined single-branch workflow during pre-1.0 development:
 - [Plain-English Glossary](docs/GLOSSARY.md) *(Start here if new to compilers or systems programming)*
 - [Changelog](CHANGELOG.md)
 - [Documentation Index](docs/README.md)
+- [Language Reference (`01`–`13`: Syntax, Operators, Loops, Types, Memory)](docs/reference/README.md)
 - [The DelSafe Masterclass Course (`00`–`14`)](docs/course/README.md)
 - [Compiler Internals Book (`00`–`06`)](docs/compiler-guide/README.md) *(How `delsafec` works internally, in plain English)*
 - [Beginner's Guide](docs/user-guide/BEGINNERS_GUIDE.md)
