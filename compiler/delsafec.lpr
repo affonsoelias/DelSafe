@@ -20,7 +20,7 @@ Program delsafec;
 // =============================================================================
 
 Uses 
-SysUtils, Classes,
+SysUtils, Classes, Process,
 uDelSafeTokens,
 uDelSafeLexer,
 uDelSafeAST,
@@ -77,6 +77,8 @@ Begin
   WriteLn('Build and Execution Commands:');
   WriteLn('  build             Compile the current project or workspace (-p <member>, --workspace)');
   WriteLn('  run               Compile and immediately run the project binary (-p <member>)');
+  WriteLn('  check [path]      Fast syntax, type, and borrow check without native codegen/linking (--verify, --emit-json-diag)');
+  WriteLn('  watch <mode>      Watch .dels files and re-run check, run, test, or build on save (--interval=ms, --once)');
   WriteLn('  test [filter]     Run unit tests (--target=pascal|c|all, --both, -p <member>, --workspace)');
   WriteLn('  bench [filter]    Run benchmark suite (--compare to compare backends)');
   WriteLn('  profile <file>    Run profiling and memory audit (--runs=N, --json)');
@@ -138,7 +140,7 @@ Begin
   WriteLn('  pkg clean            Clean the global package cache (~/.delsafe/cache)');
   WriteLn('');
   WriteLn('Main Options:');
-  WriteLn('  --doctor          Verify and diagnose the environment (FPC, GCC, Clang, Pas2JS, and optional Z3/cvc5)');
+  WriteLn('  --doctor          Verify and diagnose the environment (FPC, GCC, Clang, Pas2JS, optional Z3/cvc5, --check-dlls[=<file>])');
   WriteLn('  --target=pascal   Compile generating Object Pascal and invoke FPC (Default)');
   WriteLn('  --target=c        Compile generating C99 and invoke GCC or Clang');
   WriteLn('  --target=wasm     Compile generating WebAssembly binary (.wasm) via Clang');
@@ -2661,7 +2663,9 @@ Var
   CrossSpec: TCrossTargetSpec;
   VerifyOpts: TVerifyOptions;
   VerifySum: TVerifySummary;
+  CheckStartMs: QWord;
 Begin
+  CheckStartMs := GetTickCount64;
   ModuleNode := nil;
   DependencyFiles := nil;
   EffIncludes := nil;
@@ -2916,7 +2920,7 @@ End;
 If CheckOnly Then
   Begin
     If Not SilentBanner Then
-      WriteLn('--check-only mode completed successfully.');
+      WriteLn(Format('Check passed in %d ms (0 errors; skipped native codegen & linking).', [GetTickCount64 - CheckStartMs]));
     Exit;
   End;
 
@@ -4400,6 +4404,10 @@ Begin
           Begin
             Inc(FailedCount);
             WriteLn(Format('FAIL! (ExitCode: %d)', [ExitCode]));
+            {$IFDEF MSWINDOWS}
+            If ExitCode = -1073741515 Then
+              DiagnoseMissingDllsForBinary(TestExe, DetectToolchain, '');
+            {$ENDIF}
           End;
         Except
           on E: Exception Do
@@ -5433,7 +5441,8 @@ Begin
 End;
 
 Procedure ExecuteSingleProjectBuildOrRun(Const ProjConfig: TDelSafeProjectConfig;
-                                         IsRunCmd, PrintBannerNow: Boolean);
+                                         IsRunCmd, PrintBannerNow: Boolean;
+                                         ForceCheckOnly: Boolean = False);
 Var
   InputFile, OutputExe: string;
   OptionCheckOnly, OptionTargetPascal, OptionJSONDiag, OptionIncremental: Boolean;
@@ -5442,7 +5451,7 @@ Var
   SavedOS, SavedArch, SavedTriple, SavedLibc, SavedSysroot, SavedCrossTool, SavedDockerImg, BuildCrossErr: string;
   BuildCrossSpec: TCrossTargetSpec;
   TargetEntry, TargetOut, TargetBackend, TargetCC, Arg: string;
-  I, J: Integer;
+  I, J, RunExitCode: Integer;
 Begin
   If ProjConfig.IsVirtualWorkspace Then
     raise Exception.CreateFmt('"%s" is a virtual workspace without an executable/library entry point. Use "delsafec build" or "delsafec build -p <member>".', [ProjConfig.ConfigFile]);
@@ -5577,6 +5586,12 @@ Begin
     Inc(I);
   End;
 
+  If ForceCheckOnly Then
+  Begin
+    OptionCheckOnly := True;
+    IsRunCmd := False;
+  End;
+
   If (GlobalTargetTriple = '') And (ProjConfig.TargetTriple <> '') Then
     GlobalTargetTriple := ProjConfig.TargetTriple;
   If (GlobalTargetOS = '') And (ProjConfig.TargetOS <> '') Then
@@ -5692,7 +5707,15 @@ Begin
         WriteLn('--------------------------------------------------------');
         WriteLn(' Running: ' + ExtractFileName(OutputExe));
         WriteLn('--------------------------------------------------------');
-        ExecuteProcess(OutputExe, '');
+        RunExitCode := ExecuteProcess(OutputExe, '');
+        If RunExitCode <> 0 Then
+        Begin
+          {$IFDEF MSWINDOWS}
+          If RunExitCode = -1073741515 Then
+            DiagnoseMissingDllsForBinary(OutputExe, DetectToolchain, '');
+          {$ENDIF}
+          Halt(RunExitCode);
+        End;
       End;
     End;
   Except
@@ -5701,6 +5724,645 @@ Begin
       ReportCLIException(E, InputFile, OptionJSONDiag);
       Halt(1);
     End;
+  End;
+End;
+
+Function IsExcludedScanDir(Const DirName: String): Boolean;
+Var
+  LowName: string;
+Begin
+  LowName := LowerCase(DirName);
+  Result := (LowName = '.') Or (LowName = '..') Or
+            (LowName = '.git') Or (LowName = 'bin') Or
+            (LowName = 'build') Or (LowName = 'generated') Or
+            (LowName = '.delsafe') Or (LowName = 'node_modules') Or
+            (LowName = 'fixtures');
+End;
+
+Procedure CollectDelSafeSourceFiles(Const RootDir: String; OutFiles: TStringList);
+Var
+  SR: TSearchRec;
+  CleanRoot, FullPath: string;
+Begin
+  CleanRoot := IncludeTrailingPathDelimiter(RootDir);
+  If FindFirst(CleanRoot + '*.dels', faAnyFile, SR) = 0 Then
+  Begin
+    Try
+      Repeat
+        If (SR.Attr And faDirectory) = 0 Then
+          OutFiles.Add(CleanRoot + SR.Name);
+      Until FindNext(SR) <> 0;
+    Finally
+      SysUtils.FindClose(SR);
+    End;
+  End;
+
+  If FindFirst(CleanRoot + '*', faDirectory, SR) = 0 Then
+  Begin
+    Try
+      Repeat
+        If ((SR.Attr And faDirectory) <> 0) And (Not IsExcludedScanDir(SR.Name)) Then
+        Begin
+          FullPath := CleanRoot + SR.Name;
+          CollectDelSafeSourceFiles(FullPath, OutFiles);
+        End;
+      Until FindNext(SR) <> 0;
+    Finally
+      SysUtils.FindClose(SR);
+    End;
+  End;
+End;
+
+Procedure HandleCheckCommand;
+Var
+  I, CheckedCount, FailedCount: Integer;
+  Arg, TargetPath, WsPkgFilter, WsMemberDir, WsOrigDir: string;
+  OptionJSONDiag, OptionQuiet, WsAllFlag: Boolean;
+  Files: TStringList;
+  StartMs: QWord;
+  ProjConfig, WsMemberCfg: TDelSafeProjectConfig;
+  WsMemberDirs: TStringList;
+Begin
+  OptionJSONDiag := False;
+  OptionQuiet := False;
+  TargetPath := '';
+  WsPkgFilter := '';
+  WsAllFlag := False;
+
+  I := 2;
+  While I <= ParamCount Do
+  Begin
+    Arg := ParamStr(I);
+    If (Arg = '-h') Or (Arg = '--help') Then
+    Begin
+      WriteLn('Usage: delsafec check [file.dels | dir] [options]');
+      WriteLn('');
+      WriteLn('Run syntax, type, borrow checking, and optional SMT contract verification');
+      WriteLn('without invoking Free Pascal, GCC/Clang codegen, or linking.');
+      WriteLn('');
+      WriteLn('Options:');
+      WriteLn('  -p, --package <name>  Check a specific workspace member');
+      WriteLn('  --workspace, --all    Check all members of a workspace');
+      WriteLn('  --target=<name>       Check semantics for target (pascal, c, wasm, js)');
+      WriteLn('  --verify              Run formal SMT contract verification (Z3 / cvc5)');
+      WriteLn('  --solver=<name>       Select SMT solver (auto, z3, cvc5)');
+      WriteLn('  --emit-smt            Print generated SMT-LIB 2 queries');
+      WriteLn('  --timeout=<ms>        SMT solver timeout per obligation');
+      WriteLn('  --freestanding        Check under freestanding / no-RTL profile');
+      WriteLn('  --hosted              Check under hosted OS/RTL profile');
+      WriteLn('  --emit-json-diag      Emit structured JSON diagnostics');
+      WriteLn('  -q, --quiet           Suppress progress messages');
+      WriteLn('  -I <dir>              Add module search directory');
+      Halt(0);
+    End
+    Else If ParsePathFlag(Arg, I) Then
+      // Consumed by ParsePathFlag
+    Else If (Arg = '--emit-json-diag') Or (Arg = '--emit-json-diagnostics') Then
+      OptionJSONDiag := True
+    Else If (Arg = '-q') Or (Arg = '--quiet') Then
+      OptionQuiet := True
+    Else If (Arg = '-p') Or (Arg = '--package') Then
+    Begin
+      Inc(I);
+      If I <= ParamCount Then WsPkgFilter := ParamStr(I);
+    End
+    Else If Pos('--package=', Arg) = 1 Then
+      WsPkgFilter := Copy(Arg, 11, Length(Arg))
+    Else If (Arg = '--workspace') Or (Arg = '--all') Then
+      WsAllFlag := True
+    Else If (Length(Arg) > 0) And (Arg[1] <> '-') And (TargetPath = '') Then
+      TargetPath := Arg;
+    Inc(I);
+  End;
+
+  StartMs := GetTickCount64;
+
+  // 1. Single file mode
+  If (TargetPath <> '') And FileExists(TargetPath) And (Not DirectoryExists(TargetPath)) Then
+  Begin
+    If (Not OptionJSONDiag) And (Not OptionQuiet) Then
+      PrintBanner;
+    Try
+      CompileFile(TargetPath, GlobalTargetKind, True, False, '',
+                  OptionJSONDiag Or OptionQuiet, False, False, False, False,
+                  GlobalBackendOverride, GlobalCCompiler, False, False);
+      If (Not OptionJSONDiag) And (Not OptionQuiet) Then
+        WriteLn(Format('Check completed: "%s" OK (%d ms).', [TargetPath, GetTickCount64 - StartMs]));
+      Halt(0);
+    Except
+      on E: Exception Do
+      Begin
+        ReportCLIException(E, TargetPath, OptionJSONDiag);
+        Halt(1);
+      End;
+    End;
+  End;
+
+  // 2. Directory mode
+  If (TargetPath <> '') And DirectoryExists(TargetPath) Then
+  Begin
+    If (Not OptionJSONDiag) And (Not OptionQuiet) Then
+      PrintBanner;
+    Files := TStringList.Create;
+    Files.Sorted := True;
+    CheckedCount := 0;
+    FailedCount := 0;
+    Try
+      CollectDelSafeSourceFiles(TargetPath, Files);
+      If Files.Count = 0 Then
+      Begin
+        WriteLn(ErrOutput, Format('No .dels source files found in "%s".', [TargetPath]));
+        Halt(1);
+      End;
+      For I := 0 To Files.Count - 1 Do
+      Begin
+        Inc(CheckedCount);
+        Try
+          CompileFile(Files[I], GlobalTargetKind, True, False, '',
+                      True, False, False, False, False,
+                      GlobalBackendOverride, GlobalCCompiler, False, False);
+          If (Not OptionJSONDiag) And (Not OptionQuiet) Then
+            WriteLn('  [OK]   ' + Files[I]);
+        Except
+          on E: Exception Do
+          Begin
+            Inc(FailedCount);
+            If Not OptionJSONDiag Then
+              WriteLn('  [FAIL] ' + Files[I]);
+            ReportCLIException(E, Files[I], OptionJSONDiag);
+          End;
+        End;
+      End;
+      If (Not OptionJSONDiag) And (Not OptionQuiet) Then
+      Begin
+        WriteLn('--------------------------------------------------------');
+        WriteLn(Format('Checked %d file(s): %d passed | %d failed (%d ms).',
+          [CheckedCount, CheckedCount - FailedCount, FailedCount, GetTickCount64 - StartMs]));
+      End;
+      If FailedCount > 0 Then
+        Halt(1);
+      Halt(0);
+    Finally
+      Files.Free;
+    End;
+  End;
+
+  If TargetPath <> '' Then
+  Begin
+    If OptionJSONDiag Then
+      WriteLn(GenerateJSONDiagnostic(TargetPath, 'Error', 'E0001',
+              Format('File or directory not found: "%s"', [TargetPath]), 0, 0))
+    Else
+      WriteLn(ErrOutput, Format('Error: File or directory not found: "%s"', [TargetPath]));
+    Halt(1);
+  End;
+
+  // 3. Project / Workspace mode
+  If Not LoadProjectConfig(ProjConfig) Then
+  Begin
+    If OptionJSONDiag Then
+      WriteLn(GenerateJSONDiagnostic('', 'Error', 'E0001',
+              'No "delsafe.json" found and no file/directory specified for "delsafec check".', 0, 0))
+    Else
+    Begin
+      PrintBanner;
+      WriteLn(ErrOutput, 'Error: No "delsafe.json" found in the current directory or parent folders.');
+      WriteLn(ErrOutput, 'Usage: delsafec check [file.dels | dir] [options]');
+    End;
+    Halt(1);
+  End;
+
+  If ProjConfig.HasWorkspace Then
+  Begin
+    GlobalWorkspaceRoot := ProjConfig.RootDir;
+    GlobalBuildCacheRoot := ProjConfig.RootDir;
+    If (Not OptionJSONDiag) And (Not OptionQuiet) Then PrintBanner;
+    WsOrigDir := GetCurrentDir;
+    WsMemberDirs := TStringList.Create;
+    Try
+      Try
+        If WsPkgFilter <> '' Then
+        Begin
+          If Not ResolveWorkspaceMemberByName(ProjConfig, WsPkgFilter, WsMemberDir) Then
+            raise Exception.CreateFmt('Workspace member "%s" not found in "%s".', [WsPkgFilter, ProjConfig.ConfigFile]);
+          If Not LoadProjectConfigFromFile(WsMemberDir + PathDelim + 'delsafe.json', WsMemberCfg) Then
+            raise Exception.CreateFmt('Could not load manifest for workspace member "%s".', [WsPkgFilter]);
+          If (Not OptionJSONDiag) And (Not OptionQuiet) Then
+            WriteLn(Format('==> [Workspace] Checking member "%s" (%s)...', [WsMemberCfg.Name, WsMemberDir]));
+          SetCurrentDir(WsMemberDir);
+          Try
+            ExecuteSingleProjectBuildOrRun(WsMemberCfg, False, False, True);
+          Finally
+            SetCurrentDir(WsOrigDir);
+          End;
+        End
+        Else
+        Begin
+          ResolveWorkspaceMembers(ProjConfig, WsMemberDirs,
+            (Not WsAllFlag) And (Length(ProjConfig.WorkspaceDefaultMembers) > 0));
+          If WsMemberDirs.Count = 0 Then
+            raise Exception.Create('No workspace members resolved in "delsafe.json".');
+          For I := 0 To WsMemberDirs.Count - 1 Do
+          Begin
+            If Not LoadProjectConfigFromFile(WsMemberDirs[I] + PathDelim + 'delsafe.json', WsMemberCfg) Then
+              Continue;
+            If (Not OptionJSONDiag) And (Not OptionQuiet) Then
+            Begin
+              WriteLn('');
+              WriteLn(Format('==> [Workspace %d/%d] Checking "%s" (%s)...',
+                [I + 1, WsMemberDirs.Count, WsMemberCfg.Name, WsMemberDirs[I]]));
+            End;
+            SetCurrentDir(WsMemberDirs[I]);
+            Try
+              ExecuteSingleProjectBuildOrRun(WsMemberCfg, False, False, True);
+            Finally
+              SetCurrentDir(WsOrigDir);
+            End;
+          End;
+          If Not ProjConfig.IsVirtualWorkspace Then
+          Begin
+            If (Not OptionJSONDiag) And (Not OptionQuiet) Then
+            Begin
+              WriteLn('');
+              WriteLn(Format('==> [Workspace Root] Checking "%s"...', [ProjConfig.Name]));
+            End;
+            ExecuteSingleProjectBuildOrRun(ProjConfig, False, False, True);
+          End;
+        End;
+        If (Not OptionJSONDiag) And (Not OptionQuiet) Then
+          WriteLn(Format('Workspace check passed in %d ms.', [GetTickCount64 - StartMs]));
+        Halt(0);
+      Except
+        on E: Exception Do
+        Begin
+          WriteLn(ErrOutput, 'Workspace Check Error: ', E.Message);
+          Halt(1);
+        End;
+      End;
+    Finally
+      WsMemberDirs.Free;
+    End;
+  End;
+
+  GlobalBuildCacheRoot := GetEffectiveBuildCacheRoot(ProjConfig);
+  GlobalWorkspaceRoot := ProjConfig.WorkspaceRootDir;
+  ExecuteSingleProjectBuildOrRun(ProjConfig, False, Not OptionQuiet, True);
+  If (Not OptionJSONDiag) And (Not OptionQuiet) Then
+    WriteLn(Format('Project check passed in %d ms.', [GetTickCount64 - StartMs]));
+  Halt(0);
+End;
+
+Function IsExcludedWatchDir(Const DirName: String): Boolean;
+Var
+  LowName: string;
+Begin
+  LowName := LowerCase(DirName);
+  Result := (LowName = '.') Or (LowName = '..') Or
+            (LowName = '.git') Or (LowName = 'bin') Or
+            (LowName = 'build') Or (LowName = 'generated') Or
+            (LowName = '.delsafe') Or (LowName = 'node_modules');
+End;
+
+Procedure AddWatchDirEntries(Const DirPath: String; Snapshot: TStringList);
+Var
+  SR: TSearchRec;
+  CleanDir, FullPath, LowExt, LowName: string;
+Begin
+  CleanDir := IncludeTrailingPathDelimiter(DirPath);
+  If FindFirst(CleanDir + '*', faAnyFile, SR) = 0 Then
+  Begin
+    Try
+      Repeat
+        If (SR.Attr And faDirectory) <> 0 Then
+        Begin
+          If Not IsExcludedWatchDir(SR.Name) Then
+            AddWatchDirEntries(CleanDir + SR.Name, Snapshot);
+        End
+        Else
+        Begin
+          LowName := LowerCase(SR.Name);
+          LowExt := LowerCase(ExtractFileExt(SR.Name));
+          If (LowExt = '.dels') Or (LowName = 'delsafe.json') Then
+          Begin
+            FullPath := ExpandFileName(CleanDir + SR.Name);
+            Snapshot.Add(FullPath + '=' + IntToStr(SR.Time) + ':' + IntToStr(SR.Size));
+          End;
+        End;
+      Until FindNext(SR) <> 0;
+    Finally
+      SysUtils.FindClose(SR);
+    End;
+  End;
+End;
+
+Procedure CollectWatchSnapshot(WatchRoots: TStrings; Snapshot: TStringList);
+Var
+  I: Integer;
+  Root, FullRoot: string;
+  SR: TSearchRec;
+Begin
+  Snapshot.Clear;
+  Snapshot.Sorted := True;
+  Snapshot.Duplicates := dupIgnore;
+  For I := 0 To WatchRoots.Count - 1 Do
+  Begin
+    Root := Trim(WatchRoots[I]);
+    If Root = '' Then Continue;
+    If FileExists(Root) And (Not DirectoryExists(Root)) Then
+    Begin
+      FullRoot := ExpandFileName(Root);
+      If FindFirst(FullRoot, faAnyFile, SR) = 0 Then
+      Begin
+        Try
+          Snapshot.Add(FullRoot + '=' + IntToStr(SR.Time) + ':' + IntToStr(SR.Size));
+        Finally
+          SysUtils.FindClose(SR);
+        End;
+      End;
+    End
+    Else If DirectoryExists(Root) Then
+      AddWatchDirEntries(Root, Snapshot);
+  End;
+End;
+
+Function DiffWatchSnapshots(OldSnap, NewSnap, ChangedNames: TStrings): Boolean;
+Var
+  I, J: Integer;
+  Key, OldVal, NewVal: string;
+Begin
+  Result := False;
+  ChangedNames.Clear;
+  I := 0;
+  J := 0;
+  While (I < OldSnap.Count) Or (J < NewSnap.Count) Do
+  Begin
+    If I >= OldSnap.Count Then
+    Begin
+      Key := NewSnap.Names[J];
+      ChangedNames.Add(ExtractFileName(Key));
+      Result := True;
+      Inc(J);
+    End
+    Else If J >= NewSnap.Count Then
+    Begin
+      Key := OldSnap.Names[I];
+      ChangedNames.Add(ExtractFileName(Key));
+      Result := True;
+      Inc(I);
+    End
+    Else If OldSnap.Names[I] = NewSnap.Names[J] Then
+    Begin
+      OldVal := OldSnap.ValueFromIndex[I];
+      NewVal := NewSnap.ValueFromIndex[J];
+      If OldVal <> NewVal Then
+      Begin
+        ChangedNames.Add(ExtractFileName(OldSnap.Names[I]));
+        Result := True;
+      End;
+      Inc(I);
+      Inc(J);
+    End
+    Else If OldSnap.Names[I] < NewSnap.Names[J] Then
+    Begin
+      ChangedNames.Add(ExtractFileName(OldSnap.Names[I]));
+      Result := True;
+      Inc(I);
+    End
+    Else
+    Begin
+      ChangedNames.Add(ExtractFileName(NewSnap.Names[J]));
+      Result := True;
+      Inc(J);
+    End;
+  End;
+End;
+
+Function RunChildProcessInheritStdIO(Const ExePath: String; Args: TStrings): Integer;
+Var
+  Proc: TProcess;
+  I: Integer;
+Begin
+  Proc := TProcess.Create(nil);
+  Try
+    Proc.Executable := ExePath;
+    If Assigned(Args) Then
+      For I := 0 To Args.Count - 1 Do
+        Proc.Parameters.Add(Args[I]);
+    Proc.Options := [poWaitOnExit];
+    Proc.Execute;
+    Result := Proc.ExitStatus;
+  Finally
+    Proc.Free;
+  End;
+End;
+
+Procedure HandleWatchCommand;
+Var
+  I, IntervalMs, MaxRuns, RunCount, LastExitCode: Integer;
+  Arg, WatchMode, ExplicitTarget, ProjRoot, Dummy, TimeStr, SummaryFiles: string;
+  ClearScreen, ModeChosen, SkippedTarget: Boolean;
+  ForwardArgs, WatchRoots, PrevSnap, CurSnap, ChangedNames, ChildArgs, EmptyArgs: TStringList;
+
+  Function ExecuteWatchPass: Integer;
+  Var
+    K: Integer;
+    TmpExe, PassTime: string;
+    PassStart: QWord;
+  Begin
+    If ClearScreen Then
+      Write(#27'[2J'#27'[H');
+    PassStart := GetTickCount64;
+    ChildArgs.Clear;
+    If (WatchMode = 'run') And (ExplicitTarget <> '') And
+       FileExists(ExplicitTarget) And (Not DirectoryExists(ExplicitTarget)) And
+       (Not FileExists(GetCurrentDir + PathDelim + 'delsafe.json')) Then
+    Begin
+      TmpExe := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+                'delsafe_watch_' + ChangeFileExt(ExtractFileName(ExplicitTarget), '')
+                {$IFDEF MSWINDOWS} + '.exe' {$ENDIF};
+      ChildArgs.Add(ExplicitTarget);
+      ChildArgs.Add('-o');
+      ChildArgs.Add(TmpExe);
+      SkippedTarget := False;
+      For K := 0 To ForwardArgs.Count - 1 Do
+      Begin
+        If (Not SkippedTarget) And (ForwardArgs[K] = ExplicitTarget) Then
+        Begin
+          SkippedTarget := True;
+          Continue;
+        End;
+        ChildArgs.Add(ForwardArgs[K]);
+      End;
+      Result := RunChildProcessInheritStdIO(ParamStr(0), ChildArgs);
+      If Result = 0 Then
+      Begin
+        Result := RunChildProcessInheritStdIO(TmpExe, EmptyArgs);
+        {$IFDEF MSWINDOWS}
+        If Result = -1073741515 Then
+          DiagnoseMissingDllsForBinary(TmpExe, DetectToolchain, '');
+        {$ENDIF}
+      End;
+    End
+    Else
+    Begin
+      ChildArgs.Add(WatchMode);
+      For K := 0 To ForwardArgs.Count - 1 Do
+        ChildArgs.Add(ForwardArgs[K]);
+      Result := RunChildProcessInheritStdIO(ParamStr(0), ChildArgs);
+    End;
+
+    DateTimeToString(PassTime, 'hh:nn:ss', Now);
+    If Result = 0 Then
+      WriteLn(Format('[%s] [WATCH] Passed in %d ms', [PassTime, GetTickCount64 - PassStart]))
+    Else
+      WriteLn(Format('[%s] [WATCH] Failed (exit code %d) in %d ms', [PassTime, Result, GetTickCount64 - PassStart]));
+  End;
+
+Begin
+  WatchMode := 'check';
+  ModeChosen := False;
+  ExplicitTarget := '';
+  IntervalMs := 300;
+  MaxRuns := 0;
+  ClearScreen := False;
+  ForwardArgs := TStringList.Create;
+  WatchRoots := TStringList.Create;
+  PrevSnap := TStringList.Create;
+  CurSnap := TStringList.Create;
+  ChangedNames := TStringList.Create;
+  ChildArgs := TStringList.Create;
+  EmptyArgs := TStringList.Create;
+  Try
+    I := 2;
+    While I <= ParamCount Do
+    Begin
+      Arg := ParamStr(I);
+      If (Not ModeChosen) And ((Arg = '-h') Or (Arg = '--help')) Then
+      Begin
+        WriteLn('Usage: delsafec watch [check|run|test|build] [target] [options]');
+        WriteLn('');
+        WriteLn('Watch .dels and delsafe.json files and re-run check, run, test, or build on save.');
+        WriteLn('');
+        WriteLn('Watcher Options:');
+        WriteLn('  --interval=<ms>     Polling interval in milliseconds (default: 300, range 50..10000)');
+        WriteLn('  --once              Run once and exit with child exit code');
+        WriteLn('  --max-runs=<N>      Stop automatically after N runs');
+        WriteLn('  --watch-dir=<dir>   Add an extra directory or file to watch');
+        WriteLn('  --clear             Clear terminal before each run');
+        WriteLn('');
+        WriteLn('All other flags and positional arguments are forwarded to the inner command.');
+        Halt(0);
+      End
+      Else If Pos('--interval=', Arg) = 1 Then
+      Begin
+        IntervalMs := StrToIntDef(Copy(Arg, 12, Length(Arg)), 300);
+        If IntervalMs < 50 Then IntervalMs := 50;
+        If IntervalMs > 10000 Then IntervalMs := 10000;
+      End
+      Else If Arg = '--once' Then
+        MaxRuns := 1
+      Else If Pos('--max-runs=', Arg) = 1 Then
+        MaxRuns := StrToIntDef(Copy(Arg, 12, Length(Arg)), 0)
+      Else If Pos('--watch-dir=', Arg) = 1 Then
+        WatchRoots.Add(Copy(Arg, 13, Length(Arg)))
+      Else If Arg = '--clear' Then
+        ClearScreen := True
+      Else If (Not ModeChosen) And (Length(Arg) > 0) And (Arg[1] <> '-') Then
+      Begin
+        If (LowerCase(Arg) = 'check') Or (LowerCase(Arg) = 'run') Or
+           (LowerCase(Arg) = 'test') Or (LowerCase(Arg) = 'build') Then
+        Begin
+          WatchMode := LowerCase(Arg);
+          ModeChosen := True;
+        End
+        Else If EndsWithLower(Arg, '.dels') Or FileExists(Arg) Or DirectoryExists(Arg) Then
+        Begin
+          WatchMode := 'check';
+          ModeChosen := True;
+          ExplicitTarget := Arg;
+          ForwardArgs.Add(Arg);
+        End
+        Else
+        Begin
+          ModeChosen := True;
+          ForwardArgs.Add(Arg);
+        End;
+      End
+      Else
+      Begin
+        If (ExplicitTarget = '') And (Length(Arg) > 0) And (Arg[1] <> '-') And
+           (EndsWithLower(Arg, '.dels') Or FileExists(Arg) Or DirectoryExists(Arg)) Then
+          ExplicitTarget := Arg;
+        ForwardArgs.Add(Arg);
+      End;
+      Inc(I);
+    End;
+
+    If ExplicitTarget <> '' Then
+    Begin
+      WatchRoots.Add(ExplicitTarget);
+      If FileExists(ExplicitTarget) And (Not DirectoryExists(ExplicitTarget)) Then
+      Begin
+        If FindProjectRoot(ProjRoot, Dummy) Then
+          WatchRoots.Add(ProjRoot)
+        Else If ExtractFileDir(ExpandFileName(ExplicitTarget)) <> '' Then
+          WatchRoots.Add(ExtractFileDir(ExpandFileName(ExplicitTarget)));
+      End;
+    End
+    Else If FindProjectRoot(ProjRoot, Dummy) Then
+      WatchRoots.Add(ProjRoot)
+    Else
+      WatchRoots.Add(GetCurrentDir);
+
+    PrintBanner;
+    WriteLn(Format('Watching mode "%s" (interval: %d ms). Press Ctrl+C to stop.', [WatchMode, IntervalMs]));
+    For I := 0 To WatchRoots.Count - 1 Do
+      WriteLn('  Root: ' + WatchRoots[I]);
+    WriteLn('');
+
+    CollectWatchSnapshot(WatchRoots, PrevSnap);
+    RunCount := 0;
+    Inc(RunCount);
+    LastExitCode := ExecuteWatchPass;
+    If (MaxRuns > 0) And (RunCount >= MaxRuns) Then
+      Halt(LastExitCode);
+
+    While True Do
+    Begin
+      Sleep(IntervalMs);
+      CollectWatchSnapshot(WatchRoots, CurSnap);
+      If DiffWatchSnapshots(PrevSnap, CurSnap, ChangedNames) Then
+      Begin
+        // Snapshot updated BEFORE execution so edits made during build trigger another pass
+        PrevSnap.Assign(CurSnap);
+        SummaryFiles := '';
+        For I := 0 To ChangedNames.Count - 1 Do
+        Begin
+          If I >= 4 Then
+          Begin
+            SummaryFiles := SummaryFiles + Format(' (+%d more)', [ChangedNames.Count - 4]);
+            Break;
+          End;
+          If SummaryFiles <> '' Then SummaryFiles := SummaryFiles + ', ';
+          SummaryFiles := SummaryFiles + ChangedNames[I];
+        End;
+        DateTimeToString(TimeStr, 'hh:nn:ss', Now);
+        WriteLn('');
+        WriteLn(Format('[%s] [WATCH] Change detected (%s) — re-running "%s"...', [TimeStr, SummaryFiles, WatchMode]));
+        Inc(RunCount);
+        LastExitCode := ExecuteWatchPass;
+        If (MaxRuns > 0) And (RunCount >= MaxRuns) Then
+          Halt(LastExitCode);
+      End;
+    End;
+  Finally
+    EmptyArgs.Free;
+    ChildArgs.Free;
+    ChangedNames.Free;
+    CurSnap.Free;
+    PrevSnap.Free;
+    WatchRoots.Free;
+    ForwardArgs.Free;
   End;
 End;
 
@@ -7084,7 +7746,50 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'profile') Then
     End;
   End;
 
-// 2. Check project commands: build / run
+// 2. Check fast check, watch, and doctor commands
+If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'check') Then
+  Begin
+    HandleCheckCommand;
+    Halt(0);
+  End;
+
+If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'watch') Then
+  Begin
+    HandleWatchCommand;
+    Halt(0);
+  End;
+
+If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'doctor') Or (LowerCase(ParamStr(1)) = '--doctor')) Then
+  Begin
+    EmitKind := '';
+    OptionCompare := False;
+    I := 2;
+    While I <= ParamCount Do
+    Begin
+      Arg := ParamStr(I);
+      If Pos('--check-dlls=', Arg) = 1 Then
+      Begin
+        OptionCompare := True;
+        EmitKind := Copy(Arg, 14, Length(Arg));
+      End
+      Else If Arg = '--check-dlls' Then
+      Begin
+        OptionCompare := True;
+        If (I + 1 <= ParamCount) And (Length(ParamStr(I + 1)) > 0) And (ParamStr(I + 1)[1] <> '-') Then
+        Begin
+          EmitKind := ParamStr(I + 1);
+          Inc(I);
+        End;
+      End;
+      Inc(I);
+    End;
+    PrintBanner;
+    If Not RunDoctorReport(EmitKind, OptionCompare) Then
+      Halt(1);
+    Halt(0);
+  End;
+
+// 2b. Check project commands: build / run
 If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'build') Or (LowerCase(
    ParamStr(1)) = 'run')) Then
   Begin

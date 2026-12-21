@@ -800,18 +800,18 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
 
 ---
 
-### 📋 Phase 88: Developer Experience & Zero-Syntax Compiler Tooling (`Post-v0.6.0`) (Planned)
+### 🚧 Phase 88: Developer Experience & Zero-Syntax Compiler Tooling (`Post-v0.6.0`) (In Progress)
 
 > **Zero-Syntax Ergonomics Principle**: Dramatically improve day-to-day productivity, FFI workflows, and diagnostics purely through `delsafec` tooling — without adding any language syntax complexity or changing the ABI:
 
-- [ ] **88.1 Instant Check Mode (`delsafec check`)**:
-  - Run lexer, parser, type checker, borrow checker, and static proofs without invoking Free Pascal or GCC/Clang linking, giving millisecond error feedback on large codebases (similar to `cargo check`).
-- [ ] **88.2 Live File Watcher (`delsafec watch`)**:
-  - Support `delsafec watch run`, `delsafec watch test`, and `delsafec watch check` to automatically rebuild/re-run on `.dels` file saves for fast inner-loop development (web backends like **Zephyr**, CLIs, and learning workflows).
+- [x] **88.1 Instant Check Mode (`delsafec check`)**:
+  - Added `delsafec check [file.dels | dir]` (plus project/workspace `-p`/`--workspace` mode) running lexer, parser, type checker, borrow checker, and optional `--verify` proofs without invoking Free Pascal or GCC/Clang codegen/linking, reporting elapsed time in milliseconds.
+- [x] **88.2 Live File Watcher (`delsafec watch`)**:
+  - Added `delsafec watch [check|run|test|build] [target]` with recursive `.dels` + `delsafe.json` polling (`--interval=<ms>`, `--once`, `--max-runs=<N>`, `--watch-dir=<dir>`, `--clear`) and inherited stdio child execution across Windows, Linux, and macOS.
 - [ ] **88.3 Enhanced `delsafec bindgen` for Real-World C & Pascal Headers**:
   - Extend `compiler/src/uDelSafeBindgen.pas` to extract `#define` integer/flag/string constants, C `enum` definitions, and function-pointer `typedef`s cleanly (plus optional `--safe-wrapper` scaffolding) for libraries such as OpenSSL, SQLite, libpq, Raylib, and SDL2.
-- [ ] **88.4 Recursive Native DLL Diagnostics (`--bundle-dlls` & `--doctor`)**:
-  - Recursively inspect transitive DLL dependencies on Windows/MSYS2 during `--bundle-dlls` and `delsafec --doctor` (e.g., flagging missing `libcrypto`/`libssl` dependencies of `libcurl`/`libpq` clearly instead of failing with opaque `ExitCode -1073741515` startup errors).
+- [x] **88.4 Recursive Native DLL Diagnostics (`--bundle-dlls` & `--doctor`)**:
+  - Added recursive PE import inspection (`InspectBinaryDllDependencies`, `DiagnoseMissingDllsForBinary`), `objdump`/`llvm-objdump` fallback, version-mismatch hints (e.g., `libcrypto`/`libssl` `pacman -Syu` guidance), automatic `STATUS_DLL_NOT_FOUND` (`-1073741515`) diagnostics on `run`/`test` failure, and `delsafec --doctor --check-dlls[=<file>]`.
 - [ ] **88.5 Expanded LSP Quick-Fixes & `delsafec fix` Automation**:
   - Add more `MachineApplicable` fixes in `compiler/src/uDelSafeLSP.pas` and `delsafec fix` (such as `E0381` `:= Default(...)`, missing `borrow`/`mut borrow` qualifiers, and auto-imports) so the compiler and editor teach while resolving errors.
 - [ ] **88.6 Incremental Multi-Module Build & Test Cache**:

@@ -107,6 +107,13 @@ function ResolveCrossTargetSpec(const RawOS, RawArch, RawTriple, RawLibc, RawSys
                                 out Spec: TCrossTargetSpec; out ErrMsg: string): Boolean;
 function DetectToolchain: TToolchainInfo;
 procedure PrintDoctorReport;
+function RunDoctorReport(const CheckDllTarget: string = ''; DeepCheckDlls: Boolean = False): Boolean;
+function InspectBinaryDllDependencies(const TargetBinary: string; const Info: TToolchainInfo;
+                                      const ExtraBinDir: string; ExtraDllNames: TStrings;
+                                      OutResolved, OutMissing, OutHints: TStrings;
+                                      out ScannedCount: Integer): Boolean;
+procedure DiagnoseMissingDllsForBinary(const TargetBinary: string; const Info: TToolchainInfo;
+                                       const ExtraBinDir: string = '');
 function ResolveConfiguredFpcExe(const RawPath: string): string;
 function ResolveConfiguredPas2JsExe(const RawPath: string): string;
 function ResolveConfiguredMsys2BinDir(const RawPath, PreferredSubsystem: string; out OutRoot, OutSubsystem: string): string;
@@ -136,7 +143,7 @@ function ResolveSystemLibDllName(const LibName: string; const Info: TToolchainIn
                                  const VcpkgPrefix: string = ''): string;
 function BundleMSYS2Dlls(const TargetBinary: string; const Info: TToolchainInfo;
                          Silent: Boolean = False; ExtraDllNames: TStrings = nil;
-                         const ExtraBinDir: string = ''): Integer;
+                         const ExtraBinDir: string = ''; OutMissing: TStrings = nil): Integer;
 function InstallMSYS2SystemLib(const LibName: string; const Info: TToolchainInfo;
                                out InstalledPkg, OutputLog: string): Boolean;
 function ParseLazarusLpkManifest(const LpkPath: string; OutUnitPaths, OutIncludePaths, OutRequiredPkgs: TStrings): Boolean;
@@ -235,7 +242,7 @@ function RunCommandCaptureRaw(const ExePath, Params: string; const ExtraPathDir:
                               OverrideEnv: Boolean = False): Integer;
 var
   Proc: TProcess;
-  Buffer: array[0..2047] of Byte;
+  Buffer: array[0..16383] of Byte;
   BytesRead: LongInt;
   StringStream: TStringStream;
   I, EqPos, EnvCnt: Integer;
@@ -2197,14 +2204,573 @@ begin
   end;
 end;
 
-function BundleMSYS2Dlls(const TargetBinary: string; const Info: TToolchainInfo;
-                         Silent: Boolean = False; ExtraDllNames: TStrings = nil;
-                         const ExtraBinDir: string = ''): Integer;
+{$IFDEF MSWINDOWS}
+function IsWindowsSystemDll(const DllName: string): Boolean;
+var
+  LowName, SysDir, WinDir: string;
+  Buf: array[0..MAX_PATH] of Char;
+  Len: DWORD;
+begin
+  LowName := LowerCase(Trim(DllName));
+  if LowName = '' then Exit(True);
+  if (Pos('api-ms-win-', LowName) = 1) or (Pos('ext-ms-win-', LowName) = 1) then
+    Exit(True);
+
+  case LowName of
+    'kernel32.dll', 'ntdll.dll', 'user32.dll', 'gdi32.dll', 'advapi32.dll',
+    'ws2_32.dll', 'msvcrt.dll', 'ucrtbase.dll', 'shell32.dll', 'ole32.dll',
+    'oleaut32.dll', 'bcrypt.dll', 'crypt32.dll', 'secur32.dll', 'shlwapi.dll',
+    'winmm.dll', 'opengl32.dll', 'comdlg32.dll', 'comctl32.dll', 'imm32.dll',
+    'version.dll', 'rpcrt4.dll', 'iphlpapi.dll', 'dnsapi.dll', 'wldap32.dll',
+    'normaliz.dll', 'psapi.dll', 'dbghelp.dll', 'netapi32.dll', 'userenv.dll',
+    'winhttp.dll', 'wininet.dll', 'mswsock.dll', 'oleacc.dll', 'uxtheme.dll',
+    'dwmapi.dll', 'dxgi.dll', 'd3d11.dll', 'setupapi.dll', 'cfgmgr32.dll',
+    'powrprof.dll', 'avrt.dll', 'dinput8.dll', 'xinput1_4.dll',
+    'xinput9_1_0.dll', 'vcruntime140.dll':
+      Exit(True);
+  end;
+
+  Buf[0] := #0;
+  Len := GetSystemDirectory(@Buf[0], MAX_PATH);
+  if Len > 0 then
+  begin
+    SysDir := IncludeTrailingPathDelimiter(string(Buf));
+    if FileExists(SysDir + DllName) then Exit(True);
+  end;
+
+  Buf[0] := #0;
+  Len := GetWindowsDirectory(@Buf[0], MAX_PATH);
+  if Len > 0 then
+  begin
+    WinDir := IncludeTrailingPathDelimiter(string(Buf));
+    if FileExists(WinDir + DllName) then Exit(True);
+  end;
+
+  Result := False;
+end;
+
+function FindPEInspectorTool(const Info: TToolchainInfo; out ToolExe, ToolArgsPrefix: string): Boolean;
+var
+  LlvmObjdump: string;
+begin
+  Result := False;
+  ToolExe := '';
+  ToolArgsPrefix := '-p';
+  if Info.ObjdumpFound and (Info.ObjdumpPath <> '') and FileExists(Info.ObjdumpPath) then
+  begin
+    ToolExe := Info.ObjdumpPath;
+    Exit(True);
+  end;
+  if Info.ClangFound and (Info.ClangPath <> '') then
+  begin
+    LlvmObjdump := IncludeTrailingPathDelimiter(ExtractFileDir(Info.ClangPath)) + 'llvm-objdump.exe';
+    if FileExists(LlvmObjdump) then
+    begin
+      ToolExe := LlvmObjdump;
+      Exit(True);
+    end;
+  end;
+end;
+
+function FindDllOnPath(const DllName: string): string;
+var
+  PathEnv, Entry, Cand: string;
+  Dirs: TStringList;
+  I: Integer;
+begin
+  Result := '';
+  PathEnv := SysUtils.GetEnvironmentVariable('PATH');
+  if PathEnv = '' then Exit;
+  Dirs := TStringList.Create;
+  try
+    Dirs.Delimiter := ';';
+    Dirs.StrictDelimiter := True;
+    Dirs.DelimitedText := PathEnv;
+    for I := 0 to Dirs.Count - 1 do
+    begin
+      Entry := Trim(Dirs[I]);
+      if Entry = '' then Continue;
+      Cand := IncludeTrailingPathDelimiter(Entry) + DllName;
+      if FileExists(Cand) and (not DirectoryExists(Cand)) then
+        Exit(Cand);
+    end;
+  finally
+    Dirs.Free;
+  end;
+end;
+
+function BuildMissingDllHint(const MissingDll, SearchBinDir, ExtraBinDir: string;
+                             const Info: TToolchainInfo): string;
+var
+  LowMissing, Stem, DirPath, Pattern: string;
+  CutPos, P, D: Integer;
+  Dirs: array[0..1] of string;
+  SR: TSearchRec;
+begin
+  LowMissing := LowerCase(Trim(MissingDll));
+  CutPos := Pos('-', LowMissing);
+  P := Pos('.', LowMissing);
+  if (CutPos = 0) or ((P > 0) and (P < CutPos)) then
+    CutPos := P;
+  if CutPos > 1 then
+    Stem := Copy(LowMissing, 1, CutPos - 1)
+  else
+    Stem := ChangeFileExt(LowMissing, '');
+
+  Dirs[0] := ExcludeTrailingPathDelimiter(Trim(SearchBinDir));
+  Dirs[1] := ExcludeTrailingPathDelimiter(Trim(ExtraBinDir));
+
+  for D := 0 to 1 do
+  begin
+    DirPath := Dirs[D];
+    if (DirPath = '') or (not DirectoryExists(DirPath)) or (Stem = '') then Continue;
+
+    Pattern := DirPath + PathDelim + Stem + '-*.dll';
+    if FindFirst(Pattern, faAnyFile, SR) = 0 then
+    begin
+      try
+        repeat
+          if (SR.Attr and faDirectory) = 0 then
+            if not SameText(SR.Name, MissingDll) then
+            begin
+              if (Info.MSYS2BinDir <> '') and SameText(DirPath, ExcludeTrailingPathDelimiter(Info.MSYS2BinDir)) then
+                Exit(Format('Version mismatch: found "%s" in %s. Run "pacman -Syu" in MSYS2 to synchronize DLL ABI versions.', [SR.Name, DirPath]))
+              else
+                Exit(Format('Version mismatch: found "%s" in %s. Rebuild or align package versions so DLL ABI versions match.', [SR.Name, DirPath]));
+            end;
+        until FindNext(SR) <> 0;
+      finally
+        SysUtils.FindClose(SR);
+      end;
+    end;
+
+    if Length(Stem) >= 4 then
+    begin
+      Pattern := DirPath + PathDelim + Stem + '*.dll';
+      if FindFirst(Pattern, faAnyFile, SR) = 0 then
+      begin
+        try
+          repeat
+            if (SR.Attr and faDirectory) = 0 then
+              if not SameText(SR.Name, MissingDll) then
+              begin
+                if (Info.MSYS2BinDir <> '') and SameText(DirPath, ExcludeTrailingPathDelimiter(Info.MSYS2BinDir)) then
+                  Exit(Format('Version mismatch: found "%s" in %s. Run "pacman -Syu" in MSYS2 to synchronize DLL ABI versions.', [SR.Name, DirPath]))
+                else
+                  Exit(Format('Version mismatch: found "%s" in %s. Rebuild or align package versions so DLL ABI versions match.', [SR.Name, DirPath]));
+              end;
+          until FindNext(SR) <> 0;
+        finally
+          SysUtils.FindClose(SR);
+        end;
+      end;
+    end;
+  end;
+
+  if Info.MSYS2BinDir <> '' then
+    Result := Format('Install the MSYS2/vcpkg package providing "%s", or place it next to the executable.', [MissingDll])
+  else
+    Result := Format('Locate "%s" and place it next to the executable or add its directory to PATH.', [MissingDll]);
+end;
+
+function ReadPEImportedDlls(const FilePath: string; OutDlls: TStrings): Boolean;
+type
+  TPESectionInfo = record
+    VirtualSize: LongWord;
+    VirtualAddress: LongWord;
+    SizeOfRawData: LongWord;
+    PointerToRawData: LongWord;
+  end;
+var
+  FS: TFileStream;
+  FileSize, OptOff, NumRvaOff, DataDirOff, SecTableOff, DescOff, CurDescOff, NameOff: Int64;
+  DosMagic, NumSections, SizeOfOptHdr, OptMagic: Word;
+  PeSig, PeHeaderOff, NumRva, ImportRVA, ImportSize: LongWord;
+  OrigFirstThunk, TimeDateStamp, ForwarderChain, NameRVA, FirstThunk: LongWord;
+  Sections: array of TPESectionInfo;
+  I, Idx: Integer;
+  SecBuf: array[0..39] of Byte;
+  NameBuf: array[0..259] of Byte;
+  ReadCnt, B: Integer;
+  DllName: string;
+  Seen: TStringList;
+
+  function ReadU32At(Offset: Int64; out Val: LongWord): Boolean;
+  begin
+    Val := 0;
+    if (Offset < 0) or (Offset + 4 > FileSize) then Exit(False);
+    FS.Position := Offset;
+    Result := FS.Read(Val, 4) = 4;
+  end;
+
+  function ReadU16At(Offset: Int64; out Val: Word): Boolean;
+  begin
+    Val := 0;
+    if (Offset < 0) or (Offset + 2 > FileSize) then Exit(False);
+    FS.Position := Offset;
+    Result := FS.Read(Val, 2) = 2;
+  end;
+
+  function RvaToFileOff(RVA: LongWord; out OutOff: Int64): Boolean;
+  var
+    K: Integer;
+    Span, Delta: LongWord;
+  begin
+    OutOff := 0;
+    for K := 0 to High(Sections) do
+    begin
+      Span := Sections[K].VirtualSize;
+      if Sections[K].SizeOfRawData > Span then
+        Span := Sections[K].SizeOfRawData;
+      if (RVA >= Sections[K].VirtualAddress) and (Int64(RVA) < Int64(Sections[K].VirtualAddress) + Int64(Span)) then
+      begin
+        Delta := RVA - Sections[K].VirtualAddress;
+        if Delta < Sections[K].SizeOfRawData then
+        begin
+          OutOff := Int64(Sections[K].PointerToRawData) + Int64(Delta);
+          Exit((OutOff >= 0) and (OutOff < FileSize));
+        end;
+      end;
+    end;
+    Result := False;
+  end;
+
+begin
+  Result := False;
+  OutDlls.Clear;
+  if not FileExists(FilePath) then Exit;
+
+  Seen := TStringList.Create;
+  Seen.CaseSensitive := False;
+  try
+    try
+      FS := TFileStream.Create(FilePath, fmOpenRead or fmShareDenyNone);
+    except
+      Exit(False);
+    end;
+    try
+      FileSize := FS.Size;
+      if FileSize < 64 then Exit(False);
+      if (not ReadU16At(0, DosMagic)) or (DosMagic <> $5A4D) then Exit(False);
+      if not ReadU32At($3C, PeHeaderOff) then Exit(False);
+      if Int64(PeHeaderOff) + 24 > FileSize then Exit(False);
+      if (not ReadU32At(Int64(PeHeaderOff), PeSig)) or (PeSig <> $00004550) then Exit(False);
+
+      if not ReadU16At(Int64(PeHeaderOff) + 6, NumSections) then Exit(False);
+      if not ReadU16At(Int64(PeHeaderOff) + 20, SizeOfOptHdr) then Exit(False);
+      OptOff := Int64(PeHeaderOff) + 24;
+      if not ReadU16At(OptOff, OptMagic) then Exit(False);
+
+      if OptMagic = $010B then
+      begin
+        NumRvaOff := OptOff + 92;
+        DataDirOff := OptOff + 96;
+      end
+      else if OptMagic = $020B then
+      begin
+        NumRvaOff := OptOff + 108;
+        DataDirOff := OptOff + 112;
+      end
+      else
+        Exit(False);
+
+      if not ReadU32At(NumRvaOff, NumRva) then Exit(False);
+      if NumRva < 2 then Exit(True);
+      if not ReadU32At(DataDirOff + 8, ImportRVA) then Exit(False);
+      if not ReadU32At(DataDirOff + 12, ImportSize) then Exit(False);
+      if (ImportRVA = 0) or (ImportSize = 0) then Exit(True);
+
+      SecTableOff := OptOff + Int64(SizeOfOptHdr);
+      if (NumSections > 256) or (SecTableOff + Int64(NumSections) * 40 > FileSize) then
+        Exit(False);
+
+      SetLength(Sections, NumSections);
+      for I := 0 to NumSections - 1 do
+      begin
+        FS.Position := SecTableOff + Int64(I) * 40;
+        if FS.Read(SecBuf[0], 40) <> 40 then Exit(False);
+        Move(SecBuf[8], Sections[I].VirtualSize, 4);
+        Move(SecBuf[12], Sections[I].VirtualAddress, 4);
+        Move(SecBuf[16], Sections[I].SizeOfRawData, 4);
+        Move(SecBuf[20], Sections[I].PointerToRawData, 4);
+      end;
+
+      if not RvaToFileOff(ImportRVA, DescOff) then Exit(False);
+
+      for Idx := 0 to 4095 do
+      begin
+        CurDescOff := DescOff + Int64(Idx) * 20;
+        if CurDescOff + 20 > FileSize then Break;
+        FS.Position := CurDescOff;
+        if FS.Read(OrigFirstThunk, 4) <> 4 then Break;
+        if FS.Read(TimeDateStamp, 4) <> 4 then Break;
+        if FS.Read(ForwarderChain, 4) <> 4 then Break;
+        if FS.Read(NameRVA, 4) <> 4 then Break;
+        if FS.Read(FirstThunk, 4) <> 4 then Break;
+
+        if (OrigFirstThunk = 0) and (TimeDateStamp = 0) and (ForwarderChain = 0) and
+           (NameRVA = 0) and (FirstThunk = 0) then
+          Break;
+
+        if (NameRVA <> 0) and RvaToFileOff(NameRVA, NameOff) then
+        begin
+          FS.Position := NameOff;
+          ReadCnt := FS.Read(NameBuf[0], SizeOf(NameBuf));
+          DllName := '';
+          for B := 0 to ReadCnt - 1 do
+          begin
+            if NameBuf[B] = 0 then Break;
+            if (NameBuf[B] >= 32) and (NameBuf[B] <= 126) then
+              DllName := DllName + Chr(NameBuf[B]);
+          end;
+          DllName := Trim(DllName);
+          if (DllName <> '') and (Seen.IndexOf(DllName) < 0) then
+          begin
+            Seen.Add(DllName);
+            OutDlls.Add(DllName);
+          end;
+        end;
+      end;
+      Result := True;
+    finally
+      FS.Free;
+    end;
+  finally
+    Seen.Free;
+  end;
+end;
+
+function ExtractPEImportedDllsWithFallback(const FilePath: string; const Info: TToolchainInfo;
+                                            OutDlls: TStrings): Boolean;
+var
+  ToolExe, ToolArgs, OutText, Line, DllName: string;
+  Lines: TStringList;
+  I, P: Integer;
+begin
+  if ReadPEImportedDlls(FilePath, OutDlls) then
+    Exit(True);
+  OutDlls.Clear;
+  if not FindPEInspectorTool(Info, ToolExe, ToolArgs) then
+    Exit(False);
+  if RunCommandCapture(ToolExe, ToolArgs + ' "' + FilePath + '"', Info.MSYS2BinDir, OutText) <> 0 then
+    Exit(False);
+  Lines := TStringList.Create;
+  try
+    Lines.Text := OutText;
+    for I := 0 to Lines.Count - 1 do
+    begin
+      Line := Lines[I];
+      P := Pos('DLL Name:', Line);
+      if P > 0 then
+      begin
+        DllName := Trim(Copy(Line, P + 9, Length(Line)));
+        if (DllName <> '') and (OutDlls.IndexOf(DllName) < 0) then
+          OutDlls.Add(DllName);
+      end;
+    end;
+    Result := True;
+  finally
+    Lines.Free;
+  end;
+end;
+{$ENDIF}
+
+function InspectBinaryDllDependencies(const TargetBinary: string; const Info: TToolchainInfo;
+                                      const ExtraBinDir: string; ExtraDllNames: TStrings;
+                                      OutResolved, OutMissing, OutHints: TStrings;
+                                      out ScannedCount: Integer): Boolean;
 {$IFDEF MSWINDOWS}
 var
-  DestDir, CurBin, OutText, Line, DllName, SrcDll, DstDll, CleanExtraBin, OriginTag: string;
-  Queue, Visited, Lines: TStringList;
-  I, P: Integer;
+  DestDir, CleanExtraBin, CurBin, CurChain, DllName, FoundPath: string;
+  MissingKey, HintStr, FullTarget: string;
+  QueuePaths, QueueChains, Visited, MissingKeys, ImportedDlls: TStringList;
+  I: Integer;
+
+  function LocateDll(const Name: string; out FullPath: string): Boolean;
+  begin
+    Result := False;
+    FullPath := '';
+    if FileExists(DestDir + PathDelim + Name) then
+    begin
+      FullPath := DestDir + PathDelim + Name;
+      Exit(True);
+    end;
+    if (CleanExtraBin <> '') and FileExists(CleanExtraBin + PathDelim + Name) then
+    begin
+      FullPath := CleanExtraBin + PathDelim + Name;
+      Exit(True);
+    end;
+    if (Info.MSYS2BinDir <> '') and FileExists(Info.MSYS2BinDir + PathDelim + Name) then
+    begin
+      FullPath := Info.MSYS2BinDir + PathDelim + Name;
+      Exit(True);
+    end;
+    FullPath := FindDllOnPath(Name);
+    if FullPath <> '' then
+      Exit(True);
+  end;
+
+  procedure RecordMissing(const Name, Chain: string);
+  var
+    LowKey: string;
+  begin
+    LowKey := LowerCase(Trim(Name));
+    if MissingKeys.IndexOf(LowKey) >= 0 then Exit;
+    MissingKeys.Add(LowKey);
+    MissingKey := Format('%s (chain: %s -> %s)', [Name, Chain, Name]);
+    HintStr := BuildMissingDllHint(Name, Info.MSYS2BinDir, CleanExtraBin, Info);
+    if Assigned(OutMissing) then OutMissing.Add(MissingKey);
+    if Assigned(OutHints) then OutHints.Add(HintStr);
+  end;
+
+begin
+  Result := False;
+  ScannedCount := 0;
+  if Assigned(OutResolved) then OutResolved.Clear;
+  if Assigned(OutMissing) then OutMissing.Clear;
+  if Assigned(OutHints) then OutHints.Clear;
+
+  if not FileExists(TargetBinary) then Exit;
+
+  FullTarget := ExpandFileName(TargetBinary);
+  DestDir := ExtractFileDir(FullTarget);
+  if DestDir = '' then DestDir := '.';
+  CleanExtraBin := ExcludeTrailingPathDelimiter(Trim(ExtraBinDir));
+
+  QueuePaths := TStringList.Create;
+  QueueChains := TStringList.Create;
+  Visited := TStringList.Create;
+  MissingKeys := TStringList.Create;
+  ImportedDlls := TStringList.Create;
+  Visited.CaseSensitive := False;
+  MissingKeys.CaseSensitive := False;
+  ImportedDlls.CaseSensitive := False;
+  try
+    QueuePaths.Add(FullTarget);
+    QueueChains.Add(ExtractFileName(FullTarget));
+    Visited.Add(FullTarget);
+
+    if Assigned(ExtraDllNames) then
+    begin
+      for I := 0 to ExtraDllNames.Count - 1 do
+      begin
+        DllName := Trim(ExtraDllNames[I]);
+        if DllName = '' then Continue;
+        if LocateDll(DllName, FoundPath) then
+        begin
+          if Assigned(OutResolved) and (OutResolved.IndexOfName(DllName) < 0) then
+            OutResolved.Add(DllName + '=' + FoundPath);
+          if Visited.IndexOf(FoundPath) < 0 then
+          begin
+            Visited.Add(FoundPath);
+            QueuePaths.Add(FoundPath);
+            QueueChains.Add(ExtractFileName(FullTarget) + ' -> ' + DllName);
+          end;
+        end
+        else if not IsWindowsSystemDll(DllName) then
+          RecordMissing(DllName, ExtractFileName(FullTarget));
+      end;
+    end;
+
+    while QueuePaths.Count > 0 do
+    begin
+      CurBin := QueuePaths[0];
+      CurChain := QueueChains[0];
+      QueuePaths.Delete(0);
+      QueueChains.Delete(0);
+      Inc(ScannedCount);
+
+      if not ExtractPEImportedDllsWithFallback(CurBin, Info, ImportedDlls) then
+        Continue;
+      for I := 0 to ImportedDlls.Count - 1 do
+      begin
+        DllName := Trim(ImportedDlls[I]);
+        if DllName = '' then Continue;
+        if LocateDll(DllName, FoundPath) then
+        begin
+          if Assigned(OutResolved) and (OutResolved.IndexOfName(DllName) < 0) then
+            OutResolved.Add(DllName + '=' + FoundPath);
+          // Skip recursing into Windows OS system DLLs to keep inspection fast and relevant
+          if (not IsWindowsSystemDll(DllName)) and (Visited.IndexOf(FoundPath) < 0) then
+          begin
+            Visited.Add(FoundPath);
+            QueuePaths.Add(FoundPath);
+            QueueChains.Add(CurChain + ' -> ' + DllName);
+          end;
+        end
+        else if not IsWindowsSystemDll(DllName) then
+          RecordMissing(DllName, CurChain);
+      end;
+    end;
+    Result := True;
+  finally
+    ImportedDlls.Free;
+    MissingKeys.Free;
+    Visited.Free;
+    QueueChains.Free;
+    QueuePaths.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Result := False;
+  ScannedCount := 0;
+  if Assigned(OutResolved) then OutResolved.Clear;
+  if Assigned(OutMissing) then OutMissing.Clear;
+  if Assigned(OutHints) then OutHints.Clear;
+end;
+{$ENDIF}
+
+procedure DiagnoseMissingDllsForBinary(const TargetBinary: string; const Info: TToolchainInfo;
+                                       const ExtraBinDir: string = '');
+{$IFDEF MSWINDOWS}
+var
+  Resolved, Missing, Hints: TStringList;
+  Scanned, I: Integer;
+begin
+  Resolved := TStringList.Create;
+  Missing := TStringList.Create;
+  Hints := TStringList.Create;
+  try
+    WriteLn(ErrOutput, '');
+    WriteLn(ErrOutput, Format('   [DLL ERROR] Windows failed to start "%s": ExitCode -1073741515 (STATUS_DLL_NOT_FOUND).', [ExtractFileName(TargetBinary)]));
+    if InspectBinaryDllDependencies(TargetBinary, Info, ExtraBinDir, nil, Resolved, Missing, Hints, Scanned) then
+    begin
+      if Missing.Count > 0 then
+      begin
+        WriteLn(ErrOutput, '   Missing transitive DLL dependencies detected:');
+        for I := 0 to Missing.Count - 1 do
+        begin
+          WriteLn(ErrOutput, '     - ' + Missing[I]);
+          if (I < Hints.Count) and (Hints[I] <> '') then
+            WriteLn(ErrOutput, '       Hint: ' + Hints[I]);
+        end;
+      end
+      else
+        WriteLn(ErrOutput, Format('   Scanned %d binary/DLL file(s); no missing PE imports found on PATH/MSYS2.', [Scanned]));
+    end
+    else
+      WriteLn(ErrOutput, '   Hint: Install objdump (MSYS2 binutils) or run "delsafec doctor --check-dlls=' + TargetBinary + '" to inspect imports.');
+  finally
+    Hints.Free;
+    Missing.Free;
+    Resolved.Free;
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+function BundleMSYS2Dlls(const TargetBinary: string; const Info: TToolchainInfo;
+                         Silent: Boolean = False; ExtraDllNames: TStrings = nil;
+                         const ExtraBinDir: string = ''; OutMissing: TStrings = nil): Integer;
+{$IFDEF MSWINDOWS}
+var
+  DestDir, CurBin, CurChain, DllName, SrcDll, DstDll, CleanExtraBin, OriginTag: string;
+  PathDll, MissingEntry, HintStr: string;
+  Queue, QueueChains, Visited, MissingKeys, MissingMsgs, MissingHints, ImportedDlls: TStringList;
+  I: Integer;
 
   function FindBundledDllSource(const Name: string; out FoundPath, Tag: string): Boolean;
   begin
@@ -2225,8 +2791,24 @@ var
     end;
   end;
 
+  procedure RecordMissing(const Name, Chain: string);
+  var
+    LowKey: string;
+  begin
+    LowKey := LowerCase(Trim(Name));
+    if MissingKeys.IndexOf(LowKey) >= 0 then Exit;
+    MissingKeys.Add(LowKey);
+    MissingEntry := Format('%s (chain: %s -> %s)', [Name, Chain, Name]);
+    HintStr := BuildMissingDllHint(Name, Info.MSYS2BinDir, CleanExtraBin, Info);
+    MissingMsgs.Add(MissingEntry);
+    MissingHints.Add(HintStr);
+    if Assigned(OutMissing) then
+      OutMissing.Add(MissingEntry);
+  end;
+
 begin
   Result := 0;
+  if Assigned(OutMissing) then OutMissing.Clear;
   CleanExtraBin := ExcludeTrailingPathDelimiter(Trim(ExtraBinDir));
   if ((Info.MSYS2BinDir = '') and (CleanExtraBin = '')) or (not FileExists(TargetBinary)) then Exit;
 
@@ -2235,11 +2817,18 @@ begin
   ForceDirectories(DestDir);
 
   Queue := TStringList.Create;
+  QueueChains := TStringList.Create;
   Visited := TStringList.Create;
-  Lines := TStringList.Create;
+  MissingKeys := TStringList.Create;
+  MissingMsgs := TStringList.Create;
+  MissingHints := TStringList.Create;
+  ImportedDlls := TStringList.Create;
   Visited.CaseSensitive := False;
+  MissingKeys.CaseSensitive := False;
+  ImportedDlls.CaseSensitive := False;
   try
     Queue.Add(ExpandFileName(TargetBinary));
+    QueueChains.Add(ExtractFileName(TargetBinary));
     Visited.Add(ExpandFileName(TargetBinary));
 
     if Assigned(ExtraDllNames) then
@@ -2264,59 +2853,108 @@ begin
           begin
             Visited.Add(SrcDll);
             Queue.Add(SrcDll);
+            QueueChains.Add(ExtractFileName(TargetBinary) + ' -> ' + ExtractFileName(SrcDll));
           end;
-        end;
+        end
+        else if FileExists(DestDir + PathDelim + DllName) then
+        begin
+          SrcDll := DestDir + PathDelim + DllName;
+          if Visited.IndexOf(SrcDll) < 0 then
+          begin
+            Visited.Add(SrcDll);
+            Queue.Add(SrcDll);
+            QueueChains.Add(ExtractFileName(TargetBinary) + ' -> ' + DllName);
+          end;
+        end
+        else if not IsWindowsSystemDll(DllName) then
+          RecordMissing(DllName, ExtractFileName(TargetBinary));
       end;
     end;
-
-    if not Info.ObjdumpFound then Exit;
 
     while Queue.Count > 0 do
     begin
       CurBin := Queue[0];
+      CurChain := QueueChains[0];
       Queue.Delete(0);
-      if RunCommandCapture(Info.ObjdumpPath, '-p "' + CurBin + '"', Info.MSYS2BinDir, OutText) <> 0 then
+      QueueChains.Delete(0);
+      if not ExtractPEImportedDllsWithFallback(CurBin, Info, ImportedDlls) then
         Continue;
-      Lines.Text := OutText;
-      for I := 0 to Lines.Count - 1 do
+      for I := 0 to ImportedDlls.Count - 1 do
       begin
-        Line := Lines[I];
-        P := Pos('DLL Name:', Line);
-        if P > 0 then
+        DllName := Trim(ImportedDlls[I]);
+        if DllName = '' then Continue;
+        // Copy only DLLs originating from vcpkg or MSYS2BinDir (ignores Windows OS system DLLs)
+        if FindBundledDllSource(DllName, SrcDll, OriginTag) then
         begin
-          DllName := Trim(Copy(Line, P + 9, Length(Line)));
-          if DllName = '' then Continue;
-          // Copy only DLLs originating from vcpkg or MSYS2BinDir (ignores Windows OS system DLLs)
-          if FindBundledDllSource(DllName, SrcDll, OriginTag) then
+          DstDll := DestDir + PathDelim + DllName;
+          if (not FileExists(DstDll)) or (FileAge(SrcDll) > FileAge(DstDll)) then
           begin
-            DstDll := DestDir + PathDelim + DllName;
-            if (not FileExists(DstDll)) or (FileAge(SrcDll) > FileAge(DstDll)) then
+            if SafeCopyBinaryFile(SrcDll, DstDll) then
             begin
-              if SafeCopyBinaryFile(SrcDll, DstDll) then
-              begin
-                Inc(Result);
-                if not Silent then
-                  WriteLn(Format('   [BUNDLE] %s DLL copied: %s -> %s', [OriginTag, DllName, DestDir]));
-              end;
-            end;
-            if Visited.IndexOf(SrcDll) < 0 then
-            begin
-              Visited.Add(SrcDll);
-              Queue.Add(SrcDll);
+              Inc(Result);
+              if not Silent then
+                WriteLn(Format('   [BUNDLE] %s DLL copied: %s -> %s', [OriginTag, DllName, DestDir]));
             end;
           end;
+          if Visited.IndexOf(SrcDll) < 0 then
+          begin
+            Visited.Add(SrcDll);
+            Queue.Add(SrcDll);
+            QueueChains.Add(CurChain + ' -> ' + DllName);
+          end;
+        end
+        else if FileExists(DestDir + PathDelim + DllName) then
+        begin
+          SrcDll := DestDir + PathDelim + DllName;
+          if (not IsWindowsSystemDll(DllName)) and (Visited.IndexOf(SrcDll) < 0) then
+          begin
+            Visited.Add(SrcDll);
+            Queue.Add(SrcDll);
+            QueueChains.Add(CurChain + ' -> ' + DllName);
+          end;
+        end
+        else if not IsWindowsSystemDll(DllName) then
+        begin
+          PathDll := FindDllOnPath(DllName);
+          if PathDll <> '' then
+          begin
+            if Visited.IndexOf(PathDll) < 0 then
+            begin
+              Visited.Add(PathDll);
+              Queue.Add(PathDll);
+              QueueChains.Add(CurChain + ' -> ' + DllName);
+            end;
+          end
+          else
+            RecordMissing(DllName, CurChain);
         end;
       end;
     end;
+
+    if (MissingMsgs.Count > 0) and (not Silent) then
+    begin
+      WriteLn(ErrOutput, '   [WARNING] Missing transitive DLL dependency detected (may fail at startup with ExitCode -1073741515 / STATUS_DLL_NOT_FOUND):');
+      for I := 0 to MissingMsgs.Count - 1 do
+      begin
+        WriteLn(ErrOutput, '     - ' + MissingMsgs[I]);
+        if (I < MissingHints.Count) and (MissingHints[I] <> '') then
+          WriteLn(ErrOutput, '       Hint: ' + MissingHints[I]);
+      end;
+    end;
   finally
-    Lines.Free;
+    ImportedDlls.Free;
+    MissingHints.Free;
+    MissingMsgs.Free;
+    MissingKeys.Free;
     Visited.Free;
+    QueueChains.Free;
     Queue.Free;
   end;
 end;
 {$ELSE}
 begin
   Result := 0;
+  if Assigned(OutMissing) then OutMissing.Clear;
 end;
 {$ENDIF}
 
@@ -2784,7 +3422,7 @@ begin
   Result := (Code = 0);
 end;
 
-procedure PrintDoctorReport;
+function RunDoctorReport(const CheckDllTarget: string = ''; DeepCheckDlls: Boolean = False): Boolean;
   function FindBinaryOnPath(const ExeBase: string): string;
   var
     PathEnv, Entry, Cand: string;
@@ -2878,7 +3516,15 @@ procedure PrintDoctorReport;
 var
   Info: TToolchainInfo;
   SmtPath, SmtVer, SmtSrc: string;
+  {$IFDEF MSWINDOWS}
+  ResolvedDlls, MissingDlls, DllHints: TStringList;
+  ScannedDlls, DllIdx, BinCheckCount: Integer;
+  ProbeDllPath: string;
+  CommonDlls: array[0..4] of string = ('libsqlite3-0.dll', 'libcurl-4.dll', 'libpq.dll', 'libraylib.dll', 'SDL2.dll');
+  SRBin: TSearchRec;
+  {$ENDIF}
 begin
+  Result := True;
   WriteLn('--------------------------------------------------------');
   WriteLn('   DelSafe Environment Diagnostics (delsafec --doctor)     ');
   WriteLn('--------------------------------------------------------');
@@ -2932,6 +3578,12 @@ begin
       WriteLn('     pkg-cfg : ', Info.PkgConfigPath)
     else
       WriteLn('     pkg-cfg : not found (install pkgconf in MSYS2 for auto C library resolution)');
+    {$IFDEF MSWINDOWS}
+    if Info.ObjdumpFound then
+      WriteLn('     objdump : ', Info.ObjdumpPath)
+    else
+      WriteLn('     objdump : not found (install binutils in MSYS2 for recursive DLL diagnostics)');
+    {$ENDIF}
     if Info.PacmanFound then
       WriteLn('     pacman  : ', Info.PacmanPath);
   end
@@ -3033,6 +3685,123 @@ begin
   else
     WriteLn('     cvc5    : not found (optional: install cvc5 from https://cvc5.github.io/, or set DELSAFE_CVC5)');
 
+  WriteLn('');
+  {$IFDEF MSWINDOWS}
+  WriteLn('[INFO] Native DLL Health Check (Windows PE Transitive Imports):');
+  begin
+    ResolvedDlls := TStringList.Create;
+    MissingDlls := TStringList.Create;
+    DllHints := TStringList.Create;
+    try
+      if CheckDllTarget <> '' then
+      begin
+        if not FileExists(CheckDllTarget) then
+        begin
+          WriteLn('     [FAIL] Target binary not found: ', CheckDllTarget);
+          Result := False;
+        end
+        else if InspectBinaryDllDependencies(CheckDllTarget, Info, '', nil, ResolvedDlls, MissingDlls, DllHints, ScannedDlls) then
+        begin
+          if MissingDlls.Count = 0 then
+            WriteLn(Format('     [OK] %s (%d binary/DLL scanned, %d import(s) resolved; all transitive DLL dependencies resolved)',
+              [CheckDllTarget, ScannedDlls, ResolvedDlls.Count]))
+          else
+          begin
+            Result := False;
+            WriteLn(Format('     [FAIL] %s (%d missing transitive DLL(s); may fail with ExitCode -1073741515):',
+              [CheckDllTarget, MissingDlls.Count]));
+            for DllIdx := 0 to MissingDlls.Count - 1 do
+            begin
+              WriteLn('            - ' + MissingDlls[DllIdx]);
+              if (DllIdx < DllHints.Count) and (DllHints[DllIdx] <> '') then
+                WriteLn('              Hint: ' + DllHints[DllIdx]);
+            end;
+          end;
+        end
+        else
+        begin
+          WriteLn('     [FAIL] Could not inspect PE imports for: ', CheckDllTarget);
+          Result := False;
+        end;
+      end
+      else
+      begin
+        BinCheckCount := 0;
+        if Info.MSYS2BinDir <> '' then
+        begin
+          for DllIdx := Low(CommonDlls) to High(CommonDlls) do
+          begin
+            ProbeDllPath := IncludeTrailingPathDelimiter(Info.MSYS2BinDir) + CommonDlls[DllIdx];
+            if FileExists(ProbeDllPath) then
+            begin
+              Inc(BinCheckCount);
+              if InspectBinaryDllDependencies(ProbeDllPath, Info, '', nil, ResolvedDlls, MissingDlls, DllHints, ScannedDlls) then
+              begin
+                if MissingDlls.Count = 0 then
+                  WriteLn(Format('     [OK] %s (%d import(s) resolved)', [CommonDlls[DllIdx], ResolvedDlls.Count]))
+                else
+                begin
+                  WriteLn(Format('     [WARNING] %s has %d missing transitive DLL(s):', [CommonDlls[DllIdx], MissingDlls.Count]));
+                  for ScannedDlls := 0 to MissingDlls.Count - 1 do
+                  begin
+                    WriteLn('               - ' + MissingDlls[ScannedDlls]);
+                    if (ScannedDlls < DllHints.Count) and (DllHints[ScannedDlls] <> '') then
+                      WriteLn('                 Hint: ' + DllHints[ScannedDlls]);
+                  end;
+                end;
+              end;
+            end;
+          end;
+        end;
+
+        if DeepCheckDlls and DirectoryExists('bin') then
+        begin
+          if FindFirst('bin' + PathDelim + '*', faAnyFile, SRBin) = 0 then
+          begin
+            try
+              repeat
+                if (SRBin.Attr and faDirectory) <> 0 then Continue;
+                if (LowerCase(ExtractFileExt(SRBin.Name)) <> '.exe') and
+                   (LowerCase(ExtractFileExt(SRBin.Name)) <> '.dll') then Continue;
+                ProbeDllPath := 'bin' + PathDelim + SRBin.Name;
+                Inc(BinCheckCount);
+                if InspectBinaryDllDependencies(ProbeDllPath, Info, '', nil, ResolvedDlls, MissingDlls, DllHints, ScannedDlls) then
+                begin
+                  if MissingDlls.Count = 0 then
+                    WriteLn(Format('     [OK] %s (%d import(s) resolved)', [ProbeDllPath, ResolvedDlls.Count]))
+                  else
+                  begin
+                    Result := False;
+                    WriteLn(Format('     [FAIL] %s has %d missing transitive DLL(s):', [ProbeDllPath, MissingDlls.Count]));
+                    for ScannedDlls := 0 to MissingDlls.Count - 1 do
+                    begin
+                      WriteLn('            - ' + MissingDlls[ScannedDlls]);
+                      if (ScannedDlls < DllHints.Count) and (DllHints[ScannedDlls] <> '') then
+                        WriteLn('              Hint: ' + DllHints[ScannedDlls]);
+                    end;
+                  end;
+                end;
+              until FindNext(SRBin) <> 0;
+            finally
+              SysUtils.FindClose(SRBin);
+            end;
+          end;
+        end;
+
+        if BinCheckCount = 0 then
+          WriteLn('     [INFO] No common MSYS2 FFI DLLs found to inspect (pass --check-dlls=<file.exe|dll> to check a specific binary).');
+      end;
+    finally
+      DllHints.Free;
+      MissingDlls.Free;
+      ResolvedDlls.Free;
+    end;
+  end;
+  {$ELSE}
+  if (CheckDllTarget <> '') or DeepCheckDlls then
+    WriteLn('[INFO] --check-dlls inspects Windows PE DLL chains; on Linux/macOS use "ldd" or "otool -L".');
+  {$ENDIF}
+
   WriteLn('--------------------------------------------------------');
   if Info.FPCFound and Info.GCCFound and Info.ClangFound and Info.Pas2JSFound then
     WriteLn('Overall Status: Perfect! All 4 backends (Pascal, C, Wasm, and JS) are 100% operational.')
@@ -3043,6 +3812,11 @@ begin
   else
     WriteLn('Overall Status: Attention! No native compiler configured.');
   WriteLn('--------------------------------------------------------');
+end;
+
+procedure PrintDoctorReport;
+begin
+  RunDoctorReport('', False);
 end;
 
 procedure PrintConfigHelp;
