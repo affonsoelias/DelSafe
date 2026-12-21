@@ -9,16 +9,16 @@
 - **High-Assurance Safety & Shared AST Lowering**: Branch-sensitive ownership/borrow flow (`take`, `borrow`, `mut borrow`) with loop soundness (`E0382`), provenance checks for `Span<T>`/`ReadOnlySpan<T>` and record refs (`E0310`), definite initialization (`E0381`), `Send`/`Sync` thread isolation across `spawn` (`E0965`), configurable overflow checks (`--overflow-checks=on|off`, `Wrapping*`/`Checked*`/`Saturating*`), `@must_use` return enforcement (`E0966`), nominal `distinct type`, `errdefer`, compile-time contract/subrange proofs (`E0133`), and a unified post-borrow-check AST lowering pass (`uDelSafeLowering.pas`) ahead of both native emitters — without a garbage collector.
 - **Zero-Copy Views, Copy-Update & Functional Helpers**: Immutable `ReadOnlySpan<T>` slices (`String.AsBytes()`, `AsReadOnlySpan`), concise `record with (field: value)` copy-updates, and zero-overhead UFCS collection helpers (`Filter`, `Map`, `Find`, `Any`, `All`, `Fold`) in `std/collections.dels`.
 - **Dual Native Toolchain & Cross-Compilation (`Windows -> Linux x86_64 / aarch64`)**: Directly targets Free Pascal (`--target=pascal`) and GCC/Clang C99 (`--target=c`), with WebAssembly (`--target=wasm`), JavaScript (`--target=js`), persistent toolchain overrides via `delsafec config`, and first-class cross-compilation (`--os`, `--arch`, `--target-triple`, `--libc=musl|gnu`, `--static`) via `zig cc` (zero-sysroot), LLVM `clang + ld.lld`, or Docker/Podman.
-- **Production Systems & Web Standard Library (22 Modules)**: Ships portable paths (`std/path.dels`), environment helpers (`std/env.dels`), RFC 3986 URL/query parsing (`std/url.dels`), generic collection algorithms (`std/collections.dels` `Sort<T>`/`BinarySearch<T>`/`Reverse<T>`), deterministic `Xoshiro256**` PRNG (`std/random.dels`), binary buffers (`std/bytes.dels`), cryptography & OS CSPRNG (`std/crypto.dels` SHA-256/512, HMAC, PBKDF2, HS256 JWT), `std/datetime.dels`, strict RFC 3629 `std/utf8.dels`, `std/process.dels`, `std/cli.dels`, `std/log.dels`, `std/testing.dels`, `Result`/`Option`-based `std/fs`/`io`/`net`/`json`/`math`, and an audited `libcurl` HTTPS client in `std/http.dels`.
+- **Production Systems & Web Standard Library (23 Modules)**: Ships portable paths (`std/path.dels`), environment helpers (`std/env.dels`), RFC 3986 URL/query parsing (`std/url.dels`), generic collection algorithms (`std/collections.dels` `Sort<T>`/`BinarySearch<T>`/`Reverse<T>`), deterministic `Xoshiro256**` PRNG (`std/random.dels`), binary buffers (`std/bytes.dels`), cryptography & OS CSPRNG (`std/crypto.dels` SHA-256/512, HMAC, PBKDF2, HS256 JWT), `std/datetime.dels`, strict RFC 3629 `std/utf8.dels`, `std/process.dels`, `std/cli.dels`, `std/log.dels`, `std/testing.dels`, portable shutdown hooks (`std/signal.dels`), `Result`/`Option`-based `std/fs`/`io`/`net` (with readiness polling `SocketPollReady`/`SocketPollFds`)/`json`/`math`, and an audited `libcurl` HTTPS client in `std/http.dels`.
 - **MSYS2 + `vcpkg` + Free Pascal Interop**: Native `pkg-config` / MSYS2 `pacman` and reproducible `vcpkg` (`--vcpkg`, `--manifest`, `--vcpkg-triplet`) integration with automatic DLL bundling, alongside `.lpk`/Boss package discovery, qualified `import pascal ... as Alias`, typed `extern pascal class`, installable `--lpk` package generation, and `--pascal-helpers` UFCS wrappers.
-- **Rust-Grade Diagnostics & Auto-Fix**: Multi-span snippets, `--explain <E0xxx>`, `delsafec fix [--dry-run]`, JSON diagnostics (`schema_version: "2.0"`), and LSP quick-fixes + Document Outline.
+- **Rust-Grade Diagnostics & Auto-Fix**: Multi-span snippets, `--explain <E0xxx>`, `delsafec fix <file|dir> [--dry-run]` (including `E0381`, `borrow`/`mut borrow`, all 23 `std/` auto-imports, and Phase 89 migrations), JSON diagnostics (`schema_version: "2.0"`), and LSP quick-fixes + Document Outline.
 - **Freestanding / Bare-Metal Ready**: `--freestanding` (or `"profile": "freestanding"` in `delsafe.json`) builds OS kernels and drivers without host libc/RTL to both Free Pascal units (`.pas`) and modular C99 units (`.h`/`.c` with `-masm=intel` inline assembly and `DelSafePanic` contracts), complete with declarative typed bitfields in `packed record` (exact FPC `bitpacked` / C99 `DELSAFE_BITPACKED` parity), `VolatileRead`/`VolatileWrite`, `@align`/`@section`, `@noreturn`/`@naked`, C-ABI function pointers (`E0960` guarded), `Span<T>`/`ReadOnlySpan<T>`, `AlignOf`/`OffsetOf`, `union`/`packed union`, bit-layout helpers, `errdefer`, and freestanding atomics/fences.
 - **Modern Metaprogramming**: Automatic code synthesis for `record` and `enum` types via `[derive(Debug, JSON, Clone, Equals)]`.
 - **Structured Concurrency**: Native lightweight coroutines with `async function`, `await`, and `Task<T>`.
 - **Native OS Sockets & HTTP**: Kernel-level socket abstractions with zero-copy request handling (`std/net.dels`).
 - **BlaiseVue Ready**: Seamless unit generation (`--unit`) and home to **Zephyr**, BlaiseVue's native high-performance backend.
 - **Verification & Native Debugging**: Built-in dual-backend differential testing (`delsafec test --diff`), C99 sanitizers (`--sanitize=address|undefined|all`), `libFuzzer` / `--replay` fuzz harnesses (`delsafec fuzz`), and source-level `.dels` DWARF debugging (`--debug` / `-g` emitting C99 `#line` maps and `-gw -gl` for GDB/LLDB/VS Code).
-- **Built-in Developer Tooling & Multi-Package Workspaces**: Embedded Language Server (`delsafec lsp` with references, inlay hints, signature help, semantic tokens, and workspace symbols), multi-crate `"workspace"` manifests sharing a unified `delsafe.lock` and incremental build cache (`-p <member>`, `--workspace`), automated C/Pascal binding generator (`delsafec bindgen`), static linter (`delsafec lint`), formatter (`delsafec fmt`), heap leak profiler (`delsafec profile`), benchmark runner (`delsafec bench`), documentation generator (`delsafec doc`), and package management via **[delsafe-ecosystem](https://github.com/affonsoelias/delsafe-ecosystem)**.
+- **Built-in Developer Tooling & Multi-Package Workspaces**: Instant `delsafec check`, live `delsafec watch`, incremental build & test caching (`--no-cache`), C99 `gcov`/`llvm-cov` test coverage (`--coverage`), pure-Pascal Windows PE32/PE32+ transitive DLL diagnostics (`--doctor --check-dlls`), embedded Language Server (`delsafec lsp` with references, inlay hints, signature help, semantic tokens, and workspace symbols), multi-crate `"workspace"` manifests sharing a unified `delsafe.lock` (`-p <member>`, `--workspace`), automated C/Pascal binding generator (`delsafec bindgen --safe-wrapper`), static linter (`delsafec lint`, `L001`–`L008`), formatter (`delsafec fmt`), heap leak profiler (`delsafec profile`), benchmark runner (`delsafec bench`), documentation generator (`delsafec doc`), and package management via **[delsafe-ecosystem](https://github.com/affonsoelias/delsafe-ecosystem)**.
 
 ---
 
@@ -100,7 +100,7 @@ chmod +x build.sh && ./build.sh
 Save as `hello.dels`:
 
 ```delsafe
-module main;
+module hello;
 
 [derive(Debug, JSON, Clone, Equals)]
 type
@@ -117,30 +117,35 @@ end UpdateUser;
 
 program Main;
 var
-    user: User;
-    clone: User;
+    currentUser: User;
+    userCopy: User;
 begin
-    user := User(1, "Alice", true);
-    PrintLn("Debug: %s", user.ToString());
-    PrintLn("JSON:  %s", user.ToJSON());
+    currentUser := User(1, "Alice", true);
+    PrintLn("Debug: %s", currentUser.ToString());
+    PrintLn("JSON:  %s", currentUser.ToJSON());
 
-    UpdateUser(mut borrow user, "Bob");
-    clone := user.Clone();
+    UpdateUser(mut borrow currentUser, "Bob");
+    userCopy := currentUser.Clone();
 
-    if user.Equals(borrow clone) then
+    if currentUser.Equals(borrow userCopy) then
         PrintLn("User successfully updated and cloned!");
     end if;
-end main.
+end hello.
 ```
 
 ### Compiling and Running
 
 ```bash
+# Fast syntax, type, and borrow check without native codegen/linking
+./bin/delsafec check hello.dels
+
 # Compile and run a standalone file with the Free Pascal backend (default)
-./bin/delsafec hello.dels --run
+./bin/delsafec hello.dels -o bin/hello && ./bin/hello
+# Or compile & run with live reload (pass --once for a single execution)
+./bin/delsafec watch run hello.dels --once
 
 # Compile and run a standalone file with the GCC C99 backend (high optimization)
-./bin/delsafec hello.dels --run --target=c
+./bin/delsafec hello.dels --target=c -o bin/hello_c && ./bin/hello_c
 
 # Inside a project directory (with delsafe.json):
 ./bin/delsafec run
@@ -169,19 +174,21 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the B
 | Command | Description |
 | :--- | :--- |
 | `delsafec build` | Build the current project based on `delsafe.json` (`--debug` / `-g` for DWARF + `.dels` `#line`, `--os` / `--arch` / `--target-triple` / `--static` for cross-compilation) |
-| `delsafec run [file.dels]` | Compile and execute immediately (warns and skips execution on foreign cross-compiled binaries) |
-| `delsafec test [filter]` | Run language, compile-fail, freestanding, differential (`--diff`), and C99 sanitizer (`--sanitize=address\|undefined\|all`) tests |
+| `delsafec run [-p <member>]` | Compile and execute the current project binary (warns and skips execution on foreign cross-compiled binaries) |
+| `delsafec check [file\|dir]` | Instant lexer, parser, type, borrow, and optional `--verify` check without native codegen or linking |
+| `delsafec watch <mode> [target]` | Watch `.dels` and `delsafe.json` files and re-run `check`, `run`, `test`, or `build` on save (`--interval=ms`, `--once`) |
+| `delsafec test [filter]` | Run language, compile-fail, freestanding, differential (`--diff`), cached (`--no-cache`), coverage (`--coverage`, `--coverage-lcov`, `--coverage-json`), and C99 sanitizer (`--sanitize=address\|undefined\|all`) tests |
 | `delsafec fuzz <file>` | Build and run C99 fuzz harness via Clang `libFuzzer` or deterministic `--replay` under sanitizers |
 | `delsafec bench [filter]` | Run benchmark harness with multi-backend comparison |
 | `delsafec profile <file>` | Execution profiler and runtime memory leak audit (`--runs=N`, `--json`) |
 | `delsafec verify <file>` | Formally prove `contract require`/`ensure` and bounds via external Z3 / cvc5 SMT solver (`--solver=`, `--emit-smt`) |
-| `delsafec lint [path]` | Static linter (`L001`–`L007`, `--ptr-style=both\|intrinsic\|cast`, `--fix`, `--json`) |
-| `delsafec fix [file]` | Automatically apply compiler `MachineApplicable` diagnostics/edits (`--dry-run` to preview) |
+| `delsafec lint [path]` | Static linter (`L001`–`L008`, `--ptr-style=both\|intrinsic\|cast`, `--fix`, `--json`) |
+| `delsafec fix [file\|dir]` | Automatically apply `MachineApplicable` fixes (`E0381`, `borrow`/`mut borrow`, `std/` auto-imports, Phase 89 migrations; `--dry-run` to preview) |
 | `delsafec doc [path]` | Generate HTML and Markdown documentation |
 | `delsafec emit pascal --unit` | Emit clean Free Pascal unit (add `--lpk` for Lazarus package, `--pascal-helpers` for UFCS helpers, `--freestanding` for bare-metal) |
 | `delsafec emit c --unit --freestanding` | Emit zero-libc bare-metal C99 `.h`/`.c` unit pair (Clang/GCC `-masm=intel`) |
 | `delsafec emit-header <file>` | Generate C header (`.h`) for C/C++ FFI |
-| `delsafec bindgen <file>` | Auto-generate DelSafe FFI bindings (`.dels`) from a C `.h` header (`clang` AST) or Pascal `.pas` unit (`--pascal`) |
+| `delsafec bindgen <file>` | Auto-generate DelSafe FFI bindings (`.dels`) from a C `.h` header (`clang` AST, `#define` expressions, enums, `extern c` callbacks, `--safe-wrapper`) or Pascal `.pas` unit (`--pascal`) |
 | `delsafec lsp` | Launch Language Server Protocol engine (diagnostics, code actions, references, inlay hints, signature help, semantic tokens, workspace/document symbols, go-to-definition) |
 | `delsafec --explain <E0xxx\|list>` | Print detailed compiler error explanations and fix guidance |
 | `delsafec channel [stable\|nightly]` | View or switch the active release channel (`~/.delsafe/config.json`) |
@@ -191,7 +198,7 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the B
 | `delsafec pkg add <pkg>` | Install dependency from remote `delsafe-ecosystem` registry (`--registry=`), Git, or local path and lock `sha256` digest |
 | `delsafec pkg publish` | Validate (`delsafe.json`, Git tag, `--check-only`, `test --target=all`) and publish via `delsafe-ecosystem` PR or `--local` registry |
 | `delsafec pkg add-sys <lib>` | Resolve/install native C library (`pkg-config`, MSYS2 `pacman`, or `--vcpkg --manifest --vcpkg-triplet=<t>`) |
-| `delsafec --doctor` | Diagnose host, cross, and optional SMT verification toolchains (`FPC`, `GCC`, `Clang`, `Pas2JS`, `vcpkg`, `zig cc`, `clang+lld`, `docker`, `Z3`, `cvc5`) |
+| `delsafec doctor` / `--doctor` | Diagnose host, cross, optional SMT (`Z3`/`cvc5`), and Windows PE32/PE32+ transitive DLL health (`--check-dlls[=<file>]`) |
 
 ---
 

@@ -114,9 +114,15 @@ To run it:
 ./bin/my_first_app.exe
 ```
 
-To compile and run immediately in one command:
+To validate instantly without generating binaries:
 ```bash
-./bin/delsafec my_first_app.dels --run
+./bin/delsafec check my_first_app.dels
+```
+
+To compile and run immediately in one command (or watch for changes on save):
+```bash
+./bin/delsafec watch run my_first_app.dels --once
+./bin/delsafec watch run my_first_app.dels
 ```
 
 To compile using the **C99 Backend** (via GCC) — optionally adding `--debug` for DWARF `.dels` source maps:
@@ -136,12 +142,15 @@ For real-world projects with dependencies, tests, and multiple files, use `delsa
 delsafec new my_project
 cd my_project
 
-# 2. Compile and run immediately
+# 2. Check fast, watch on save, or compile and run immediately
+delsafec check
+delsafec watch run
 delsafec run
 
-# 3. Run unit tests across FPC and C99 (or verify dual-backend parity)
+# 3. Run unit tests across FPC and C99 (differential parity, cache, and coverage)
 delsafec test --target=all
 delsafec test --diff
+delsafec test --coverage
 
 # 4. Scaffold a structured library unit package or check/publish
 delsafec new my_lib --lib --license=MIT

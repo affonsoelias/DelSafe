@@ -60,10 +60,10 @@ The compiler is written in clean Object Pascal (`{$mode objfpc}{$H+}`) with zero
 | :--- | :--- |
 | `uDelSafeEmitterPascal.pas` | Translates the lowered AST into clean Object Pascal (`.pas` programs or `--unit` / `--freestanding` / BlaiseVue units, including `bitpacked record`). |
 | `uDelSafeEmitterC.pas` | Translates the lowered AST into portable C99 (`.c` hosted, `--freestanding` `.h`/`.c`, WASM, `DELSAFE_BITPACKED`, sanitizers, and `#line` debug info). |
-| `uDelSafeHeaderGen.pas` | Generates ANSI C/C++ `.h` headers (`emit-header`) for `export cdecl`/`stdcall` libraries with portable ABI macros (`DELSAFE_API`, `DELSAFE_BITPACKED`). |
-| `uDelSafeToolchain.pas` | Invokes external compilers (`fpc`, `gcc`, `clang`, `pas2js`, `zig cc`, `ld.lld`, `docker`), resolves `pkg-config`/`vcpkg`/`.lpk`, and runs `--doctor`. |
+| `uDelSafeHeaderGen.pas` | Generates ANSI C/C++ `.h` headers (`emit-header`) for `export extern c`/`export stdcall` libraries with portable ABI macros (`DELSAFE_API`, `DELSAFE_BITPACKED`). |
+| `uDelSafeToolchain.pas` | Invokes external compilers (`fpc`, `gcc`, `clang`, `pas2js`, `zig cc`, `ld.lld`, `docker`), locates `gcov`/`llvm-cov`, runs pure-Pascal PE32/PE32+ transitive DLL diagnostics, resolves `pkg-config`/`vcpkg`/`.lpk`, and runs `--doctor`. |
 | `uDelSafeConfig.pas` | Reads/writes global (`~/.delsafe/config.json`) and project (`delsafe.json`) settings (`delsafec config`, release channels, toolchain overrides). |
-| `uDelSafeIncremental.pas` | Caches SHA-256 hashes of `.dels` dependencies and build flags in `.delsafe/cache/build/` to skip unchanged recompilations. |
+| `uDelSafeIncremental.pas` | Caches SHA-256 digests, compiler stamps, and flag fingerprints for both `delsafec build` (`.delsafe/cache/build/`) and `delsafec test` (`.delsafe/cache/tests/`). |
 
 ### Stage D: Tooling & Ecosystem (12 units)
 
@@ -74,7 +74,7 @@ The compiler is written in clean Object Pascal (`{$mode objfpc}{$H+}`) with zero
 | `uDelSafeRegistry.pas` | Handles `delsafe-ecosystem` search, SHA-256 package verification, publishing (`pkg publish`), and security auditing (`pkg audit`). |
 | `uDelSafeBindgen.pas` | Reads C `.h` headers (via Clang AST JSON) or Free Pascal `.pas` units to auto-generate typed `.dels` FFI bindings (`delsafec bindgen`). |
 | `uDelSafeFormatter.pas` | Canonical code formatter (`delsafec fmt`) normalizing indentation, casing, spacing, and typed closers (`end if;`). |
-| `uDelSafeLinter.pas` | Static analyzer (`delsafec lint`, rules `L001`–`L007`, `--fix`) catching style/clarity issues like unused imports or pointer conversion style. |
+| `uDelSafeLinter.pas` | Static analyzer (`delsafec lint`, rules `L001`–`L008`, `--fix`) catching style/clarity issues like unused imports, pointer style, or mixed logical precedence. |
 | `uDelSafeVerify.pas` | Optional formal SMT contract verifier (`delsafec verify` / `--verify`) exporting pure/bounded contracts & subranges to Z3 / cvc5. |
 | `uDelSafeDoc.pas` | Extracts `///` doc comments and contracts into static HTML + Markdown docs and runs embedded doctests (`delsafec doc --test`). |
 | `uDelSafeFuzzer.pas` | Compiles Clang `libFuzzer` targets or `--replay` harnesses with ASan/UBSan (`delsafec fuzz`). |

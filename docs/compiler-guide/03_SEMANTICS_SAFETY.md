@@ -14,7 +14,7 @@
 ## 2. `uDelSafeTypeChecker.pas` — Static Rules & Generics
 `TDelSafeTypeChecker.CheckModule` runs in clear sub-passes:
 1. **Register Types & Constants:** Validates `distinct type`, `union` POD-only fields, and `packed record` typed bitfields (`E0967`: requires `packed record`, checks base type capacities `1..61` / `64`, verifies byte alignment before mixed fields and multiple-of-8 total bits, forbids `@`/`OffsetOf`/`mut borrow`).
-2. **Normalize & Register Signatures:** Resolves aliases and validates `export cdecl`/`extern c` FFI boundaries (`E0960` rejects managed types like `map[...]` or `Task<T>` across C boundaries).
+2. **Normalize & Register Signatures:** Resolves aliases, enforces case-insensitive identifier uniqueness (`E0428`) for Free Pascal parity, and validates `export extern c`/`extern c` FFI boundaries (`E0960` rejects managed types like `map[...]` or `Task<T>` across C boundaries).
 3. **Check Bodies & Statements (`CheckStmt`, `CheckExpr`):**
    - **Definite Initialization (`E0381`):** Tracks uninitialized local `var`s across `if`/`else`/`match`/loops so every variable is assigned before first read.
    - **Intervals & Static Contracts (`E0133`):** Narrowed integer intervals verify `subrange` bounds and `contract require` clauses at compile time whenever provable statically.

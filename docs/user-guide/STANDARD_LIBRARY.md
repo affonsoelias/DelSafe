@@ -99,6 +99,10 @@ Import any standard library module using `import <Module>;` (for example, `impor
 - **Types:** `Rng { s0, s1, s2, s3: UInt64; }` (SplitMix64 seeding + Xoshiro256** generator)
 - **Routines:** `FromSeed(seed: UInt64)`, `FromSystemEntropy()`, `NextUInt64`, `NextUInt32`, `NextIntRange(min_val, max_val)`, `NextFloat` (`[0.0, 1.0)`), `NextFloatRange(min_val, max_val)`, `NextBool`, `NextChance(probability)`, `FillBytes(mut borrow r, mut borrow buf)`, `Shuffle<T>(mut borrow r, mut borrow items)`
 
+### `Signal` (`std/signal.dels`)
+- **Constants:** `SIG_INT: Int32 = 2`, `SIG_TERM: Int32 = 15`
+- **Routines:** `InstallShutdownHook() return Bool`, `ShutdownRequested() return Bool`, `LastShutdownSignal() return Int32`, `ResetShutdownFlag()`, `TriggerShutdown(code: Int32)` (portable `SIGINT`/`SIGTERM` graceful shutdown hooks across Windows and POSIX)
+
 ### `Url` (`std/url.dels`)
 - **Types:** `UrlError = enum EmptyInput, InvalidScheme, InvalidPort, InvalidPercentEncoding, InvalidHost end enum;`, `QueryParam { key, param_val: String; }`, `ParsedUrl { scheme, userinfo, host: String; port: Int32; path, query, fragment: String; }`
 - **Encoding & Query Strings:** `PercentEncode`, `PercentDecode`, `FormEncode`, `FormDecode`, `ParseQuery`, `BuildQuery`, `QueryGet`, `QueryGetAll`, `QuerySet`, `QueryAppend`
@@ -110,6 +114,7 @@ Import any standard library module using `import <Module>;` (for example, `impor
 ### `Net` (`std/net.dels`) & `HTTP` (`std/http.dels`)
 - **`Net` Types:** `Socket`, `HttpRequest`, `HttpResponse`, `NetError`
 - **`Net` Routines:** `NewSocket`, `Connect`, `SendData`, `CloseSocket`, `SocketListenServer`, `SocketAcceptClient`, `SocketConnectClient`, `SocketSendString`, `SocketRecvString`, `SocketCloseHandle`, `SocketSetTimeoutMs`, `SocketGetPeerIP`, `SocketSendRawHex`, `SocketRecvRawHex`, `BuildHttpRequest`, `BuildHttpResponse`, `ParseHttpRequest`, `ParseHttpResponse`, plus `Result`-returning `Listen`, `Accept`, `ConnectTo`, `SendBytes`, `RecvBytes`, `SendText`, `RecvText` (`Result<..., NetError>`)
+- **`Net` Readiness Polling & Non-Blocking I/O:** Constants `POLL_READ = 1`, `POLL_WRITE = 2`, `POLL_ERR = 4`; routines `SocketSetNonBlockingMode(borrow s: Socket; non_blocking: Bool) return Bool`, `SocketPollReady(borrow s: Socket; events: Int32; timeout_ms: Int32) return Int32`, `SocketPollFds(borrow fds: array of Int32; borrow events: array of Int32; timeout_ms: Int32) return array of Int32`
 - **`HTTP` Server & Local Types/Routines:** `Client`, `Server`, `NewClient`, `Get`, `Post`, `NewServer`, `AcceptRequest`, `SendResponse`, `StopServer`
 - **`HTTP` Outbound HTTPS Client (`libcurl` FFI, default-on TLS verification):**
   - **Types:** `HttpHeader { name, hdr_val: String }`, `HttpsOptions { timeout_ms, connect_timeout_ms: Int32; verify_tls, follow_redirects: Bool; ca_bundle_path, no_proxy, user_agent: String; max_response_bytes: Int32; headers: array of HttpHeader; }`, `HttpsResponse { status_code: UInt32; content_type, body, headers_raw, effective_url: String; }`

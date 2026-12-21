@@ -59,7 +59,7 @@ chmod +x build.sh && ./build.sh
 ## 4. Recipe 3: Adding a New Linter Rule
 
 1. Open `compiler/src/uDelSafeLinter.pas`.
-2. Add your rule ID (for example `L008` and a kebab-case alias like `unused-foo`) following the existing `L001`–`L007` pattern, respecting `@allow(...)` suppressions.
+2. Add your rule ID (for example `L009` and a kebab-case alias like `unused-foo`) following the existing `L001`–`L008` pattern, respecting `@allow(...)` suppressions.
 3. Add a test case under `tests/tooling/` or run `.\bin\delsafec.exe lint` against a sample file, plus `.\build.ps1` to confirm zero regressions.
 
 ---

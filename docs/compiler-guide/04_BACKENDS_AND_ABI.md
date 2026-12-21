@@ -25,15 +25,15 @@ Emits self-contained, portable C99 (or `.h`/`.c` unit pairs with `--freestanding
 ## 3. `uDelSafeHeaderGen.pas` — C/C++ FFI Headers (`delsafec emit-header`)
 When you compile a library (`--lib` or `delsafec emit-header`), `TDelSafeHeaderGenerator` outputs an ANSI C/C++ header wrapped in `extern "C"`:
 - Portable macros (`DELSAFE_API`, `DELSAFE_STDCALL`, `DELSAFE_PACKED`, `DELSAFE_BITPACKED`, `DELSAFE_ALIGNED(n)`, `DELSAFE_NORETURN`).
-- Exported literal `#define` constants, `struct`/`union` (with bitfields), `enum`, `DelSafeSpan_*`, `cfn` callback typedefs, and `export cdecl`/`stdcall` function prototypes.
+- Exported literal `#define` constants, `struct`/`union` (with bitfields), `enum`, `DelSafeSpan_*`, `cfn` callback typedefs, and `export extern c`/`export stdcall` function prototypes.
 - Keeps Tier 1 (C-ABI), Tier 2 (Freestanding), and Tier 3 (Pascal Unit) ABIs completely isolated from compiler-internal types (`E0960`). See [ABI & Stability Policy](../technical/ABI_AND_STABILITY.md).
 
 ---
 
 ## 4. `uDelSafeToolchain.pas`, `uDelSafeConfig.pas` & `uDelSafeIncremental.pas`
-- **`uDelSafeToolchain.pas`:** Discovers host and cross-compilation compilers (`fpc`, `gcc`, `clang`, `pas2js`, `zig cc`, `ld.lld`, `docker`), integrates MSYS2 `pacman`, `pkg-config`, `vcpkg` (`--vcpkg-triplet`), and Free Pascal `.lpk`/`fppkg`/Boss packages, copies transitive Windows DLLs (`--bundle-dlls`), and powers `delsafec --doctor`.
+- **`uDelSafeToolchain.pas`:** Discovers host and cross-compilation compilers (`fpc`, `gcc`, `clang`, `pas2js`, `zig cc`, `ld.lld`, `docker`) and `gcov`/`llvm-cov`, integrates MSYS2 `pacman`, `pkg-config`, `vcpkg` (`--vcpkg-triplet`), and Free Pascal `.lpk`/`fppkg`/Boss packages, copies transitive Windows DLLs (`--bundle-dlls`), inspects PE32/PE32+ import tables natively in pure Pascal (`ReadPEImportedDlls`, reporting `STATUS_DLL_NOT_FOUND` chains and version mismatches), and powers `delsafec --doctor [--check-dlls[=<file>]]`.
 - **`uDelSafeConfig.pas`:** Manages persistent user configuration in `~/.delsafe/config.json` and project-level `"toolchain"` overrides in `delsafe.json` (`delsafec config`, `delsafec channel`), respecting precedence: environment variables > nearest `delsafe.json` > workspace `delsafe.json` > `~/.delsafe/config.json` > auto-detection.
-- **`uDelSafeIncremental.pas`:** Computes SHA-256 digests over source imports, `std/` dependencies, and compiler flags so `delsafec build` skips unchanged steps while invalidating cleanly when flags or dependencies change.
+- **`uDelSafeIncremental.pas`:** Tracks SHA-256 digests, compiler binary stamps (`GetCurrentCompilerStamp`), and `flags_fingerprint` values for both `delsafec build` (`.delsafe/cache/build/`) and isolated per-target `delsafec test` binaries (`.delsafe/cache/tests/`, bypassable via `--no-cache`).
 
 ---
 

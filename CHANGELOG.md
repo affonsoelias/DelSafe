@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Developer Experience & Zero-Syntax Tooling (Phase 88 — `88.1`–`88.7`)**:
+  - **Instant Check Mode (`delsafec check [file|dir]`)**: Runs lexer, parser, type checker, borrow checker, and optional `--verify` proofs without native codegen/linking, with millisecond timing and workspace `-p`/`--workspace` support.
+  - **Live File Watcher (`delsafec watch [check|run|test|build]`)**: Cross-platform recursive `.dels` + `delsafe.json` polling (`--interval=<ms>`, `--once`, `--max-runs=<N>`, `--watch-dir=<dir>`, `--clear`) with inherited stdio execution.
+  - **Enhanced `delsafec bindgen`**: Added backslash-continued `#define` parsing, a full C integer constant-expression evaluator (two-pass `#define` ↔ `enum` cross-referencing), Clang AST `enum` evaluation, attribute-tolerant function-pointer `typedef`s emitting canonical `extern c`, and optional `--safe-wrapper` scaffolding (`CStr` ↔ `String`, nullable pointers → `Option<^T>`/`Option<Pointer>`).
+  - **Recursive Windows PE32/PE32+ DLL Diagnostics**: Added pure-Pascal `ReadPEImportedDlls` (zero subprocess spawns, `objdump`/`llvm-objdump` fallback), version-mismatch hints (e.g., `libcrypto`/`libssl` `pacman -Syu`), automatic `STATUS_DLL_NOT_FOUND` (`-1073741515`) diagnostics on `run`/`test`, and `delsafec doctor --check-dlls[=<file>]`.
+  - **Expanded LSP Quick-Fixes & Multi-File `delsafec fix`**: Promoted `E0381` (`:= Default(...)`) to `MachineApplicable` with signature-safe filtering, added `E0382` `borrow` insertion, `E0384` `borrow` → `mut borrow` (fixing identifier extraction), `E0308` `CStrToString`/`StringAsCStr`, auto-imports across all 23 `std/` modules, Phase 89 migration quick-fixes (`pub`, `priv`, `@derive`, `match ... with`, `when`, `cdecl`, `export cdecl`, `: Type`), LSP `CodeAction.diagnostics` binding, directory mode, and 8-pass convergence.
+  - **Incremental Multi-Module Build & Test Cache**: Added `GetCurrentCompilerStamp`, `flags_fingerprint`, fast size+mtime+SHA-256 checks (`AreCachedFilesUnchanged`), isolated per-target test caches under `.delsafe/cache/tests/` (`PASS (cached, X ms)` / `--no-cache` / `--force`), and cleanup of test/coverage caches in `delsafec clean`.
+  - **Test Coverage Reporting (`delsafec test --coverage`)**: Instrumented C99 test builds with `--coverage` + `#line` directives (`gcov` / `llvm-cov`), printing aligned `.dels` line coverage tables and exporting locale-independent `--coverage-lcov=<file>` and `--coverage-json=<file>`.
+- **Linter Rule `L008` & Case-Insensitive Collision Diagnostic `E0428` (Phase 89A)**:
+  - Added `L008` (`mixed-logical-precedence`) warning on unparenthesized mixes of `and` with `or` / `xor` (suppressible via `@allow(mixed-logical-precedence)` / `@allow(L008)`).
+  - Added `E0428` catching case-only identifier collisions across scopes, records, and `program Main;` blocks for Free Pascal parity (`delsafec --explain E0428`).
+- **Standard Library Shutdown Hooks & Socket Readiness Polling (Phase 86)**:
+  - Added `std/signal.dels` (`SIG_INT`, `SIG_TERM`, `InstallShutdownHook`, `ShutdownRequested`, `LastShutdownSignal`, `ResetShutdownFlag`, `TriggerShutdown`).
+  - Added readiness polling and non-blocking mode to `std/net.dels` (`POLL_READ`, `POLL_WRITE`, `POLL_ERR`, `SocketSetNonBlockingMode`, `SocketPollReady`, `SocketPollFds`).
+
+### Changed
+- **Canonical Syntax Standardization (Phase 89 — Breaking for Pre-89 Code)**:
+  - **Operators (`89.1`):** Separated `&` and `|` as pure integer bitwise operators above comparisons (rejecting `Bool` operands with `E0308` and rejecting `&&`/`||` with didactic lexer errors); kept `and` > `or`/`xor` > `implies`.
+  - **Lambdas & Function Types (`89.3`, `89.5`):** Standardized on `return Type` (rejecting `: Type`) and mandatory `is` before block lambda bodies (`fn(...) [return Type] is [var ...] begin ... end fn`); kept `=>` for single-expression lambdas.
+  - **Attributes & Visibility (`89.4`, `89.8`):** Standardized on `[derive(...)]` (rejecting `@derive(...)`) and `public`/`private` (rejecting `pub`/`priv`).
+  - **C-ABI & `match` (`89.6`, `89.7`):** Unified C-ABI declarations, function pointers, callbacks, and exports on `extern c` (retiring `cdecl`). Standardized Delphi-style `match expr do`, `:` arm separator (removing `=>` from `match`), `if` guards (removing `when`), explicit `Some(let v)`/`Ok(let v)` bindings, `;`-only terminators in `match` expressions, and removed `match ... with` and optional `begin ... end;` arm blocks.
+  - **Migration Helper:** Run `delsafec fix <dir> --dry-run` (then `delsafec fix <dir>`) to auto-migrate most obsolete syntax automatically.
+
+### Fixed
+- **Kernel Safira & Zephyr v0.2–v0.6 Dogfooding Fixes (Phase 86)**:
+  - Fixed `fn` local function-pointer variable vs. lambda lookahead, `Default(array[N] of T)` parsing, C99 `DelSafeCFn_*` header redefinition warnings, FPC `@align(>16)` global `.bss` warning, freestanding Pascal `Span<T>`/`SubSpan` semicolons and cross-unit `TDelSafeSpan_<T>` sharing, and freestanding C99 `DELSAFE_BITPACKED` emission in `.h` headers.
+  - Fixed C99 dynamic-array Copy-on-Write aliasing, `try return Fn(); except` control flow, `Result<Option<T>, E>` `Ok(None)`, `delsafec test --target=all` exit codes, cross-platform `BaseUnix`/`Unix` socket units on Linux/macOS, and `match` shorthand call lookahead.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

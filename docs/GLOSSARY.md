@@ -119,8 +119,8 @@ When you write one generic helper like `Sort<T>(...)` or `Filter<T>(...)`, the c
 ### ABI (Application Binary Interface) & Tiers 1–3
 While syntax is how code looks to *humans*, **ABI** is the binary contract in memory (byte sizes, struct alignment, CPU registers) so compiled DelSafe functions can talk directly to C libraries (`Tier 1: C-ABI`), bare-metal kernels (`Tier 2: Freestanding`), and Free Pascal/Lazarus units (`Tier 3: Pascal Unit`). See [ABI & Stability Policy](technical/ABI_AND_STABILITY.md).
 
-### Calling Conventions (`cdecl`, `stdcall`)
-Low-level rules deciding how function arguments and return values travel through CPU registers/stack. Marking a function `export cdecl` makes it directly callable from C, Python `ctypes`, Rust, or OS bootloaders.
+### Calling Conventions (`extern c`, `stdcall`)
+Low-level rules deciding how function arguments and return values travel through CPU registers/stack. Marking a function `export extern c` makes it directly callable from C, Python `ctypes`, Rust, or OS bootloaders (emitting the standard C `cdecl` ABI under the hood).
 
 ### FFI (Foreign Function Interface)
 Calling code written in another language without rewriting it — `import c`, `extern c`, `import pascal`, and `delsafec bindgen` (which auto-generates DelSafe bindings from `.h` headers or `.pas` units).
