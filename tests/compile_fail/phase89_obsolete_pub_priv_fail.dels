@@ -1,0 +1,15 @@
+// expect-error: public
+module phase89_obsolete_pub_priv_fail;
+
+type
+    Item = record
+        pub id: Int32;
+    end record;
+
+program Main;
+var
+    it: Item;
+begin
+    it := Item(1);
+    PrintLn("%d", it.id);
+end phase89_obsolete_pub_priv_fail.

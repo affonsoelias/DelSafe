@@ -8466,7 +8466,7 @@ begin
         if Rec.Fields.Count = 0 then
           Error('E0308', Format('Union "%s" must declare at least one field', [Rec.Name]), Rec.Line, Rec.Col);
         if Rec.Derives.Count > 0 then
-          Error('E0308', Format('"@derive" is not supported on union "%s"', [Rec.Name]), Rec.Line, Rec.Col);
+          Error('E0308', Format('"[derive]" is not supported on union "%s"', [Rec.Name]), Rec.Line, Rec.Col);
         for J := 0 to Rec.Fields.Count - 1 do
           if not IsUnionPodType(TASTRecordField(Rec.Fields[J]).TypeName) then
             Error('E0308', Format('Union "%s" field "%s" has non-POD/managed type "%s"',

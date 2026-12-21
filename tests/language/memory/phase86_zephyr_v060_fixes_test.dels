@@ -31,7 +31,7 @@ begin
     return Err("missing scope");
 end TryApiKey;
 
-function RunHandler(f: function(String): String; borrow arg: String) return String is
+function RunHandler(f: function(String) return String; borrow arg: String) return String is
 begin
     return f(arg);
 end RunHandler;
@@ -41,7 +41,7 @@ var
     lam_ok, lam_err, lam_key_err: String;
 begin
     // 1. Block lambda with local var Result<MiniUser, String>, ar.value, Contains(ak_r.error, ...), and record with
-    lam_ok := RunHandler(fn(tok: String): String is
+    lam_ok := RunHandler(fn(tok: String) return String is
     var
         ar: Result<MiniUser, String>;
         updated: MiniUser;
@@ -58,7 +58,7 @@ begin
     end fn, "ok");
     Assert(lam_ok = "ALLOW:u1:super", "block lambda Result<T, E> .value + record with failed");
 
-    lam_err := RunHandler(fn(tok: String): String is
+    lam_err := RunHandler(fn(tok: String) return String is
     var
         ar: Result<MiniUser, String>;
     begin
@@ -70,7 +70,7 @@ begin
     end fn, "bad");
     Assert(lam_err = "ERR:invalid token", "block lambda Result error branch failed");
 
-    lam_key_err := RunHandler(fn(k: String): String is
+    lam_key_err := RunHandler(fn(k: String) return String is
     var
         ak_r: Result<String, String>;
     begin

@@ -78,6 +78,7 @@ type
     function Check(Kind: TTokenKind): Boolean;
     function Match(Kind: TTokenKind): Boolean;
     function Expect(Kind: TTokenKind; const Msg: string = ''): TToken;
+    procedure CheckObsoleteVisibilityModifier;
     function SaveParserState: TParserState;
     procedure RestoreParserState(const AState: TParserState);
 
@@ -164,6 +165,20 @@ procedure TDelSafeParser.Advance;
 begin
   FCurTok := FPeekTok;
   FPeekTok := FLexer.NextToken;
+end;
+
+procedure TDelSafeParser.CheckObsoleteVisibilityModifier;
+begin
+  if Check(tokIdentifier) and
+     (FPeekTok.Kind in [tokFunction, tokProcedure, tokConst, tokType, tokVar, tokLet,
+                        tokTrait, tokExtern, tokExport, tokAsync, tokCdecl,
+                        tokIdentifier, tokLParen, tokLBracket, tokAt]) then
+  begin
+    if SameText(FCurTok.Value, 'pub') then
+      raise EDelSafeParserError.Create('Keyword "pub" is no longer supported; use "public" instead', FCurTok.Line, FCurTok.Col);
+    if SameText(FCurTok.Value, 'priv') then
+      raise EDelSafeParserError.Create('Keyword "priv" is no longer supported; use "private" instead', FCurTok.Line, FCurTok.Col);
+  end;
 end;
 
 function TDelSafeParser.SaveParserState: TParserState;
@@ -291,8 +306,9 @@ begin
       Expect(tokLParen, 'Expected "(" after "function" in C-ABI function pointer type');
       ParamsStr := ParseFnTypeParamList;
       Expect(tokRParen, 'Expected ")" to close C-ABI function pointer parameters');
-      if (not Match(tokReturn)) and (not Match(tokColon)) then
-        raise EDelSafeParserError.Create('Expected "return <Type>" or ": <Type>" in C-ABI function pointer type', FCurTok.Line, FCurTok.Col);
+      if Match(tokColon) then
+        raise EDelSafeParserError.Create('Expected "return <Type>" instead of ": <Type>" in C-ABI function pointer type', FCurTok.Line, FCurTok.Col);
+      Expect(tokReturn, 'Expected "return <Type>" in C-ABI function pointer type');
       RetT := ParseTypeRef();
       Result := 'cfn(' + ParamsStr + ') -> ' + RetT;
       Exit;
@@ -316,8 +332,9 @@ begin
     Expect(tokLParen, 'Expected "(" after "function" in function type');
     ParamsStr := ParseFnTypeParamList;
     Expect(tokRParen, 'Expected ")" to close function type parameters');
-    if (not Match(tokReturn)) and (not Match(tokColon)) then
-      raise EDelSafeParserError.Create('Expected "return <Type>" or ": <Type>" in function type', FCurTok.Line, FCurTok.Col);
+    if Match(tokColon) then
+      raise EDelSafeParserError.Create('Expected "return <Type>" instead of ": <Type>" in function type', FCurTok.Line, FCurTok.Col);
+    Expect(tokReturn, 'Expected "return <Type>" in function type');
     RetT := ParseTypeRef();
     Result := 'fn(' + ParamsStr + ') -> ' + RetT;
     Exit;
@@ -675,6 +692,7 @@ begin
     begin
       FHasVis := False;
       FIsPub := True;
+      CheckObsoleteVisibilityModifier;
       if Match(tokPub) then
       begin
         FHasVis := True;
@@ -888,6 +906,8 @@ begin
 
   if SameText(AttrId, 'derive') then
   begin
+    if not IsBracket then
+      raise EDelSafeParserError.Create('Use "[derive(...)]" instead of "@derive(...)" for type derivations', FCurTok.Line, FCurTok.Col);
     Expect(tokLParen, 'Expected "(" after derive');
     repeat
       DeriveItem := Expect(tokIdentifier, 'Expected trait name to derive (e.g., Debug, JSON, Clone, Equals)').Value;
@@ -1080,6 +1100,7 @@ begin
       ItemHasVis := SecHasVis;
       ItemIsPub := SecIsPub;
       MatchedItemVis := False;
+      CheckObsoleteVisibilityModifier;
       if (Check(tokPub) or Check(tokPriv)) and (FPeekTok.Kind in [tokIdentifier, tokLBracket, tokAt]) then
       begin
         if Match(tokPub) then
@@ -1248,6 +1269,7 @@ begin
 
       ItemHasVis := SecHasVis;
       ItemIsPub := SecIsPub;
+      CheckObsoleteVisibilityModifier;
       if (Check(tokPub) or Check(tokPriv)) and (FPeekTok.Kind in [tokIdentifier, tokLBracket, tokAt]) then
       begin
         if Match(tokPub) then
@@ -1553,6 +1575,7 @@ begin
     begin
       MHasVis := False;
       MIsPub := True;
+      CheckObsoleteVisibilityModifier;
       if Match(tokPub) then
       begin
         MHasVis := True;
@@ -1687,6 +1710,7 @@ begin
       ItemHasVis := SecHasVis;
       ItemIsPub := SecIsPub;
       MatchedItemVis := False;
+      CheckObsoleteVisibilityModifier;
       if (Check(tokPub) or Check(tokPriv)) and (FPeekTok.Kind in [tokIdentifier, tokLParen, tokLBracket, tokAt]) then
       begin
         if Match(tokPub) then
@@ -1838,6 +1862,7 @@ begin
   ExtAbi := 'c';
   ExportAbi := 'cdecl';
 
+  CheckObsoleteVisibilityModifier;
   while Check(tokAsync) or Check(tokExtern) or Check(tokExport) or Check(tokCdecl) or Check(tokPub) or Check(tokPriv) do
   begin
     if Match(tokPub) then
@@ -3070,7 +3095,9 @@ begin
       end;
       Expect(tokRParen, 'Expected ")" to close lambda parameters');
 
-      if Match(tokReturn) or Match(tokColon) then
+      if Match(tokColon) then
+        raise EDelSafeParserError.Create('Expected "return <Type>" instead of ": <Type>" for lambda return type', FCurTok.Line, FCurTok.Col);
+      if Match(tokReturn) then
         LambdaExpr.ReturnType := ParseTypeRef();
 
       if Match(tokFatArrow) then
@@ -3079,7 +3106,8 @@ begin
       end
       else
       begin
-        Match(tokIs);
+        if not Match(tokIs) then
+          raise EDelSafeParserError.Create('Expected "is" before block lambda body (or "=>" for expression lambda)', FCurTok.Line, FCurTok.Col);
         while Check(tokVar) or Check(tokLet) do
         begin
           LambdaVarStmt := TASTVarDeclStmt.Create(FCurTok.Line, FCurTok.Col);
@@ -3709,6 +3737,7 @@ begin
 
       while not Check(tokImplementation) and not Check(tokEOF) do
       begin
+        CheckObsoleteVisibilityModifier;
         while Check(tokLBracket) or Check(tokAt) or Check(tokPub) or Check(tokPriv) do
         begin
           if Match(tokPub) then
@@ -3717,9 +3746,10 @@ begin
             PendingAttrs.IsPublic := True;
           end
           else if Match(tokPriv) then
-            raise EDelSafeParserError.Create('Private declarations ("priv") must be in the "implementation" section, not "interface"', FCurTok.Line, FCurTok.Col)
+            raise EDelSafeParserError.Create('Private declarations ("private") must be in the "implementation" section, not "interface"', FCurTok.Line, FCurTok.Col)
           else
             ParseAttribute(PendingAttrs);
+          CheckObsoleteVisibilityModifier;
         end;
 
         if Check(tokConst) then
@@ -3790,6 +3820,7 @@ begin
 
       while not Check(tokInitialization) and not Check(tokFinalization) and not Check(tokEnd) and not Check(tokEOF) do
       begin
+        CheckObsoleteVisibilityModifier;
         while Check(tokLBracket) or Check(tokAt) or Check(tokPub) or Check(tokPriv) do
         begin
           if Match(tokPub) then
@@ -3804,6 +3835,7 @@ begin
           end
           else
             ParseAttribute(PendingAttrs);
+          CheckObsoleteVisibilityModifier;
         end;
 
         if Check(tokConst) then
@@ -3970,6 +4002,7 @@ begin
       // Executable module with "program Main;"
       while not Check(tokEOF) do
       begin
+        CheckObsoleteVisibilityModifier;
         while Check(tokLBracket) or Check(tokAt) or Check(tokPub) or Check(tokPriv) do
         begin
           if Match(tokPub) then
@@ -3986,6 +4019,7 @@ begin
           end
           else
             ParseAttribute(PendingAttrs);
+          CheckObsoleteVisibilityModifier;
         end;
 
         if Check(tokConst) then

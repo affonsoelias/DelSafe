@@ -16,7 +16,7 @@ begin
     fn(arg);
 end RunNamedFnPtr;
 
-function ApplyLambda(x: Int32; op: function(Int32): Int32) return Int32 is
+function ApplyLambda(x: Int32; op: function(Int32) return Int32) return Int32 is
 begin
     return op(x);
 end ApplyLambda;
@@ -37,8 +37,8 @@ begin
     Assert(gCallbackSum = 50, "Calling local cdecl variable named fn must execute callback");
 
     // 2. Real fn(...) lambdas (both => and begin ... end fn forms) must continue to parse and run cleanly
-    doubled := ApplyLambda(21, fn(v: Int32): Int32 => v * 2);
-    blocked := ApplyLambda(10, fn(v: Int32): Int32 is
+    doubled := ApplyLambda(21, fn(v: Int32) return Int32 => v * 2);
+    blocked := ApplyLambda(10, fn(v: Int32) return Int32 is
     begin
         return v + 5;
     end fn);

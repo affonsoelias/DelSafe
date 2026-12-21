@@ -831,19 +831,19 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
   - Separate `&` and `|` in `compiler/src/uDelSafeLexer.pas` / `uDelSafeTypeChecker.pas` as pure bitwise operators (emitting a didactic error suggesting `and`/`or` if used on `Bool`), preceded by non-breaking `delsafec lint` warnings for `&`/`|` on `Bool` and unparenthesized mixed `and`/`or`.
 - [x] **89.2 Case-Insensitive Identifier Collision Detection (Pascal Backend Parity)**:
   - Detect case-only identifier collisions in the same scope/module (e.g., variable `acc` alongside record/enum type `Acc`) during DelSafe semantic analysis (`compiler/src/uDelSafeSymbols.pas` / `uDelSafeTypeChecker.pas`) — or safely disambiguate emitted names in `compiler/src/uDelSafeEmitterPascal.pas` — so users get a clear DelSafe diagnostic instead of a late Free Pascal `Duplicate identifier` error.
-- [ ] **89.3 Canonical Lambda Syntax (`return Type` + Mandatory `is` for Block Bodies)**:
+- [x] **89.3 Canonical Lambda Syntax (`return Type` + Mandatory `is` for Block Bodies)**:
   - Standardize explicit lambda return annotations on `fn(...) return Type` (matching `function ... return Type` and keeping `:` exclusively for parameter/variable types), removing `fn(...): Type` with a didactic parser error (`Expected "return Type" instead of ": Type" for lambda return type`).
   - Require `is` before multi-statement block lambda bodies (`fn(...) [return Type] is [var ...] begin ... end fn`) to match `function` / `procedure` consistently, while single-expression lambdas keep `=>` (`fn(...) [return Type] => expr`); simplify `LookaheadIsLambda` in `compiler/src/uDelSafeParser.pas` and migrate remaining tests/docs/Zephyr lambdas.
-- [ ] **89.4 Canonical Derive Attribute (`[derive(...)]`, Remove `@derive(...)`)**:
+- [x] **89.4 Canonical Derive Attribute (`[derive(...)]`, Remove `@derive(...)`)**:
   - Standardize type derivations exclusively on `[derive(Debug, JSON, Clone, Equals)]` (reserving `@...` for compiler/ABI directives like `@packed`, `@align`, `@repr(C)`, `@must_use`), removing `@derive(...)` with a didactic parser error suggesting `[derive(...)]`.
-- [ ] **89.5 Canonical Function Type Return (`return Type`, Remove `: Type`)**:
+- [x] **89.5 Canonical Function Type Return (`return Type`, Remove `: Type`)**:
   - Enforce `return Type` on function type declarations (`type F = function(x: Int32) return Bool;`) and remove the alternate `: Type` return form so `function`, `type ... = function`, and `fn(...)` all follow one universal rule (`:` for variables/params/fields, `return` for return types).
 - [ ] **89.6 Canonical C-ABI Syntax (`extern c`, Retire `cdecl`)**:
   - Standardize C-ABI function pointer types (`type Op = extern c function(a: CInt; b: CInt) return CInt;`) and C-ABI callbacks/exports on `extern c`, deprecating/retiring legacy `cdecl` syntax with a clear migration across `std/http.dels`, FFI tests, and **Kernel Safira**.
 - [ ] **89.7 Canonical Delphi-Style `match` Syntax (`do`, `:`, `if`, `;`, `Some(let v)`)**:
   - Standardize `match` on: `match expr do`, Delphi-style `:` arm separator (removing `=>` from `match`, keeping `=>` exclusively for single-expression lambdas), optional `case` (still required for statement-arm `case let x if ...:`), `if` guards (removing `when`), explicit `Some(let v)` / `Ok(let v)` bindings (removing bare `Some(v)`), `;`-only arm terminators in `match` expressions (removing `,`), and removing `match ... with` and optional `begin ... end;` arm blocks.
   - Provide didactic parser errors and gradual migration across tests, docs, and **Zephyr**.
-- [ ] **89.8 Canonical Visibility Keywords (`public` / `private`, Remove `pub` / `priv`)**:
+- [x] **89.8 Canonical Visibility Keywords (`public` / `private`, Remove `pub` / `priv`)**:
   - Standardize visibility on full Pascal/Ada-style words `public` and `private`, removing abbreviated `pub` and `priv` aliases with didactic errors.
   - Preserve mandatory `interface` / `implementation` sections for all library units (where `interface` is public by default and `implementation` is private by default without redundant module-level keywords), using `public` and `private` specifically for `record` field encapsulation and `impl` methods (and optional local visibility in executable `program Main;` files).
 - [ ] **89.9 Phase 89 Documentation Refresh (`docs/course/` & `docs/user-guide/`)**:

@@ -1,0 +1,10 @@
+// expect-error: return
+module phase89_fn_type_colon_return_fail;
+
+type
+    Pred = function(Int32): Bool;
+
+program Main;
+begin
+    PrintLn("unreachable");
+end phase89_fn_type_colon_return_fail.

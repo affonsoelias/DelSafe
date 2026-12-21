@@ -71,7 +71,7 @@ begin
     return Bytes.AsBytes(borrow lb.buf);
 end BuildOwnedBytesFromBorrow;
 
-function ApplyFn(x: Int32; op: function(Int32): Int32) return Int32 is
+function ApplyFn(x: Int32; op: function(Int32) return Int32) return Int32 is
 begin
     return op(x);
 end ApplyFn;
@@ -139,7 +139,7 @@ begin
     Assert((Length(owned) = 2) and (owned[0] = 65) and (owned[1] = 66), "Owned array returned from Bytes.AsBytes(borrow ...) must work");
 
     // 7. Block lambda with var section before begin ... end fn
-    lamRes := ApplyFn(5, fn(x: Int32): Int32 is
+    lamRes := ApplyFn(5, fn(x: Int32) return Int32 is
     var
         acc: Int32 := 10;
         mult: Int32;

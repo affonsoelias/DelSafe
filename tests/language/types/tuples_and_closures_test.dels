@@ -3,7 +3,7 @@ module tuples_and_closures_test;
 type
     Coord = (Int32, Int32);
     IntTransform = function(Int32) return Int32;
-    IntPredicate = function(Int32): Bool;
+    IntPredicate = function(Int32) return Bool;
     IntSink = procedure(Int32);
 
     CallbackHolder = record
@@ -84,7 +84,7 @@ end MakeAdder;
 
 function MakeWeightedSum(weight: Int32, offset: Int32) return function(Int32) return Int32 is
 begin
-    return fn(v: Int32) return Int32
+    return fn(v: Int32) return Int32 is
     begin
         let scaled := v * weight;
         return scaled + offset;
@@ -169,7 +169,7 @@ begin
     Assert(holder.apply(9) = 18);
 
     RunSink(5, CheckPositiveSink);
-    RunSink(8, fn(v: Int32)
+    RunSink(8, fn(v: Int32) is
     begin
         Assert(v = 8);
         end fn);
@@ -180,7 +180,7 @@ begin
         Assert(FilterAndScale(4, fn(x) => x > 0, fn(x) => x + 10) = 14);
 
         // Multi-line block lambda
-        blockFn := fn(x: Int32) return Int32
+        blockFn := fn(x: Int32) return Int32 is
         begin
             let stepped := x + 10;
             return stepped * 2;

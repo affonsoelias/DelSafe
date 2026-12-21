@@ -1,0 +1,15 @@
+// expect-error: Expected "is"
+module phase89_lambda_block_missing_is_fail;
+
+function Apply(x: Int32; op: function(Int32) return Int32) return Int32 is
+begin
+    return op(x);
+end Apply;
+
+program Main;
+begin
+    PrintLn("%d", Apply(5, fn(v: Int32) return Int32
+    begin
+        return v + 1;
+    end fn));
+end phase89_lambda_block_missing_is_fail.

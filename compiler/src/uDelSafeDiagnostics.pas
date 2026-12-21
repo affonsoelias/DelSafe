@@ -1686,7 +1686,7 @@ begin
   else if (C = 'E0599') or (C = 'E0603') or (C = 'E0609') or (C = 'E0618') then
     Result :=
       C + ': Member, Method, Variant, Visibility, or Call Error' + LineEnding + LineEnding +
-      'The referenced method/field/enum variant does not exist on the target type, is `priv`, or the callee is not callable.'
+      'The referenced method/field/enum variant does not exist on the target type, is `private`, or the callee is not callable.'
   else if C = 'E0701' then
     Result :=
       'E0701: Pascal-Only FFI Used on Non-Pascal Target' + LineEnding + LineEnding +

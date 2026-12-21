@@ -424,8 +424,7 @@ begin
       begin
         // End top-level section before a new routine, program, or module section
         if (Length(BlockStack) = 0) and (
-             StartsWithWord(CodeOnly, 'pub') or StartsWithWord(CodeOnly, 'priv') or
-             StartsWithWord(CodeOnly, 'private') or
+             StartsWithWord(CodeOnly, 'public') or StartsWithWord(CodeOnly, 'private') or
              StartsWithWord(CodeOnly, 'function') or StartsWithWord(CodeOnly, 'procedure') or
              StartsWithWord(CodeOnly, 'async') or StartsWithWord(CodeOnly, 'extern') or
              StartsWithWord(CodeOnly, 'export') or StartsWithWord(CodeOnly, 'program') or

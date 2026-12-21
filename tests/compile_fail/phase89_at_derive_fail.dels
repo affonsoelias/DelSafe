@@ -1,0 +1,16 @@
+// expect-error: [derive(
+module phase89_at_derive_fail;
+
+@derive(Debug)
+type
+    Item = record
+        id: Int32;
+    end record;
+
+program Main;
+var
+    it: Item;
+begin
+    it := Item(1);
+    PrintLn("%d", it.id);
+end phase89_at_derive_fail.

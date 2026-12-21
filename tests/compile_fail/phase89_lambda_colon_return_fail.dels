@@ -1,0 +1,12 @@
+// expect-error: return
+module phase89_lambda_colon_return_fail;
+
+function Apply(x: Int32; op: function(Int32) return Int32) return Int32 is
+begin
+    return op(x);
+end Apply;
+
+program Main;
+begin
+    PrintLn("%d", Apply(5, fn(v: Int32): Int32 => v + 1));
+end phase89_lambda_colon_return_fail.

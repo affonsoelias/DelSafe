@@ -35,9 +35,9 @@ function HandleBindgen(const Opts: TBindgenOptions; out ErrMsg: string): Boolean
 implementation
 
 const
-  DELSAFE_KEYWORDS: array[0..66] of string = (
+  DELSAFE_KEYWORDS: array[0..65] of string = (
     'module', 'program', 'interface', 'implementation', 'initialization', 'finalization',
-    'import', 'as', 'pub', 'priv', 'private', 'extern', 'export', 'cdecl', 'pascal',
+    'import', 'as', 'public', 'private', 'extern', 'export', 'cdecl', 'pascal',
     'type', 'record', 'union', 'enum', 'trait', 'impl', 'array', 'of', 'set', 'map',
     'function', 'procedure', 'is', 'contract', 'require', 'ensure',
     'const', 'var', 'let',
