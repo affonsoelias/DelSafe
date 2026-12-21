@@ -1,9 +1,9 @@
 module cabi_fnptr_and_attrs_test;
 
 type
-    TUnaryOp = cdecl function(x: Int32) return Int32;
+    TUnaryOp = extern c function(x: Int32) return Int32;
     TNotify = extern c procedure(x: Int32);
-    TNoArgProc = cdecl procedure;
+    TNoArgProc = extern c procedure;
     THandlerSlot = packed record
         tag: UInt32;
         op: TUnaryOp;
@@ -13,23 +13,23 @@ type
 var
     gNotified: Int32 = 0;
 
-cdecl function AddTen(x: Int32) return Int32 is
+extern c function AddTen(x: Int32) return Int32 is
 begin
     return x + 10;
 end AddTen;
 
-cdecl function MulTwo(x: Int32) return Int32 is
+extern c function MulTwo(x: Int32) return Int32 is
 begin
     return x * 2;
 end MulTwo;
 
-cdecl procedure RecordNotify(x: Int32) is
+extern c procedure RecordNotify(x: Int32) is
 begin
     gNotified := gNotified + x;
 end RecordNotify;
 
 @naked
-cdecl procedure NakedStub is
+extern c procedure NakedStub is
 begin
     asm
         nop
@@ -38,7 +38,7 @@ begin
 end NakedStub;
 
 @noreturn
-cdecl procedure SpinForever is
+extern c procedure SpinForever is
 begin
     while true do
     end while;
@@ -56,9 +56,9 @@ var
     stubPtr: TNoArgProc;
     tableSum: Int32;
 begin
-    Assert(maybeCb = nil, "cdecl function pointer local must default-init to nil");
+    Assert(maybeCb = nil, "extern c function pointer local must default-init to nil");
     maybeCb := AddTen;
-    Assert(maybeCb <> nil, "assigned cdecl function pointer must not be nil");
+    Assert(maybeCb <> nil, "assigned extern c function pointer must not be nil");
     Assert(maybeCb(1) = 11, "direct fn value indirect call");
 
     op := AddTen;
@@ -68,13 +68,13 @@ begin
 
     slot := THandlerSlot(1, MulTwo, @RecordNotify);
     Assert(slot.tag = 1, "packed record tag mismatch");
-    Assert(slot.op(6) = 12, "packed record cdecl function pointer call failed");
+    Assert(slot.op(6) = 12, "packed record extern c function pointer call failed");
     slot.notify(30);
     Assert(gNotified = 30, "packed record extern c procedure callback failed");
 
     table := [AddTen, @MulTwo];
     tableSum := table[0](3) + table[1](4);
-    Assert(tableSum = 21, "array of cdecl function pointers failed");
+    Assert(tableSum = 21, "array of extern c function pointers failed");
 
     unsafe
         addr := op as USize;

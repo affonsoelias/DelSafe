@@ -173,13 +173,13 @@ begin
     Assert(not optNone.is_some);
 
     optSum := 0;
-    match optInt with
+    match optInt do
         case Some(let x):
             optSum += x;
         case None:
             optSum -= 1;
     end match;
-    match optNone with
+    match optNone do
         case Some(let z):
             optSum += z;
         case None:
@@ -200,7 +200,7 @@ begin
     resOk := ParsePort(8080);
     resErr := ParsePort(-5);
     errCount := 0;
-    match resOk with
+    match resOk do
         case Ok(let p):
             errCount += p;
         case Err(let errMsg):
@@ -208,7 +208,7 @@ begin
                 Inc(errCount);
             end if;
     end match;
-    match resErr with
+    match resErr do
         case Ok(let pIgnore):
             errCount += pIgnore;
         case Err(let msg):

@@ -2,7 +2,7 @@
 module cfn_non_cdecl_fail;
 
 type
-    TCDeclOp = cdecl function(x: Int32) return Int32;
+    TCDeclOp = extern c function(x: Int32) return Int32;
 
 function RegularFn(x: Int32) return Int32 is
 begin

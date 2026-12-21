@@ -1,0 +1,15 @@
+// expect-error: begin
+module phase89_match_begin_end_fail;
+
+program Main;
+var
+    x: Int32;
+begin
+    x := 1;
+    match x do
+        case 1: begin
+            PrintLn("one");
+        end;
+        case _: PrintLn("other");
+    end match;
+end phase89_match_begin_end_fail.

@@ -58,22 +58,22 @@ end NewLogger;
 function LevelRank(lvl: LogLevel) return Int32 is
 begin
     match lvl do
-        LogLevel.Trace => return 0;
-        LogLevel.Debug => return 1;
-        LogLevel.Info  => return 2;
-        LogLevel.Warn  => return 3;
-        LogLevel.Error => return 4;
+        LogLevel.Trace: return 0;
+        LogLevel.Debug: return 1;
+        LogLevel.Info:  return 2;
+        LogLevel.Warn:  return 3;
+        LogLevel.Error: return 4;
     end match;
 end LevelRank;
 
 function LevelToString(lvl: LogLevel) return String is
 begin
     match lvl do
-        LogLevel.Trace => return "TRACE";
-        LogLevel.Debug => return "DEBUG";
-        LogLevel.Info  => return "INFO";
-        LogLevel.Warn  => return "WARN";
-        LogLevel.Error => return "ERROR";
+        LogLevel.Trace: return "TRACE";
+        LogLevel.Debug: return "DEBUG";
+        LogLevel.Info:  return "INFO";
+        LogLevel.Warn:  return "WARN";
+        LogLevel.Error: return "ERROR";
     end match;
 end LevelToString;
 

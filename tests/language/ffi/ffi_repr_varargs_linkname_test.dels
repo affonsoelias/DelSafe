@@ -25,7 +25,7 @@ type
         bytes: array[4] of UInt8;
     end union;
 
-    BinaryOp = cdecl function(Int32, Int32) return Int32;
+    BinaryOp = extern c function(Int32, Int32) return Int32;
 
 @link_name("strlen")
 extern c function c_str_len(s: CStr) return USize;
@@ -34,7 +34,7 @@ extern c function c_str_len(s: CStr) return USize;
 extern c function c_sprintf(buf: ^CChar; fmt: CStr; ...) return CInt;
 
 @link_name("delsafe_custom_add")
-export cdecl function CustomAdd(a: CInt; b: CInt) return CInt is
+export extern c function CustomAdd(a: CInt; b: CInt) return CInt is
 begin
     return a + b;
 end CustomAdd;
@@ -44,12 +44,12 @@ begin
     return a + b;
 end StdSum;
 
-export cdecl function InvokeOp(op: BinaryOp; x: Int32; y: Int32) return Int32 is
+export extern c function InvokeOp(op: BinaryOp; x: Int32; y: Int32) return Int32 is
 begin
     return op(x, y);
 end InvokeOp;
 
-export cdecl function SumSpanBytes(buf: Span<UInt8>) return UInt32 is
+export extern c function SumSpanBytes(buf: Span<UInt8>) return UInt32 is
 var
     i: Int32;
     acc: UInt32;
@@ -63,7 +63,7 @@ begin
     return acc;
 end SumSpanBytes;
 
-cdecl function MulCallback(a: Int32; b: Int32) return Int32 is
+extern c function MulCallback(a: Int32; b: Int32) return Int32 is
 begin
     return a * b;
 end MulCallback;
@@ -110,7 +110,7 @@ begin
     Assert(sOut = "ok-65", "Variadic sprintf output mismatch");
 
     // Exported functions + callback + Span<UInt8>
-    Assert(CustomAdd(15, 27) = 42, "@link_name export cdecl function call mismatch");
+    Assert(CustomAdd(15, 27) = 42, "@link_name export extern c function call mismatch");
     Assert(StdSum(10, 20) = 30, "export stdcall function call mismatch");
     Assert(InvokeOp(MulCallback, 6, 7) = 42, "cfn callback invocation mismatch");
 

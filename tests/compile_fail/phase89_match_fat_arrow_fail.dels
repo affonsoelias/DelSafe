@@ -1,0 +1,13 @@
+// expect-error: :
+module phase89_match_fat_arrow_fail;
+
+program Main;
+var
+    x: Int32;
+begin
+    x := 1;
+    match x do
+        case 1 => PrintLn("one");
+        case _ => PrintLn("other");
+    end match;
+end phase89_match_fat_arrow_fail.

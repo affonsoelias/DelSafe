@@ -60,10 +60,10 @@ end impl;
 function ShapeKind(s: Shape) return String is
 begin
     return match s do
-        case Shape.Origin => "origin";
-        case Shape.Circle(let r) => if r > 4.0 then "big-circle" else "small-circle";
-        case Shape.Rect(let w, let h) if w > h => "wide-rect";
-        case Shape.Rect(let w, let h) => "rect";
+        case Shape.Origin: "origin";
+        case Shape.Circle(let r): if r > 4.0 then "big-circle" else "small-circle";
+        case Shape.Rect(let w, let h) if w > h: "wide-rect";
+        case Shape.Rect(let w, let h): "rect";
     end match;
 end ShapeKind;
 
@@ -73,11 +73,11 @@ var
 begin
     acc := 0.0;
     match s do
-        case Shape.Origin =>
+        case Shape.Origin:
             acc := 0.0;
-        case Shape.Circle(let r) =>
+        case Shape.Circle(let r):
             acc := 3.0 * r * r;
-        case Shape.Rect(let w, let h) =>
+        case Shape.Rect(let w, let h):
             acc := w * h;
     end match;
     return acc;
@@ -165,8 +165,8 @@ end ShiftMaybePoint;
 function AddOneOrZero(opt: Option<Pair<Int32, String>>) return Int32 is
 begin
     return match opt do
-        case Some(let p) => p.first + 1;
-        case None => 0;
+        case Some(let p): p.first + 1;
+        case None: 0;
     end match;
 end AddOneOrZero;
 
@@ -208,19 +208,19 @@ begin
     msg2 := EventMsg.Label("hello-adt");
     sumCoord := 0;
     match msg1 do
-        case EventMsg.Quit =>
+        case EventMsg.Quit:
             sumCoord := -1;
-        case EventMsg.Move(let x, let y) =>
+        case EventMsg.Move(let x, let y):
             sumCoord := x + y;
-        case EventMsg.Label(let txt) =>
+        case EventMsg.Label(let txt):
             sumCoord := Length(txt);
     end match;
     Assert(sumCoord = 30);
 
     match msg2 do
-        case EventMsg.Label(let s) =>
+        case EventMsg.Label(let s):
             Assert(s = "hello-adt");
-        case _ =>
+        case _:
             Assert(false);
     end match;
 
@@ -296,13 +296,13 @@ begin
     Assert(resAppInvalid.is_err);
 
     match resAppInvalid do
-        case Ok(let pt) =>
+        case Ok(let pt):
             Assert(false);
-        case Err(let errVal) =>
+        case Err(let errVal):
             match errVal do
-                case AppError.NotFound =>
+                case AppError.NotFound:
                     Assert(false);
-                case AppError.Validation(let f, let c) =>
+                case AppError.Validation(let f, let c):
                     Assert(f = "flag");
                     Assert(c = -7);
             end match;

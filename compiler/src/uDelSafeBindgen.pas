@@ -209,9 +209,9 @@ begin
       end;
       RetStr := MapCQualTypeToDelSafe(RetStr);
       if SameText(RetStr, 'Void') then
-        Exit('cdecl procedure(' + MappedParams + ')')
+        Exit('extern c procedure(' + MappedParams + ')')
       else
-        Exit('cdecl function(' + MappedParams + ') return ' + RetStr);
+        Exit('extern c function(' + MappedParams + ') return ' + RetStr);
     finally
       Params.Free;
     end;
@@ -1645,9 +1645,9 @@ begin
             if CurVal = ';' then Inc(Idx);
             SkipRoutineTrailingModifiers;
             if ProcKind = 'procedure' then
-              TypeLines.Add(Format('    %s = cdecl procedure(%s);', [DeclName, ParamsStr]))
+              TypeLines.Add(Format('    %s = extern c procedure(%s);', [DeclName, ParamsStr]))
             else
-              TypeLines.Add(Format('    %s = cdecl function(%s) return %s;', [DeclName, ParamsStr, RetType]));
+              TypeLines.Add(Format('    %s = extern c function(%s) return %s;', [DeclName, ParamsStr, RetType]));
           end
           else
           begin

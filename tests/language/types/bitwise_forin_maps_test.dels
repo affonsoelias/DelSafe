@@ -17,13 +17,13 @@ var
 begin
     res := 0;
     match code do
-        200 =>
+        200:
             res := 1;
-        404 =>
+        404:
             res := 2;
-        -1 =>
+        -1:
             res := -1;
-        _ =>
+        _:
             res := 99;
     end match;
     return res;
@@ -34,7 +34,7 @@ var
     outVal: Int32;
 begin
     outVal := 0;
-    match s with
+    match s do
         case HttpStatus.OkStatus:
             outVal := 200;
         case HttpStatus.NotFound:
@@ -156,7 +156,7 @@ begin
     Assert(StatusToNumber(HttpStatus.ServerError) = 500);
 
     cmdCode := 0;
-    match infStr with
+    match infStr do
         "Rust":
             cmdCode := 1;
         "DelSafe":
@@ -168,27 +168,27 @@ begin
 
     charCode := 0;
     match 'x' do
-        'a' =>
+        'a':
             charCode := 1;
-        'x' =>
+        'x':
             charCode := 42;
-        _ =>
+        _:
             charCode := 0;
     end match;
     Assert(charCode = 42);
 
     boolCode := 0;
     match infBool do
-        true =>
+        true:
             boolCode := 10;
-        false =>
+        false:
             boolCode := 20;
     end match;
     Assert(boolCode = 10);
 
     matchResSum := 0;
     rOk := MakeOk(15.0);
-    match rOk with
+    match rOk do
         case Ok(let val):
             if val > 14.0 then
                 matchResSum := matchResSum + 100;
@@ -197,7 +197,7 @@ begin
             matchResSum := matchResSum + errCode;
     end match;
     rErr := MakeErr(7);
-    match rErr with
+    match rErr do
         case Ok(let ignored):
             if ignored > 0.0 then
                 matchResSum := matchResSum + 1;

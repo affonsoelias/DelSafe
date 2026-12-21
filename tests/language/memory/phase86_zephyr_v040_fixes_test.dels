@@ -119,35 +119,32 @@ begin
     cast_i := Int32(42);
     Assert(cast_b and (cast_i = 42), "Primitive casts Bool(1) and Int32(42) must still work");
 
-    // 5. begin ... end; blocks inside match statement arms
+    // 5. Direct multi-statement arms inside match statements (canonical Delphi style)
     acc := 0;
     tag := "";
     for x := 1 to 3 do
         match x do
-            1 => begin
+            1:
                 acc := acc + 10;
                 tag := tag + "A";
-            end;
-            2 => acc := acc + 20;
-            _ => begin
+            2:
+                acc := acc + 20;
+            _:
                 acc := acc + 100;
                 tag := tag + "C";
-            end;
         end match;
     end for;
-    Assert((acc = 130) and (tag = "AC"), "match begin..end block arms failed");
+    Assert((acc = 130) and (tag = "AC"), "match multi-statement arms failed");
 
     x := 3;
     match x do
-        case 3: begin
+        case 3:
             acc := acc + 5;
             tag := tag + "!";
-        end;
-        case _: begin
+        case _:
             acc := acc + 0;
-        end;
     end match;
-    Assert((acc = 135) and (tag = "AC!"), "match case: begin..end block arms failed");
+    Assert((acc = 135) and (tag = "AC!"), "match case: multi-statement arms failed");
 
     PrintLn("PHASE86_ZEPHYR_V040_FIXES_OK");
 end phase86_zephyr_v040_fixes_test.

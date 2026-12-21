@@ -2813,7 +2813,7 @@ begin
         if FnNode.IsAsync then
           Error('E0308', Format('Async routine "%s" cannot be used as C-ABI function pointer "%s"', [FnNode.Name, T]), Expr.Line, Expr.Col);
         if not (FnNode.IsCdecl or FnNode.IsExport or (FnNode.IsExtern and ((FnNode.ExternAbi = 'c') or (FnNode.ExternAbi = 'asm')))) then
-          Error('E0308', Format('Routine "%s" must be marked "cdecl" (or "export cdecl") to convert to C-ABI function pointer "%s"',
+          Error('E0308', Format('Routine "%s" must be marked "extern c" (or "export extern c") to convert to C-ABI function pointer "%s"',
             [FnNode.Name, T]), Expr.Line, Expr.Col);
         TASTIdentifierExpr(Expr).IsFnValueRef := True;
         TASTIdentifierExpr(Expr).ResolvedFnType := BuildCFuncSignatureType(FnNode);
@@ -2834,7 +2834,7 @@ begin
         if FnNode.IsAsync then
           Error('E0308', Format('Async routine "%s" cannot be used as C-ABI function pointer "%s"', [FnNode.Name, T]), Expr.Line, Expr.Col);
         if not (FnNode.IsCdecl or FnNode.IsExport or (FnNode.IsExtern and ((FnNode.ExternAbi = 'c') or (FnNode.ExternAbi = 'asm')))) then
-          Error('E0308', Format('Routine "%s" must be marked "cdecl" (or "export cdecl") to convert to C-ABI function pointer "%s"',
+          Error('E0308', Format('Routine "%s" must be marked "extern c" (or "export extern c") to convert to C-ABI function pointer "%s"',
             [FnNode.Name, T]), Expr.Line, Expr.Col);
         TASTIdentifierExpr(UnE.Expr).IsFnValueRef := True;
         TASTIdentifierExpr(UnE.Expr).ResolvedFnType := BuildCFuncSignatureType(FnNode);

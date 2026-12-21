@@ -838,9 +838,9 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
   - Standardize type derivations exclusively on `[derive(Debug, JSON, Clone, Equals)]` (reserving `@...` for compiler/ABI directives like `@packed`, `@align`, `@repr(C)`, `@must_use`), removing `@derive(...)` with a didactic parser error suggesting `[derive(...)]`.
 - [x] **89.5 Canonical Function Type Return (`return Type`, Remove `: Type`)**:
   - Enforce `return Type` on function type declarations (`type F = function(x: Int32) return Bool;`) and remove the alternate `: Type` return form so `function`, `type ... = function`, and `fn(...)` all follow one universal rule (`:` for variables/params/fields, `return` for return types).
-- [ ] **89.6 Canonical C-ABI Syntax (`extern c`, Retire `cdecl`)**:
+- [x] **89.6 Canonical C-ABI Syntax (`extern c`, Retire `cdecl`)**:
   - Standardize C-ABI function pointer types (`type Op = extern c function(a: CInt; b: CInt) return CInt;`) and C-ABI callbacks/exports on `extern c`, deprecating/retiring legacy `cdecl` syntax with a clear migration across `std/http.dels`, FFI tests, and **Kernel Safira**.
-- [ ] **89.7 Canonical Delphi-Style `match` Syntax (`do`, `:`, `if`, `;`, `Some(let v)`)**:
+- [x] **89.7 Canonical Delphi-Style `match` Syntax (`do`, `:`, `if`, `;`, `Some(let v)`)**:
   - Standardize `match` on: `match expr do`, Delphi-style `:` arm separator (removing `=>` from `match`, keeping `=>` exclusively for single-expression lambdas), optional `case` (still required for statement-arm `case let x if ...:`), `if` guards (removing `when`), explicit `Some(let v)` / `Ok(let v)` bindings (removing bare `Some(v)`), `;`-only arm terminators in `match` expressions (removing `,`), and removing `match ... with` and optional `begin ... end;` arm blocks.
   - Provide didactic parser errors and gradual migration across tests, docs, and **Zephyr**.
 - [x] **89.8 Canonical Visibility Keywords (`public` / `private`, Remove `pub` / `priv`)**:

@@ -2,7 +2,7 @@
 module naked_non_asm_fail;
 
 @naked
-cdecl procedure BadNaked is
+extern c procedure BadNaked is
 var
     x: Int32;
 begin

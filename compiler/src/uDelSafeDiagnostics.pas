@@ -1701,9 +1701,9 @@ begin
   else if C = 'E0960' then
     Result :=
       'E0960: Non-C-ABI Type Across C FFI Boundary' + LineEnding + LineEnding +
-      'Compiler-internal managed/runtime types (`map[...]`, capturing closures `fn(...)`, `Task<T>`, `Channel<T>`, `Box<T>`, and dynamic `array of T`) do not have a stable C ABI layout and cannot appear in `export cdecl`, `export stdcall`, `cdecl`, `stdcall`, or `extern c` signatures.' + LineEnding +
+      'Compiler-internal managed/runtime types (`map[...]`, capturing closures `fn(...)`, `Task<T>`, `Channel<T>`, `Box<T>`, and dynamic `array of T`) do not have a stable C ABI layout and cannot appear in `export extern c`, `export stdcall`, or `extern c` signatures.' + LineEnding +
       LineEnding +
-      'Fix: Pass C-ABI primitives, `@repr(C)`/`packed` records, `union`, `CStr`, pointers `^T`, `Span<T>`, or `cdecl`/`extern c` function pointers (`cfn`).'
+      'Fix: Pass C-ABI primitives, `@repr(C)`/`packed` records, `union`, `CStr`, pointers `^T`, `Span<T>`, or `extern c` function pointers (`cfn`).'
   else if C = 'E0965' then
     Result :=
       'E0965: Non-Send / Unsynchronized Type Crossing spawn Thread Boundary' + LineEnding + LineEnding +
@@ -1796,7 +1796,7 @@ begin
     '  E0701  Pascal-only FFI unavailable on C/WASM targets' + LineEnding +
     '  E0950  Managed heap/OS feature forbidden in --freestanding' + LineEnding +
     '  E0951  Unsupported inline assembly in --freestanding' + LineEnding +
-    '  E0960  Non-C-ABI type crossing export cdecl / extern c boundary' + LineEnding +
+    '  E0960  Non-C-ABI type crossing export extern c / extern c boundary' + LineEnding +
     '  E0965  Non-Send or unsynchronized capture crossing spawn thread boundary' + LineEnding +
     '  E0966  Unused @must_use, Result<T, E>, or Task<T> return value' + LineEnding +
     '  E0967  Packed bitfield layout, width, or addressability error' + LineEnding +

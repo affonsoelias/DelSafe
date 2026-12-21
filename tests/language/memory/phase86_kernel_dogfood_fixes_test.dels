@@ -3,14 +3,14 @@ module phase86_kernel_dogfood_fixes_test;
 var
     gCallbackSum: USize := 0;
 
-cdecl procedure KernelTaskEntry(arg: USize) is
+extern c procedure KernelTaskEntry(arg: USize) is
 begin
     gCallbackSum := gCallbackSum + arg;
 end KernelTaskEntry;
 
-procedure RunNamedFnPtr(entry: cdecl procedure(arg: USize); arg: USize) is
+procedure RunNamedFnPtr(entry: extern c procedure(arg: USize); arg: USize) is
 var
-    fn: cdecl procedure(arg: USize);
+    fn: extern c procedure(arg: USize);
 begin
     fn := entry;
     fn(arg);
@@ -23,7 +23,7 @@ end ApplyLambda;
 
 program Main;
 var
-    fn: cdecl procedure(arg: USize);
+    fn: extern c procedure(arg: USize);
     toFree: array[16] of USize := Default(array[16] of USize);
     i: Int32;
     sum: USize;

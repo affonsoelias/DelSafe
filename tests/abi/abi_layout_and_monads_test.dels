@@ -50,12 +50,12 @@ type
     Vec4 = array[4] of Int32;
     AbiBinOp = extern c function(a: CInt; b: CInt) return CInt;
 
-cdecl function AbiMulAdd(a: CInt; b: CInt) return CInt is
+extern c function AbiMulAdd(a: CInt; b: CInt) return CInt is
 begin
     return (a * 10) + b;
 end AbiMulAdd;
 
-export cdecl function AbiAddPoints(a: CAbiPoint; b: CAbiPoint) return CAbiPoint is
+export extern c function AbiAddPoints(a: CAbiPoint; b: CAbiPoint) return CAbiPoint is
 begin
     return CAbiPoint(x: a.x + b.x, y: a.y + b.y);
 end AbiAddPoints;
@@ -74,7 +74,7 @@ begin
     return sum;
 end AbiStdSumSpan;
 
-export cdecl function AbiApplyOp(op: AbiBinOp; x: CInt; y: CInt) return CInt is
+export extern c function AbiApplyOp(op: AbiBinOp; x: CInt; y: CInt) return CInt is
 begin
     return op(x, y);
 end AbiApplyOp;

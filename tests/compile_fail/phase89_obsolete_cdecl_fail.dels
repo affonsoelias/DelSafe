@@ -1,0 +1,10 @@
+// expect-error: extern c
+module phase89_obsolete_cdecl_fail;
+
+type
+    UnaryOp = cdecl function(x: Int32) return Int32;
+
+program Main;
+begin
+    PrintLn("unreachable");
+end phase89_obsolete_cdecl_fail.

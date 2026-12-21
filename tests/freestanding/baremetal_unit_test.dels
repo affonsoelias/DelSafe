@@ -84,7 +84,7 @@ type
 
     IrqEntry = packed record
         irq: UInt32;
-        handler: cdecl procedure(irq: UInt32);
+        handler: extern c procedure(irq: UInt32);
     end record;
 
     PteEntry = packed union
@@ -96,9 +96,9 @@ type
 extern asm "boot_halt" procedure BootHalt;
 
 @noreturn
-export cdecl procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32);
-export cdecl procedure KernelEntry(port: UInt16; magic: UInt32);
-export cdecl procedure IsrStub;
+export extern c procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32);
+export extern c procedure KernelEntry(port: UInt16; magic: UInt32);
+export extern c procedure IsrStub;
 function SumByteSpan(s: Span<UInt8>) return UInt8;
 
 const
@@ -151,7 +151,7 @@ begin
 end CheckedStage;
 
 @noreturn
-export cdecl procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32) is
+export extern c procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32) is
 var
     dummy: Char;
 begin
@@ -164,7 +164,7 @@ end DelSafePanic;
 
 @align(16)
 @section(".text.boot")
-export cdecl procedure KernelEntry(port: UInt16; magic: UInt32) is
+export extern c procedure KernelEntry(port: UInt16; magic: UInt32) is
 var
     vgaPtr: ^UInt16;
     altPtr: ^UInt16;
@@ -175,7 +175,7 @@ var
     cell: UInt16;
     ch: Char;
     irqEntry: IrqEntry;
-    cb: cdecl procedure(irq: UInt32);
+    cb: extern c procedure(irq: UInt32);
     scratch: array[4] of UInt8;
     sp: Span<UInt8>;
     sumB: UInt8;
@@ -259,13 +259,13 @@ begin
     return acc;
 end SumByteSpan;
 
-cdecl procedure DefaultIrqHandler(irq: UInt32) is
+extern c procedure DefaultIrqHandler(irq: UInt32) is
 begin
     HelperOutB(IO_BASE, (irq and $FF) as UInt8);
 end DefaultIrqHandler;
 
 @naked
-export cdecl procedure IsrStub is
+export extern c procedure IsrStub is
 begin
     asm
         nop

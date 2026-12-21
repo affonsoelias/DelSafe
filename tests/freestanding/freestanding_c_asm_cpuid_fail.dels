@@ -4,11 +4,11 @@ module freestanding_c_asm_cpuid_fail;
 
 interface
 
-export cdecl function ReadCpuidLeaf return UInt32;
+export extern c function ReadCpuidLeaf return UInt32;
 
 implementation
 
-export cdecl function ReadCpuidLeaf return UInt32 is
+export extern c function ReadCpuidLeaf return UInt32 is
 begin
     asm
         cpuid

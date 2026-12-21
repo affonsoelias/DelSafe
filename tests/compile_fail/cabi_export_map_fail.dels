@@ -1,7 +1,7 @@
 // expect-error: E0960
 module cabi_export_map_fail;
 
-export cdecl function CountMap(m: map[String] Int32) return Int32 is
+export extern c function CountMap(m: map[String] Int32) return Int32 is
 begin
     return Count(borrow m);
 end CountMap;

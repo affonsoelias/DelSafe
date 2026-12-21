@@ -3,11 +3,11 @@ module freestanding_string_fail;
 
 interface
 
-export cdecl function GetBanner return String;
+export extern c function GetBanner return String;
 
 implementation
 
-export cdecl function GetBanner return String is
+export extern c function GetBanner return String is
 begin
     return "no-heap-string";
 end GetBanner;

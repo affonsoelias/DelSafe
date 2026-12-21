@@ -123,9 +123,9 @@ begin
     let x := StepChecked(a)?;
     let y := StepChecked(b)?;
     let adj := match (if x > y then 1 else 2) do
-        case 1 => x + 10;
-        case 2 => y + 20;
-        case _ => 0;
+        case 1: x + 10;
+        case 2: y + 20;
+        case _: 0;
     end match;
     return Ok(adj);
 end ProcessPipeline;

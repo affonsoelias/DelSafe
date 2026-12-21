@@ -1,0 +1,13 @@
+// expect-error: let
+module phase89_match_bare_binding_fail;
+
+program Main;
+var
+    opt: Option<Int32>;
+begin
+    opt := Some(7);
+    match opt do
+        case Some(v): PrintLn("%d", v);
+        case None: PrintLn("none");
+    end match;
+end phase89_match_bare_binding_fail.

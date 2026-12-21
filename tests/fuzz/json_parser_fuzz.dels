@@ -4,11 +4,11 @@ import JSON;
 
 interface
 
-export cdecl procedure FuzzTarget(input: String);
+export extern c procedure FuzzTarget(input: String);
 
 implementation
 
-export cdecl procedure FuzzTarget(input: String) is
+export extern c procedure FuzzTarget(input: String) is
 var
     sVal, arrVal, itemStr: String;
     iVal, n, idx: Int32;

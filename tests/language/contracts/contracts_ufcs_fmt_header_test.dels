@@ -79,7 +79,7 @@ begin
     return val;
 end IdentityPositive;
 
-export cdecl function ExportedStep(p: Point; phase: JobPhase; score: SmallScore; vec: Vec3) return JobPhase is
+export extern c function ExportedStep(p: Point; phase: JobPhase; score: SmallScore; vec: Vec3) return JobPhase is
 begin
     if (p.x > 0) and (score >= 0) and (vec[0] >= 0) then
         return phase;

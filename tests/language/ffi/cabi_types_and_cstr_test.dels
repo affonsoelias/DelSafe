@@ -12,7 +12,7 @@ type
         size: CULong;
     end record;
 
-cdecl function InspectCStr(cs: CStr) return CInt is
+extern c function InspectCStr(cs: CStr) return CInt is
 var
     n: CInt;
 begin
@@ -23,12 +23,12 @@ begin
     return n;
 end InspectCStr;
 
-cdecl function EchoCStr(cs: CStr) return CStr is
+extern c function EchoCStr(cs: CStr) return CStr is
 begin
     return cs;
 end EchoCStr;
 
-cdecl function SumCLong(a: CLong; b: CULong) return CLong is
+extern c function SumCLong(a: CLong; b: CULong) return CLong is
 begin
     return a + (b as CLong);
 end SumCLong;

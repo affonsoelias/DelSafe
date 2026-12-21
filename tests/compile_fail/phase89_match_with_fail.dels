@@ -1,0 +1,13 @@
+// expect-error: do
+module phase89_match_with_fail;
+
+program Main;
+var
+    x: Int32;
+begin
+    x := 1;
+    match x with
+        case 1: PrintLn("one");
+        case _: PrintLn("other");
+    end match;
+end phase89_match_with_fail.

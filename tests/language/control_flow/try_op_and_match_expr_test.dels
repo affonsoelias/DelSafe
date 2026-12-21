@@ -33,10 +33,10 @@ end SumEvensWithTry;
 function ClassifyCode(code: Int32) return String is
 begin
     let statusLabel := match code do
-        case 200, 201 => "OK";
-        case let c if c >= 500 => "SERVER_ERR";
-        case let c when c >= 400 => "CLIENT_ERR";
-        case _ => "OTHER";
+        case 200, 201: "OK";
+        case let c if c >= 500: "SERVER_ERR";
+        case let c if c >= 400: "CLIENT_ERR";
+        case _: "OTHER";
     end match;
     return statusLabel;
 end ClassifyCode;
@@ -44,9 +44,9 @@ end ClassifyCode;
 function ScoreResultExpr(res: Result<Int32, String>) return Int32 is
 begin
     return match res do
-        case Ok(let v) if v > 50 => v * 2;
-        case Ok(let v) => v + 1;
-        case Err(let _msg) => -1;
+        case Ok(let v) if v > 50: v * 2;
+        case Ok(let v): v + 1;
+        case Err(let _msg): -1;
     end match;
 end ScoreResultExpr;
 
@@ -84,11 +84,11 @@ begin
 
     var stmtGuardOut: Int32 := 0;
     match Ok(60) do
-        case Ok(let v) if v > 50 =>
+        case Ok(let v) if v > 50:
             stmtGuardOut := v + 100;
-        case Ok(let v) =>
+        case Ok(let v):
             stmtGuardOut := v;
-        case Err(let _err) =>
+        case Err(let _err):
             stmtGuardOut := -1;
     end match;
     Assert(stmtGuardOut = 160);

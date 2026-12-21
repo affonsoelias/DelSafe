@@ -165,9 +165,9 @@ begin
     Assert(sumFor = 16);
 
     matchLabel := match lv do
-        case Level.Low => "low";
-        case Level.Medium => "medium";
-        case Level.High => "high";
+        case Level.Low: "low";
+        case Level.Medium: "medium";
+        case Level.High: "high";
     end match;
     Assert(matchLabel = "medium");
 

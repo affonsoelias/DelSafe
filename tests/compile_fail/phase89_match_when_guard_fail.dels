@@ -1,0 +1,13 @@
+// expect-error: if
+module phase89_match_when_guard_fail;
+
+program Main;
+var
+    x: Int32;
+begin
+    x := 5;
+    match x do
+        case let v when v > 0: PrintLn("%d", v);
+        case _: PrintLn("non-pos");
+    end match;
+end phase89_match_when_guard_fail.

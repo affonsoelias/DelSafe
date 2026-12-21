@@ -1,7 +1,7 @@
 // expect-error: E0308
 module cstr_implicit_to_string_fail;
 
-cdecl function GetRawCStr() return CStr is
+extern c function GetRawCStr() return CStr is
 begin
     return nil;
 end GetRawCStr;

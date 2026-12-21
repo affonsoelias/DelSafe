@@ -99,7 +99,7 @@ type
         overflowed: Int32;
     end record;
 
-    THttpCurlWriteFn = cdecl function(ptr: ^UInt8; size: USize; nmemb: USize; userdata: Pointer) return USize;
+    THttpCurlWriteFn = extern c function(ptr: ^UInt8; size: USize; nmemb: USize; userdata: Pointer) return USize;
 
 @link_name("curl_version")
 extern c "curl" function HttpCurlVersion() return CStr;
@@ -137,7 +137,7 @@ extern c function HttpCrtMemcpy(dst: Pointer; src: Pointer; n: USize) return Poi
 @link_name("free")
 extern c procedure HttpCrtFree(ptr: Pointer);
 
-cdecl function HttpCurlWriteCb(ptr: ^UInt8; size: USize; nmemb: USize; userdata: Pointer) return USize is
+extern c function HttpCurlWriteCb(ptr: ^UInt8; size: USize; nmemb: USize; userdata: Pointer) return USize is
 var
     total, need_cap, new_cap, dst_addr, max_limit: USize;
     mbuf: ^TCurlMemBuf;

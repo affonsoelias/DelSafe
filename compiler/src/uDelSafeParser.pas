@@ -293,14 +293,12 @@ begin
     end;
     Exit;
   end;
-  if Match(tokCdecl) or
-     (Check(tokExtern) and (FPeekTok.Kind = tokIdentifier) and SameText(FPeekTok.Value, 'c')) then
+  if Match(tokCdecl) then
+    raise EDelSafeParserError.Create('Keyword "cdecl" is no longer supported; use "extern c function/procedure(...)" instead', FCurTok.Line, FCurTok.Col);
+  if Check(tokExtern) and (FPeekTok.Kind = tokIdentifier) and SameText(FPeekTok.Value, 'c') then
   begin
-    if Check(tokExtern) then
-    begin
-      Advance; // consume 'extern'
-      Advance; // consume 'c'
-    end;
+    Advance; // consume 'extern'
+    Advance; // consume 'c'
     if Match(tokFunction) then
     begin
       Expect(tokLParen, 'Expected "(" after "function" in C-ABI function pointer type');
@@ -325,7 +323,7 @@ begin
       Exit;
     end
     else
-      raise EDelSafeParserError.Create('Expected "function" or "procedure" after "cdecl" / "extern c" in type', FCurTok.Line, FCurTok.Col);
+      raise EDelSafeParserError.Create('Expected "function" or "procedure" after "extern c" in type', FCurTok.Line, FCurTok.Col);
   end;
   if Match(tokFunction) then
   begin
@@ -1886,20 +1884,18 @@ begin
         FDoc := FCurTok.DocComment;
     end
     else if Match(tokCdecl) then
-    begin
-      IsCdeclFunc := True;
-      ExportAbi := 'cdecl';
-      if (FDoc = '') and (FCurTok.DocComment <> '') then
-        FDoc := FCurTok.DocComment;
-    end
+      raise EDelSafeParserError.Create('Keyword "cdecl" is no longer supported; use "extern c function/procedure ..." (or "export extern c ...") instead', FCurTok.Line, FCurTok.Col)
     else if Match(tokExport) then
     begin
       IsExportFunc := True;
       if (FDoc = '') and (FCurTok.DocComment <> '') then
         FDoc := FCurTok.DocComment;
       if Match(tokCdecl) or (Check(tokIdentifier) and SameText(FCurTok.Value, 'cdecl')) then
+        raise EDelSafeParserError.Create('Keyword "export cdecl" is no longer supported; use "export extern c" instead', FCurTok.Line, FCurTok.Col)
+      else if Check(tokExtern) and (FPeekTok.Kind = tokIdentifier) and SameText(FPeekTok.Value, 'c') then
       begin
-        if Check(tokIdentifier) then Advance;
+        Advance; // consume 'extern'
+        Advance; // consume 'c'
         IsCdeclFunc := True;
         ExportAbi := 'cdecl';
       end
@@ -2070,16 +2066,22 @@ begin
         Result.IsCdecl := True;
       end
       else if Match(tokCdecl) or (Check(tokIdentifier) and SameText(FCurTok.Value, 'cdecl')) then
-      begin
-        if not Match(tokCdecl) then Advance;
-        Result.IsCdecl := True;
-        Result.ExportAbi := 'cdecl';
-      end
+        raise EDelSafeParserError.Create('Trailing "cdecl" modifier is no longer supported; prefix the routine with "extern c" or "export extern c"', FCurTok.Line, FCurTok.Col)
       else if Check(tokIdentifier) and SameText(FCurTok.Value, 'stdcall') then
       begin
         Advance;
         Result.ExportAbi := 'stdcall';
       end;
+    end;
+
+    // DelSafe-implemented C-ABI callback/export: `extern c function/procedure ... is ... end`
+    if IsExt and (ExtAbi = 'c') and (ExtLib = '') and
+       ((not IsSignatureOnly and Check(tokIs)) or (IsExportFunc and not Check(tokSemicolon))) then
+    begin
+      IsExt := False;
+      Result.IsExtern := False;
+      Result.IsCdecl := True;
+      Result.ExportAbi := 'cdecl';
     end;
 
     // If extern, it has no "is" or body (may have contract before ";")
@@ -2379,14 +2381,13 @@ begin
   if Check(tokMinus) and (FPeekTok.Kind = tokIntLiteral) then
     Exit(True);
   if Check(tokIdentifier) and
-     ((FPeekTok.Kind = tokColon) or (FPeekTok.Kind = tokFatArrow) or (FPeekTok.Kind = tokComma) or
+     ((FPeekTok.Kind = tokColon) or (FPeekTok.Kind = tokComma) or
       (FPeekTok.Kind = tokDot) or (FPeekTok.Kind = tokDotDot) or (FPeekTok.Kind = tokLParen) or
-      (FPeekTok.Kind = tokIf) or
-      ((FPeekTok.Kind = tokIdentifier) and SameText(FPeekTok.Value, 'when'))) then
+      (FPeekTok.Kind = tokIf)) then
   begin
     // Disambiguate statements such as `PrintLn("OK");` or `obj.Run();` from
-    // shorthand case patterns such as `Some(let v):` or `Mode.Fast =>` by
-    // speculatively parsing a full case head (pattern + optional guard + ":"/"=>").
+    // shorthand case patterns such as `Some(let v):` or `Mode.Fast:` by
+    // speculatively parsing a full case head (pattern + optional guard + ":").
     S := SaveParserState;
     try
       try
@@ -2492,9 +2493,10 @@ begin
         repeat
           ArgBind := '';
           if Match(tokLet) then
+          begin
             IsLet := True;
-          if Check(tokIdentifier) then
-            ArgBind := Expect(tokIdentifier).Value
+            ArgBind := Expect(tokIdentifier, 'Expected identifier after "let" in match pattern').Value;
+          end
           else if Match(tokUnderscore) then
             ArgBind := '_'
           else if Check(tokIntLiteral) or Check(tokStringLiteral) or Check(tokCharLiteral) then
@@ -2505,7 +2507,15 @@ begin
           else if Match(tokTrue) then
             ArgBind := 'true'
           else if Match(tokFalse) then
-            ArgBind := 'false';
+            ArgBind := 'false'
+          else if Check(tokIdentifier) then
+          begin
+            if FPeekTok.Kind = tokDot then
+              ArgBind := Expect(tokIdentifier).Value
+            else
+              raise EDelSafeParserError.Create(Format('Match pattern binding "%s" requires explicit "let" (use "%s(let %s)" or "_" to ignore)',
+                [FCurTok.Value, PatVal, FCurTok.Value]), FCurTok.Line, FCurTok.Col);
+          end;
 
           if Match(tokDot) then
             ArgBind := ArgBind + '.' + Expect(tokIdentifier).Value;
@@ -2525,15 +2535,14 @@ begin
 
   Result := TASTMatchCase.Create(PLine, PCol, PatternNode);
   try
-    if Match(tokIf) or (Check(tokIdentifier) and SameText(FCurTok.Value, 'when')) then
-    begin
-      if Check(tokIdentifier) and SameText(FCurTok.Value, 'when') then
-        Advance;
+    if Check(tokIdentifier) and SameText(FCurTok.Value, 'when') then
+      raise EDelSafeParserError.Create('Match guard "when" is no longer supported; use "if" instead', FCurTok.Line, FCurTok.Col);
+    if Match(tokIf) then
       Result.Guard := ParseExpr;
-    end;
 
-    if not Match(tokColon) and not Match(tokFatArrow) then
-      Expect(tokColon, 'Expected ":" or "=>" after case pattern');
+    if Match(tokFatArrow) then
+      raise EDelSafeParserError.Create('"=>" is no longer used in match arms; use Delphi-style ":" instead', FCurTok.Line, FCurTok.Col);
+    Expect(tokColon, 'Expected ":" after match case pattern');
   except
     Result.Free;
     raise;
@@ -2551,8 +2560,9 @@ begin
   MCol := FCurTok.Col;
   Expect(tokMatch);
   MatchExpr := ParseExpr;
-  if not Match(tokDo) and not Match(tokWith) then
-    Expect(tokDo, 'Expected "do" or "with" after match expression');
+  if Match(tokWith) then
+    raise EDelSafeParserError.Create('"match ... with" is no longer supported; use "match <expr> do" instead', FCurTok.Line, FCurTok.Col);
+  Expect(tokDo, 'Expected "do" after match expression');
 
   Result := TASTMatchStmt.Create(MLine, MCol, MatchExpr);
   try
@@ -2562,24 +2572,14 @@ begin
       CaseNode := ParseMatchCaseHead;
       Result.Cases.Add(CaseNode);
 
-      if Match(tokBegin) then
+      if Check(tokBegin) then
+        raise EDelSafeParserError.Create('Optional "begin ... end;" blocks are not supported in match arms; write statements directly under the arm', FCurTok.Line, FCurTok.Col);
+
+      while ((UseCaseKeyword and not Check(tokCase)) or ((not UseCaseKeyword) and not IsShorthandMatchCaseStart(False))) and
+            not Check(tokEnd) and not Check(tokEOF) do
       begin
-        while not Check(tokEnd) and not Check(tokEOF) do
-        begin
-          CaseNode.Body.Add(ParseStatement);
-          Expect(tokSemicolon, 'Expected ";" after statement in match case block');
-        end;
-        Expect(tokEnd, 'Expected "end" to close match case block');
-        Match(tokSemicolon);
-      end
-      else
-      begin
-        while ((UseCaseKeyword and not Check(tokCase)) or ((not UseCaseKeyword) and not IsShorthandMatchCaseStart(False))) and
-              not Check(tokEnd) and not Check(tokEOF) do
-        begin
-          CaseNode.Body.Add(ParseStatement);
-          Expect(tokSemicolon, 'Expected ";" after case statement');
-        end;
+        CaseNode.Body.Add(ParseStatement);
+        Expect(tokSemicolon, 'Expected ";" after case statement');
       end;
     end;
     Expect(tokEnd, 'Expected "end match;" to close match');
@@ -2601,8 +2601,9 @@ begin
   MCol := FCurTok.Col;
   Expect(tokMatch);
   TargetExpr := ParseExpr;
-  if not Match(tokDo) and not Match(tokWith) then
-    Expect(tokDo, 'Expected "do" or "with" after match expression');
+  if Match(tokWith) then
+    raise EDelSafeParserError.Create('"match ... with" is no longer supported; use "match <expr> do" instead', FCurTok.Line, FCurTok.Col);
+  Expect(tokDo, 'Expected "do" after match expression');
 
   Result := TASTMatchExpr.Create(MLine, MCol, TargetExpr);
   try
@@ -2617,8 +2618,9 @@ begin
       CaseNode := ParseMatchCaseHead;
       Result.Cases.Add(CaseNode);
       CaseNode.ValueExpr := ParseExpr;
-      if not Match(tokSemicolon) then
-        Match(tokComma);
+      if Match(tokComma) then
+        raise EDelSafeParserError.Create('Use ";" instead of "," to terminate match expression arms', FCurTok.Line, FCurTok.Col);
+      Expect(tokSemicolon, 'Expected ";" after match expression arm');
     end;
     Expect(tokEnd, 'Expected "end match" to close match expression');
     Expect(tokMatch, 'Expected "match" after "end" to close match expression');
