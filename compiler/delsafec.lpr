@@ -5435,6 +5435,48 @@ Begin
   End;
 End;
 
+Function ApplyNearestProjectContext(Const TargetPath: String; Out OutProjConfig: TDelSafeProjectConfig): Boolean;
+Var
+  OrigDir, StartDir, SrcDir: string;
+  J: Integer;
+Begin
+  Result := False;
+  OrigDir := GetCurrentDir;
+  If (TargetPath <> '') And FileExists(TargetPath) And (Not DirectoryExists(TargetPath)) Then
+    StartDir := ExtractFileDir(ExpandFileName(TargetPath))
+  Else If (TargetPath <> '') And DirectoryExists(TargetPath) Then
+    StartDir := ExpandFileName(TargetPath)
+  Else
+    StartDir := OrigDir;
+  If StartDir = '' Then StartDir := OrigDir;
+
+  Try
+    SetCurrentDir(StartDir);
+    If LoadProjectConfig(OutProjConfig) Then
+    Begin
+      Result := True;
+      AddUniqueLprStr(GlobalIncludePaths, ExpandFileName(OutProjConfig.RootDir));
+      SrcDir := OutProjConfig.RootDir + PathDelim + 'src';
+      If DirectoryExists(SrcDir) Then
+        AddUniqueLprStr(GlobalIncludePaths, ExpandFileName(SrcDir));
+      For J := 0 To High(OutProjConfig.PathsDelSafe) Do
+        If OutProjConfig.PathsDelSafe[J] <> '' Then
+          AddUniqueLprStr(GlobalIncludePaths, ExpandFileName(OutProjConfig.RootDir + PathDelim + OutProjConfig.PathsDelSafe[J]));
+      For J := 0 To High(OutProjConfig.PathsCIncludes) Do
+        If OutProjConfig.PathsCIncludes[J] <> '' Then
+          AddUniqueLprStr(GlobalIncludePaths, ExpandFileName(OutProjConfig.RootDir + PathDelim + OutProjConfig.PathsCIncludes[J]));
+      If OutProjConfig.Outputs.AsUnit Then
+        GlobalAsUnit := True;
+      If (Not GlobalFreestandingExplicit) And SameText(OutProjConfig.Profile, 'freestanding') Then
+        GlobalFreestanding := True;
+      If (Not GlobalTargetExplicit) And (OutProjConfig.Backend <> '') Then
+        GlobalTargetKind := LowerCase(OutProjConfig.Backend);
+    End;
+  Finally
+    SetCurrentDir(OrigDir);
+  End;
+End;
+
 Procedure HandleLintCommand;
 Var
   I, J, K: Integer;
@@ -5477,13 +5519,15 @@ Begin
         Halt(1);
       End;
     End
+    Else If ParsePathFlag(Arg, I) Then
+      // Consumed by -I and other path flags
     Else If (Length(Arg) > 0) And (Arg[1] <> '-') Then
       TargetPath := Arg;
     Inc(I);
   End;
 
   LintOpts := TDelSafeLinter.DefaultOptions;
-  If LoadProjectConfig(ProjConfig) Then
+  If ApplyNearestProjectContext(TargetPath, ProjConfig) Then
   Begin
     LintOpts.ProjectRoot := ProjConfig.RootDir;
     LintOpts.PtrFromAddrStyle := ProjConfig.Lint.PtrFromAddrStyle;
@@ -5497,6 +5541,12 @@ Begin
       LintOpts.Overrides[I].PtrFromAddrStyle := ProjConfig.Lint.Overrides[I].PtrFromAddrStyle;
       LintOpts.Overrides[I].PtrFromAddrSeverity := ProjConfig.Lint.Overrides[I].PtrFromAddrSeverity;
     End;
+  End;
+  If Assigned(GlobalIncludePaths) And (GlobalIncludePaths.Count > 0) Then
+  Begin
+    SetLength(LintOpts.SearchPaths, GlobalIncludePaths.Count);
+    For I := 0 To GlobalIncludePaths.Count - 1 Do
+      LintOpts.SearchPaths[I] := GlobalIncludePaths[I];
   End;
   LintOpts.CliPtrFromAddrStyle := CliPtrStyle;
 
@@ -5831,6 +5881,7 @@ Begin
 
   If DirectoryExists(TargetPath) Then
   Begin
+    ApplyNearestProjectContext(TargetPath, ProjConfig);
     PrintBanner;
     FixFiles := TStringList.Create;
     FixFiles.Sorted := True;
@@ -5872,6 +5923,7 @@ Begin
     Halt(1);
   End;
 
+  ApplyNearestProjectContext(TargetPath, ProjConfig);
   PrintBanner;
   FixSingleFile(TargetPath, DryRun, TotalApplied, AnyRemErr);
   If AnyRemErr And (Not DryRun) Then
@@ -6278,6 +6330,7 @@ Begin
   // 1. Single file mode
   If (TargetPath <> '') And FileExists(TargetPath) And (Not DirectoryExists(TargetPath)) Then
   Begin
+    ApplyNearestProjectContext(TargetPath, ProjConfig);
     If (Not OptionJSONDiag) And (Not OptionQuiet) Then
       PrintBanner;
     Try
@@ -6299,6 +6352,7 @@ Begin
   // 2. Directory mode
   If (TargetPath <> '') And DirectoryExists(TargetPath) Then
   Begin
+    ApplyNearestProjectContext(TargetPath, ProjConfig);
     If (Not OptionJSONDiag) And (Not OptionQuiet) Then
       PrintBanner;
     Files := TStringList.Create;

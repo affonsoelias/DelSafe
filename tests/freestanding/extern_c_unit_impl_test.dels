@@ -1,0 +1,18 @@
+// expect-emit-pascal: cdecl;
+// expect-emit-c: void UnitCAbiTask(
+module extern_c_unit_impl_test;
+
+interface
+
+extern c procedure UnitCAbiTask(arg: USize);
+
+implementation
+
+extern c procedure UnitCAbiTask(arg: USize) is
+begin
+    if arg = 0 then
+        return;
+    end if;
+end UnitCAbiTask;
+
+end extern_c_unit_impl_test.

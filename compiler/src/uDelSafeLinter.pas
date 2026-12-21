@@ -34,6 +34,7 @@ type
     PtrFromAddrStyle: string;
     PtrFromAddrSeverity: string;
     Overrides: array of TLintOverrideRule;
+    SearchPaths: array of string;
   end;
 
   TLintIssue = record
@@ -65,6 +66,9 @@ type
     class procedure CollectIdentifiersInExpr(Expr: TASTExpr; IdentList: TStringList);
     class procedure CollectIdentifiersInStmt(Stmt: TASTStmt; IdentList: TStringList);
     class procedure CollectIdentifiersInNodeList(Nodes: TASTNodeList; IdentList: TStringList);
+    class procedure CollectTypeIdentTokens(const TypeExpr: string; IdentList: TStringList);
+    class function FindImportedModuleFileForLint(const ImpName, BaseDir: string; const Options: TLintOptions): string;
+    class function ImportDefinesAnyUsedSymbol(const ImpFile: string; UsedIdents: TStringList): Boolean;
     class function IsPascalCase(const S: string): Boolean;
     class function FixUnusedImports(const FilePath: string; UnusedImports: TStringList): Integer;
     class function FixPtrFromAddrStyle(const FilePath: string; const Issues: array of TLintIssue): Integer;
@@ -147,6 +151,9 @@ begin
       CollectIdentifiersInExpr(CallExpr.CalleeExpr, IdentList)
     else if CallExpr.Callee <> '' then
       IdentList.Add(CallExpr.Callee);
+    if Assigned(CallExpr.GenericArgs) then
+      for I := 0 to CallExpr.GenericArgs.Count - 1 do
+        CollectTypeIdentTokens(CallExpr.GenericArgs[I], IdentList);
     for I := 0 to CallExpr.Args.Count - 1 do
       CollectIdentifiersInExpr(TASTCallArg(CallExpr.Args[I]).Expr, IdentList);
   end
@@ -164,6 +171,7 @@ begin
   else if Expr is TASTCastExpr then
   begin
     CollectIdentifiersInExpr(TASTCastExpr(Expr).Expr, IdentList);
+    CollectTypeIdentTokens(TASTCastExpr(Expr).TargetType, IdentList);
   end
   else if Expr is TASTMemberAccessExpr then
   begin
@@ -220,6 +228,12 @@ begin
   begin
     for I := 0 to TASTTupleLiteralExpr(Expr).Elements.Count - 1 do
       CollectIdentifiersInExpr(TASTExpr(TASTTupleLiteralExpr(Expr).Elements[I]), IdentList);
+  end
+  else if Expr is TASTRecordWithExpr then
+  begin
+    CollectIdentifiersInExpr(TASTRecordWithExpr(Expr).BaseExpr, IdentList);
+    for I := 0 to TASTRecordWithExpr(Expr).FieldExprs.Count - 1 do
+      CollectIdentifiersInExpr(TASTExpr(TASTRecordWithExpr(Expr).FieldExprs[I]), IdentList);
   end
   else if Expr is TASTLambdaExpr then
   begin
@@ -332,7 +346,10 @@ begin
   else if Stmt is TASTVarDeclStmt then
   begin
     for I := 0 to TASTVarDeclStmt(Stmt).Decls.Count - 1 do
+    begin
+      CollectTypeIdentTokens(TASTVarDecl(TASTVarDeclStmt(Stmt).Decls[I]).TypeName, IdentList);
       CollectIdentifiersInExpr(TASTVarDecl(TASTVarDeclStmt(Stmt).Decls[I]).InitialExpr, IdentList);
+    end;
   end
   else if Stmt is TASTUnsafeStmt then
   begin
@@ -354,6 +371,205 @@ begin
   end;
 end;
 
+class procedure TDelSafeLinter.CollectTypeIdentTokens(const TypeExpr: string; IdentList: TStringList);
+var
+  I, Len, StartIdx: Integer;
+  Tok: string;
+begin
+  Len := Length(TypeExpr);
+  I := 1;
+  while I <= Len do
+  begin
+    if TypeExpr[I] in ['a'..'z', 'A'..'Z', '_'] then
+    begin
+      StartIdx := I;
+      while (I <= Len) and (TypeExpr[I] in ['a'..'z', 'A'..'Z', '0'..'9', '_']) do
+        Inc(I);
+      Tok := Copy(TypeExpr, StartIdx, I - StartIdx);
+      if Tok <> '' then
+        IdentList.Add(Tok);
+    end
+    else
+      Inc(I);
+  end;
+end;
+
+class function TDelSafeLinter.FindImportedModuleFileForLint(const ImpName, BaseDir: string; const Options: TLintOptions): string;
+  function CamelToSnakeLocal(const S: string): string;
+  var
+    K: Integer;
+  begin
+    Result := '';
+    for K := 1 to Length(S) do
+    begin
+      if (S[K] in ['A'..'Z']) and (K > 1) and (S[K - 1] <> '.') and (S[K - 1] <> '_') and
+         (S[K - 1] <> '/') and (S[K - 1] <> '\') then
+        Result := Result + '_' + LowerCase(S[K])
+      else
+        Result := Result + LowerCase(S[K]);
+    end;
+  end;
+
+  function TryDir(const Dir: string; const Rel, RelLower, RelSnake, ShortName, ShortLower, ShortSnake: string): string;
+  var
+    CleanDir, Cand: string;
+  begin
+    Result := '';
+    CleanDir := Trim(Dir);
+    if (CleanDir = '') or (not DirectoryExists(CleanDir)) then Exit;
+    CleanDir := IncludeTrailingPathDelimiter(CleanDir);
+    Cand := CleanDir + Rel + '.dels'; if FileExists(Cand) then Exit(Cand);
+    Cand := CleanDir + RelLower + '.dels'; if FileExists(Cand) then Exit(Cand);
+    Cand := CleanDir + RelSnake + '.dels'; if FileExists(Cand) then Exit(Cand);
+    if ShortName <> Rel then
+    begin
+      Cand := CleanDir + ShortName + '.dels'; if FileExists(Cand) then Exit(Cand);
+      Cand := CleanDir + ShortLower + '.dels'; if FileExists(Cand) then Exit(Cand);
+      Cand := CleanDir + ShortSnake + '.dels'; if FileExists(Cand) then Exit(Cand);
+    end;
+  end;
+
+var
+  Rel, RelLower, RelSnake, ShortName, ShortLower, ShortSnake, ExeDir, CleanBase: string;
+  I: Integer;
+begin
+  Result := '';
+  Rel := StringReplace(ImpName, '.', PathDelim, [rfReplaceAll]);
+  RelLower := LowerCase(Rel);
+  RelSnake := StringReplace(CamelToSnakeLocal(ImpName), '.', PathDelim, [rfReplaceAll]);
+  ShortName := ImpName;
+  if Pos('.', ShortName) > 0 then
+    ShortName := Copy(ShortName, LastDelimiter('.', ShortName) + 1, Length(ShortName));
+  ShortLower := LowerCase(ShortName);
+  ShortSnake := CamelToSnakeLocal(ShortName);
+
+  // 1. Same directory as linted file
+  Result := TryDir(BaseDir, Rel, RelLower, RelSnake, ShortName, ShortLower, ShortSnake);
+  if Result <> '' then Exit;
+
+  // 2. Search paths from delsafe.json (paths.delsafe) and -I flags
+  for I := 0 to High(Options.SearchPaths) do
+  begin
+    Result := TryDir(Options.SearchPaths[I], Rel, RelLower, RelSnake, ShortName, ShortLower, ShortSnake);
+    if Result <> '' then Exit;
+  end;
+
+  // 3. Project root and project root/src
+  if Options.ProjectRoot <> '' then
+  begin
+    Result := TryDir(Options.ProjectRoot, Rel, RelLower, RelSnake, ShortName, ShortLower, ShortSnake);
+    if Result <> '' then Exit;
+    Result := TryDir(IncludeTrailingPathDelimiter(Options.ProjectRoot) + 'src', Rel, RelLower, RelSnake, ShortName, ShortLower, ShortSnake);
+    if Result <> '' then Exit;
+  end;
+
+  // 4. Built-in stdlib directories relative to compiler executable
+  ExeDir := ExtractFileDir(ExpandFileName(ParamStr(0)));
+  CleanBase := ExcludeTrailingPathDelimiter(ExeDir);
+  Result := TryDir(CleanBase + PathDelim + '..' + PathDelim + 'std', Rel, RelLower, RelSnake, ShortName, ShortLower, ShortSnake);
+  if Result <> '' then Exit;
+  Result := TryDir(CleanBase + PathDelim + 'std', Rel, RelLower, RelSnake, ShortName, ShortLower, ShortSnake);
+  if Result <> '' then Exit;
+  Result := TryDir(CleanBase + PathDelim + '..', Rel, RelLower, RelSnake, ShortName, ShortLower, ShortSnake);
+end;
+
+class function TDelSafeLinter.ImportDefinesAnyUsedSymbol(const ImpFile: string; UsedIdents: TStringList): Boolean;
+var
+  SL: TStringList;
+  Src: string;
+  Lex: TDelSafeLexer;
+  Prs: TDelSafeParser;
+  ImpMod: TASTModule;
+  I, J: Integer;
+  TNode: TASTNode;
+  Enm: TASTEnumDecl;
+  SetD: TASTSetDecl;
+begin
+  Result := False;
+  if (ImpFile = '') or (not FileExists(ImpFile)) or (not Assigned(UsedIdents)) then Exit;
+
+  SL := TStringList.Create;
+  Lex := nil;
+  Prs := nil;
+  ImpMod := nil;
+  try
+    try
+      SL.LoadFromFile(ImpFile);
+      Src := SL.Text;
+      Lex := TDelSafeLexer.Create(Src, 1);
+      Prs := TDelSafeParser.Create(Lex);
+      ImpMod := Prs.ParseModule;
+      if not Assigned(ImpMod) then Exit(False);
+
+      for I := 0 to ImpMod.Functions.Count - 1 do
+        if UsedIdents.IndexOf(TASTFunction(ImpMod.Functions[I]).Name) >= 0 then
+          Exit(True);
+
+      for I := 0 to ImpMod.Constants.Count - 1 do
+        if UsedIdents.IndexOf(TASTConstDecl(ImpMod.Constants[I]).Name) >= 0 then
+          Exit(True);
+
+      for I := 0 to ImpMod.ModuleVars.Count - 1 do
+        if UsedIdents.IndexOf(TASTVarDecl(ImpMod.ModuleVars[I]).Name) >= 0 then
+          Exit(True);
+
+      for I := 0 to ImpMod.Traits.Count - 1 do
+        if UsedIdents.IndexOf(TASTTraitDecl(ImpMod.Traits[I]).Name) >= 0 then
+          Exit(True);
+
+      for I := 0 to ImpMod.ExternClasses.Count - 1 do
+        if UsedIdents.IndexOf(TASTExternClassDecl(ImpMod.ExternClasses[I]).Name) >= 0 then
+          Exit(True);
+
+      for I := 0 to ImpMod.Types.Count - 1 do
+      begin
+        TNode := ImpMod.Types[I];
+        if TNode is TASTRecordDecl then
+        begin
+          if UsedIdents.IndexOf(TASTRecordDecl(TNode).Name) >= 0 then Exit(True);
+        end
+        else if TNode is TASTEnumDecl then
+        begin
+          Enm := TASTEnumDecl(TNode);
+          if UsedIdents.IndexOf(Enm.Name) >= 0 then Exit(True);
+          for J := 0 to Enm.Variants.Count - 1 do
+            if UsedIdents.IndexOf(TASTEnumVariant(Enm.Variants[J]).Name) >= 0 then Exit(True);
+        end
+        else if TNode is TASTSetDecl then
+        begin
+          SetD := TASTSetDecl(TNode);
+          if UsedIdents.IndexOf(SetD.Name) >= 0 then Exit(True);
+          for J := 0 to SetD.Variants.Count - 1 do
+            if UsedIdents.IndexOf(TASTEnumVariant(SetD.Variants[J]).Name) >= 0 then Exit(True);
+        end
+        else if TNode is TASTArrayDecl then
+        begin
+          if UsedIdents.IndexOf(TASTArrayDecl(TNode).Name) >= 0 then Exit(True);
+        end
+        else if TNode is TASTSubrangeDecl then
+        begin
+          if UsedIdents.IndexOf(TASTSubrangeDecl(TNode).Name) >= 0 then Exit(True);
+        end
+        else if TNode is TASTMapDecl then
+        begin
+          if UsedIdents.IndexOf(TASTMapDecl(TNode).Name) >= 0 then Exit(True);
+        end
+        else if TNode is TASTTypeAliasDecl then
+        begin
+          if UsedIdents.IndexOf(TASTTypeAliasDecl(TNode).Name) >= 0 then Exit(True);
+        end;
+      end;
+    except
+      Result := False;
+    end;
+  finally
+    if Assigned(ImpMod) then ImpMod.Free;
+    if Assigned(Prs) then Prs.Free;
+    if Assigned(Lex) then Lex.Free;
+    SL.Free;
+  end;
+end;
+
 class function TDelSafeLinter.DefaultOptions: TLintOptions;
 begin
   Result.ProjectRoot := '';
@@ -361,6 +577,7 @@ begin
   Result.PtrFromAddrStyle := 'both';
   Result.PtrFromAddrSeverity := 'warning';
   SetLength(Result.Overrides, 0);
+  SetLength(Result.SearchPaths, 0);
 end;
 
 class function TDelSafeLinter.HasPtrAllow(Allows: TStringList): Boolean;
@@ -853,7 +1070,7 @@ var
   UnusedImports: TStringList;
   ScopeVarNames, ScopeVarTypes: TStringList;
   I, J, K: Integer;
-  ImpName, SubName, EffPtrStyle: string;
+  ImpName, SubName, ImpFile, EffPtrStyle: string;
   EffPtrSev: TLintSeverity;
   ModuleAllowPtr, ModuleAllowMixedLog, AllowMixedLog, IsImpUsed: Boolean;
   Func: TASTFunction;
@@ -1260,27 +1477,91 @@ begin
     AllowMixedLog := ModuleAllowMixedLog;
     AllModuleIdents.Duplicates := dupIgnore;
     AllModuleIdents.Sorted := True;
+    AllModuleIdents.CaseSensitive := False;
 
-    // 1. Collect all global identifiers referenced in the module
+    // 1. Collect all global identifiers and type names referenced in the module
+    for I := 0 to AModule.Constants.Count - 1 do
+    begin
+      CollectTypeIdentTokens(TASTConstDecl(AModule.Constants[I]).TypeName, AllModuleIdents);
+      CollectIdentifiersInExpr(TASTConstDecl(AModule.Constants[I]).ValueExpr, AllModuleIdents);
+    end;
+
     for I := 0 to AModule.ModuleVars.Count - 1 do
     begin
+      CollectTypeIdentTokens(TASTVarDecl(AModule.ModuleVars[I]).TypeName, AllModuleIdents);
       CollectIdentifiersInExpr(TASTVarDecl(AModule.ModuleVars[I]).InitialExpr, AllModuleIdents);
       CheckExprForRedundancies(TASTVarDecl(AModule.ModuleVars[I]).InitialExpr);
+    end;
+
+    for I := 0 to AModule.Types.Count - 1 do
+    begin
+      TypeNode := AModule.Types[I];
+      if TypeNode is TASTRecordDecl then
+      begin
+        for K := 0 to TASTRecordDecl(TypeNode).Fields.Count - 1 do
+          CollectTypeIdentTokens(TASTRecordField(TASTRecordDecl(TypeNode).Fields[K]).TypeName, AllModuleIdents);
+      end
+      else if TypeNode is TASTTypeAliasDecl then
+        CollectTypeIdentTokens(TASTTypeAliasDecl(TypeNode).TargetType, AllModuleIdents)
+      else if TypeNode is TASTArrayDecl then
+        CollectTypeIdentTokens(TASTArrayDecl(TypeNode).ElemType, AllModuleIdents)
+      else if TypeNode is TASTEnumDecl then
+      begin
+        for K := 0 to TASTEnumDecl(TypeNode).Variants.Count - 1 do
+          for J := 0 to TASTEnumVariant(TASTEnumDecl(TypeNode).Variants[K]).Fields.Count - 1 do
+            CollectTypeIdentTokens(TASTRecordField(TASTEnumVariant(TASTEnumDecl(TypeNode).Variants[K]).Fields[J]).TypeName, AllModuleIdents);
+      end;
     end;
 
     for I := 0 to AModule.Functions.Count - 1 do
     begin
       Func := TASTFunction(AModule.Functions[I]);
+      for K := 0 to Func.Params.Count - 1 do
+        CollectTypeIdentTokens(TASTParam(Func.Params[K]).TypeName, AllModuleIdents);
+      CollectTypeIdentTokens(Func.ReturnType, AllModuleIdents);
+      for K := 0 to Func.LocalVars.Count - 1 do
+      begin
+        CollectTypeIdentTokens(TASTVarDecl(Func.LocalVars[K]).TypeName, AllModuleIdents);
+        CollectIdentifiersInExpr(TASTVarDecl(Func.LocalVars[K]).InitialExpr, AllModuleIdents);
+      end;
       CollectIdentifiersInNodeList(Func.Body, AllModuleIdents);
       CollectIdentifiersInNodeList(Func.Requires, AllModuleIdents);
       CollectIdentifiersInNodeList(Func.Ensures, AllModuleIdents);
+    end;
+
+    for I := 0 to AModule.Impls.Count - 1 do
+    begin
+      CollectTypeIdentTokens(TASTImplDecl(AModule.Impls[I]).TargetTypeName, AllModuleIdents);
+      CollectTypeIdentTokens(TASTImplDecl(AModule.Impls[I]).TraitName, AllModuleIdents);
+      for K := 0 to TASTImplDecl(AModule.Impls[I]).Methods.Count - 1 do
+      begin
+        Func := TASTFunction(TASTImplDecl(AModule.Impls[I]).Methods[K]);
+        for J := 0 to Func.Params.Count - 1 do
+          CollectTypeIdentTokens(TASTParam(Func.Params[J]).TypeName, AllModuleIdents);
+        CollectTypeIdentTokens(Func.ReturnType, AllModuleIdents);
+        for J := 0 to Func.LocalVars.Count - 1 do
+        begin
+          CollectTypeIdentTokens(TASTVarDecl(Func.LocalVars[J]).TypeName, AllModuleIdents);
+          CollectIdentifiersInExpr(TASTVarDecl(Func.LocalVars[J]).InitialExpr, AllModuleIdents);
+        end;
+        CollectIdentifiersInNodeList(Func.Body, AllModuleIdents);
+        CollectIdentifiersInNodeList(Func.Requires, AllModuleIdents);
+        CollectIdentifiersInNodeList(Func.Ensures, AllModuleIdents);
+      end;
     end;
 
     CollectIdentifiersInNodeList(AModule.InitBody, AllModuleIdents);
     CollectIdentifiersInNodeList(AModule.FiniBody, AllModuleIdents);
 
     if Assigned(AModule.ProgramBlock) then
+    begin
+      for K := 0 to AModule.ProgramBlock.LocalVars.Count - 1 do
+      begin
+        CollectTypeIdentTokens(TASTVarDecl(AModule.ProgramBlock.LocalVars[K]).TypeName, AllModuleIdents);
+        CollectIdentifiersInExpr(TASTVarDecl(AModule.ProgramBlock.LocalVars[K]).InitialExpr, AllModuleIdents);
+      end;
       CollectIdentifiersInNodeList(AModule.ProgramBlock.Body, AllModuleIdents);
+    end;
 
     // 2. Rule L002: Unused Imports Check
     for I := 0 to AModule.Imports.Count - 1 do
@@ -1303,6 +1584,14 @@ begin
             Break;
           end;
         end;
+      end;
+
+      // Resolve imported module to check unqualified calls, types, constants, and enum variants
+      if not IsImpUsed then
+      begin
+        ImpFile := FindImportedModuleFileForLint(ImpName, ExtractFileDir(ExpandFileName(FilePath)), Options);
+        if (ImpFile <> '') and ImportDefinesAnyUsedSymbol(ImpFile, AllModuleIdents) then
+          IsImpUsed := True;
       end;
 
       if not IsImpUsed then

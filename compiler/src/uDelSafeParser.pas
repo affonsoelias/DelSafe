@@ -3889,7 +3889,9 @@ begin
           for I := 0 to Result.Functions.Count - 1 do
           begin
             StubFunc := TASTFunction(Result.Functions[I]);
-            if StubFunc.IsInterfaceDecl and SameText(StubFunc.Name, ImplFunc.Name) then
+            if (StubFunc.IsInterfaceDecl or
+                (StubFunc.IsExtern and (StubFunc.ExternAbi = 'c') and (StubFunc.ExternLib = '') and (not ImplFunc.IsExtern))) and
+               SameText(StubFunc.Name, ImplFunc.Name) then
             begin
               StubIdx := I;
               Break;
@@ -3933,6 +3935,8 @@ begin
               ImplFunc.DocComment := StubFunc.DocComment;
             if StubFunc.IsExport then ImplFunc.IsExport := True;
             if StubFunc.IsCdecl then ImplFunc.IsCdecl := True;
+            if StubFunc.IsExtern and (StubFunc.ExternAbi = 'c') then
+              ImplFunc.IsCdecl := True;
             if ImplFunc.InlineMode = '' then ImplFunc.InlineMode := StubFunc.InlineMode;
             if StubFunc.IsCold then ImplFunc.IsCold := True;
             if StubFunc.IsMustUse then ImplFunc.IsMustUse := True;
