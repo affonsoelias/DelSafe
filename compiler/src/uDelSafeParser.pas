@@ -126,7 +126,11 @@ type
 
     function ParseExpr: TASTExpr;
     function ParseLogicalExpr: TASTExpr;
+    function ParseLogicalOrExpr: TASTExpr;
+    function ParseLogicalAndExpr: TASTExpr;
     function ParseRelationalExpr: TASTExpr;
+    function ParseBitwiseOrExpr: TASTExpr;
+    function ParseBitwiseAndExpr: TASTExpr;
     function ParseAdditiveExpr: TASTExpr;
     function ParseMultiplicativeExpr: TASTExpr;
     function ParseCastExpr: TASTExpr;
@@ -3204,6 +3208,8 @@ begin
     else
     begin
       Expect(tokRParen, 'Expected ")" to close expression');
+      if ArgExpr is TASTBinaryExpr then
+        TASTBinaryExpr(ArgExpr).IsParenthesized := True;
       Result := ArgExpr;
     end;
   end
@@ -3511,15 +3517,14 @@ begin
   Result := Left;
 end;
 
-function TDelSafeParser.ParseRelationalExpr: TASTExpr;
+function TDelSafeParser.ParseBitwiseAndExpr: TASTExpr;
 var
   Left: TASTExpr;
   Op: string;
   Line, Col: Integer;
 begin
   Left := ParseAdditiveExpr;
-  while Check(tokEqual) or Check(tokNotEqual) or Check(tokLess) or
-        Check(tokLessEqual) or Check(tokGreater) or Check(tokGreaterEqual) or Check(tokIn) do
+  while Check(tokBitAnd) do
   begin
     Line := FCurTok.Line;
     Col := FCurTok.Col;
@@ -3530,20 +3535,93 @@ begin
   Result := Left;
 end;
 
-function TDelSafeParser.ParseLogicalExpr: TASTExpr;
+function TDelSafeParser.ParseBitwiseOrExpr: TASTExpr;
+var
+  Left: TASTExpr;
+  Op: string;
+  Line, Col: Integer;
+begin
+  Left := ParseBitwiseAndExpr;
+  while Check(tokBitOr) do
+  begin
+    Line := FCurTok.Line;
+    Col := FCurTok.Col;
+    Op := FCurTok.Value;
+    Advance;
+    Left := TASTBinaryExpr.Create(Line, Col, Left, Op, ParseBitwiseAndExpr);
+  end;
+  Result := Left;
+end;
+
+function TDelSafeParser.ParseRelationalExpr: TASTExpr;
+var
+  Left: TASTExpr;
+  Op: string;
+  Line, Col: Integer;
+begin
+  Left := ParseBitwiseOrExpr;
+  while Check(tokEqual) or Check(tokNotEqual) or Check(tokLess) or
+        Check(tokLessEqual) or Check(tokGreater) or Check(tokGreaterEqual) or Check(tokIn) do
+  begin
+    Line := FCurTok.Line;
+    Col := FCurTok.Col;
+    Op := FCurTok.Value;
+    Advance;
+    Left := TASTBinaryExpr.Create(Line, Col, Left, Op, ParseBitwiseOrExpr);
+  end;
+  Result := Left;
+end;
+
+function TDelSafeParser.ParseLogicalAndExpr: TASTExpr;
 var
   Left: TASTExpr;
   Op: string;
   Line, Col: Integer;
 begin
   Left := ParseRelationalExpr;
-  while Check(tokAnd) or Check(tokOr) or Check(tokXor) or Check(tokImplies) do
+  while Check(tokAnd) do
   begin
     Line := FCurTok.Line;
     Col := FCurTok.Col;
     Op := FCurTok.Value;
     Advance;
     Left := TASTBinaryExpr.Create(Line, Col, Left, Op, ParseRelationalExpr);
+  end;
+  Result := Left;
+end;
+
+function TDelSafeParser.ParseLogicalOrExpr: TASTExpr;
+var
+  Left: TASTExpr;
+  Op: string;
+  Line, Col: Integer;
+begin
+  Left := ParseLogicalAndExpr;
+  while Check(tokOr) or Check(tokXor) do
+  begin
+    Line := FCurTok.Line;
+    Col := FCurTok.Col;
+    Op := FCurTok.Value;
+    Advance;
+    Left := TASTBinaryExpr.Create(Line, Col, Left, Op, ParseLogicalAndExpr);
+  end;
+  Result := Left;
+end;
+
+function TDelSafeParser.ParseLogicalExpr: TASTExpr;
+var
+  Left: TASTExpr;
+  Op: string;
+  Line, Col: Integer;
+begin
+  Left := ParseLogicalOrExpr;
+  while Check(tokImplies) do
+  begin
+    Line := FCurTok.Line;
+    Col := FCurTok.Col;
+    Op := FCurTok.Value;
+    Advance;
+    Left := TASTBinaryExpr.Create(Line, Col, Left, Op, ParseLogicalOrExpr);
   end;
   Result := Left;
 end;

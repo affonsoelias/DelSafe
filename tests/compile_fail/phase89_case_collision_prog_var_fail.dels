@@ -1,0 +1,15 @@
+// expect-error: E0428
+module phase89_case_collision_prog_var_fail;
+
+type
+    Acc = record
+        total: Int32;
+    end record;
+
+program Main;
+var
+    acc: Acc;
+begin
+    acc := Acc(0);
+    PrintLn("%d", acc.total);
+end phase89_case_collision_prog_var_fail.

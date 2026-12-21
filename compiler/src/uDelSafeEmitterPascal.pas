@@ -4432,7 +4432,8 @@ Begin
               (Bin.Op = '>') Or (Bin.Op = '>=') Or SameText(Bin.Op, 'implies')
               Or SameText(Bin.Op, 'in') Then
              Exit('Bool');
-           If SameText(Bin.Op, 'and') Or SameText(Bin.Op, 'or') Then
+           If SameText(Bin.Op, 'and') Or SameText(Bin.Op, 'or') Or
+              (Bin.Op = '&') Or (Bin.Op = '|') Then
              Begin
                LeftType := GetExprTypeName(Bin.Left);
                If LeftType = 'Bool' Then Exit('Bool');
@@ -5239,6 +5240,10 @@ Begin
       If Bin.Op = 'implies' Then
         Result := Format('((not (%s)) or (%s))', [EmitExpr(Bin.Left), EmitExpr(
                   Bin.Right)])
+      Else If Bin.Op = '&' Then
+        Result := Format('(%s and %s)', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)])
+      Else If Bin.Op = '|' Then
+        Result := Format('(%s or %s)', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)])
       Else If Bin.Op = '/' Then
              Begin
                If (Bin.Right is TASTLiteralExpr) And (Pos('.', TASTLiteralExpr(

@@ -4,9 +4,9 @@ unit uDelSafeLinter;
 {$codepage utf8}
 
 // =============================================================================
-// uDelSafeLinter — Static Code Quality Analyzer (`delsafec lint`, L001–L007)
+// uDelSafeLinter — Static Code Quality Analyzer (`delsafec lint`, L001–L008)
 // -----------------------------------------------------------------------------
-// Purpose:        Detects unused imports/variables and style violations (L001-L007),
+// Purpose:        Detects unused imports/variables and style violations (L001-L008),
 //                 honoring @allow(...) attributes and optional `--fix` rewrites.
 // Inputs/Outputs: Source file / directory -> lint findings & auto-fixes.
 // Used by:        delsafec.lpr
@@ -73,6 +73,7 @@ type
     class procedure ResolvePtrRuleForFile(const FilePath: string; const Options: TLintOptions;
       out EffStyle: string; out EffSev: TLintSeverity);
     class function HasPtrAllow(Allows: TStringList): Boolean;
+    class function HasMixedLogicalAllow(Allows: TStringList): Boolean;
   public
     class function DefaultOptions: TLintOptions;
     class function AddIssue(var Res: TLintResult; const ARuleId, ARuleCode, AMessage, AFileName: string;
@@ -373,6 +374,21 @@ begin
   begin
     S := LowerCase(Trim(Allows[I]));
     if (S = 'ptr-from-addr-style') or (S = 'ptr_from_addr_style') or (S = 'l007') or (S = 'all') then
+      Exit(True);
+  end;
+end;
+
+class function TDelSafeLinter.HasMixedLogicalAllow(Allows: TStringList): Boolean;
+var
+  I: Integer;
+  S: string;
+begin
+  Result := False;
+  if not Assigned(Allows) then Exit;
+  for I := 0 to Allows.Count - 1 do
+  begin
+    S := LowerCase(Trim(Allows[I]));
+    if (S = 'mixed-logical-precedence') or (S = 'mixed_logical_precedence') or (S = 'l008') or (S = 'all') then
       Exit(True);
   end;
 end;
@@ -839,8 +855,9 @@ var
   I, J, K: Integer;
   ImpName, SubName, EffPtrStyle: string;
   EffPtrSev: TLintSeverity;
-  ModuleAllowPtr, IsImpUsed: Boolean;
+  ModuleAllowPtr, ModuleAllowMixedLog, AllowMixedLog, IsImpUsed: Boolean;
   Func: TASTFunction;
+  ImplNode: TASTImplDecl;
   ParamNode: TASTParam;
   VarNode: TASTVarDecl;
   TypeNode: TASTNode;
@@ -1079,6 +1096,20 @@ var
             Format('Redundant boolean comparison with literal "%s". Simplify the condition.', [TASTLiteralExpr(BinExpr.Right).Value]),
             FilePath, BinExpr.Line, BinExpr.Col, lsHint);
       end;
+      // L008: Unparenthesized mixed "and" inside "or"/"xor"
+      if (not AllowMixedLog) and (SameText(BinExpr.Op, 'or') or SameText(BinExpr.Op, 'xor')) then
+      begin
+        if (BinExpr.Left is TASTBinaryExpr) and SameText(TASTBinaryExpr(BinExpr.Left).Op, 'and') and
+           (not TASTBinaryExpr(BinExpr.Left).IsParenthesized) then
+          AddIssue(Result, 'mixed-logical-precedence', 'L008',
+            'Mixed "and" and "or"/"xor" without parentheses; add parentheses to clarify precedence (e.g., "(a and b) or c").',
+            FilePath, BinExpr.Line, BinExpr.Col, lsWarning)
+        else if (BinExpr.Right is TASTBinaryExpr) and SameText(TASTBinaryExpr(BinExpr.Right).Op, 'and') and
+                (not TASTBinaryExpr(BinExpr.Right).IsParenthesized) then
+          AddIssue(Result, 'mixed-logical-precedence', 'L008',
+            'Mixed "and" and "or"/"xor" without parentheses; add parentheses to clarify precedence (e.g., "a or (b and c)").',
+            FilePath, BinExpr.Line, BinExpr.Col, lsWarning);
+      end;
       CheckExprForRedundancies(BinExpr.Left);
       CheckExprForRedundancies(BinExpr.Right);
     end
@@ -1225,12 +1256,17 @@ begin
   try
     ResolvePtrRuleForFile(FilePath, Options, EffPtrStyle, EffPtrSev);
     ModuleAllowPtr := HasPtrAllow(AModule.LintAllows);
+    ModuleAllowMixedLog := HasMixedLogicalAllow(AModule.LintAllows);
+    AllowMixedLog := ModuleAllowMixedLog;
     AllModuleIdents.Duplicates := dupIgnore;
     AllModuleIdents.Sorted := True;
 
     // 1. Collect all global identifiers referenced in the module
     for I := 0 to AModule.ModuleVars.Count - 1 do
+    begin
       CollectIdentifiersInExpr(TASTVarDecl(AModule.ModuleVars[I]).InitialExpr, AllModuleIdents);
+      CheckExprForRedundancies(TASTVarDecl(AModule.ModuleVars[I]).InitialExpr);
+    end;
 
     for I := 0 to AModule.Functions.Count - 1 do
     begin
@@ -1334,8 +1370,10 @@ begin
         end;
       end;
 
-      // L003: Dead code and Redundancies
+      // L003: Dead code and Redundancies (includes L008 mixed logical check)
+      AllowMixedLog := ModuleAllowMixedLog or HasMixedLogicalAllow(Func.LintAllows);
       CheckStmtListForDeadCode(Func.Body);
+      AllowMixedLog := ModuleAllowMixedLog;
 
       // L007: PtrFromAddr<T> vs as ^T style check
       ScopeVarNames.Clear;
@@ -1368,6 +1406,7 @@ begin
         end;
       end;
 
+      AllowMixedLog := ModuleAllowMixedLog;
       CheckStmtListForDeadCode(AModule.ProgramBlock.Body);
 
       ScopeVarNames.Clear;
@@ -1377,6 +1416,19 @@ begin
       for J := 0 to AModule.ProgramBlock.LocalVars.Count - 1 do
         AddScopeVar(TASTVarDecl(AModule.ProgramBlock.LocalVars[J]).Name, TASTVarDecl(AModule.ProgramBlock.LocalVars[J]).TypeName);
       CheckStmtListForPtrStyle(AModule.ProgramBlock.Body, ModuleAllowPtr);
+    end;
+
+    // 5b. Inspect impl methods for L003/L005/L008
+    for I := 0 to AModule.Impls.Count - 1 do
+    begin
+      ImplNode := TASTImplDecl(AModule.Impls[I]);
+      for J := 0 to ImplNode.Methods.Count - 1 do
+      begin
+        Func := TASTFunction(ImplNode.Methods[J]);
+        AllowMixedLog := ModuleAllowMixedLog or HasMixedLogicalAllow(Func.LintAllows);
+        CheckStmtListForDeadCode(Func.Body);
+        AllowMixedLog := ModuleAllowMixedLog;
+      end;
     end;
 
     // If Fix flag was requested, apply safe fixes (ptr style first so line numbers remain exact)

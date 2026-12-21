@@ -1,0 +1,20 @@
+// expect-error: E0428
+module phase89_case_collision_ctor_shadow_fail;
+
+type
+    Acc = record
+        total: Int32;
+    end record;
+
+function MakeAcc return Int32 is
+var
+    acc: Acc;
+begin
+    acc := Acc(0);
+    return acc.total;
+end MakeAcc;
+
+program Main;
+begin
+    PrintLn("%d", MakeAcc());
+end phase89_case_collision_ctor_shadow_fail.

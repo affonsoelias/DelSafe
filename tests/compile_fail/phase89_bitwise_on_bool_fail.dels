@@ -1,0 +1,12 @@
+// expect-error: E0308
+module phase89_bitwise_on_bool_fail;
+
+program Main;
+var
+    a, b, c: Bool;
+begin
+    a := true;
+    b := false;
+    c := a & b;
+    PrintLn("%d", Int32(c));
+end phase89_bitwise_on_bool_fail.

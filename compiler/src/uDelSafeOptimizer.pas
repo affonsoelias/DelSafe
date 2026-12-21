@@ -197,6 +197,18 @@ begin
         Inc(FStats.FoldedConstants);
         Exit(True);
       end
+      else if Op = '&' then
+      begin
+        NewExpr := TASTLiteralExpr.Create(Bin.Line, Bin.Col, lkInt, IntToStr(LVal and RVal));
+        Inc(FStats.FoldedConstants);
+        Exit(True);
+      end
+      else if Op = '|' then
+      begin
+        NewExpr := TASTLiteralExpr.Create(Bin.Line, Bin.Col, lkInt, IntToStr(LVal or RVal));
+        Inc(FStats.FoldedConstants);
+        Exit(True);
+      end
       else if (Op = '==') or (Op = '=') then
       begin
         ResBool := (LVal = RVal);

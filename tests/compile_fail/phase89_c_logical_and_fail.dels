@@ -1,0 +1,10 @@
+// expect-error: &&
+module phase89_c_logical_and_fail;
+
+program Main;
+var
+    ok: Bool;
+begin
+    ok := true && false;
+    PrintLn("%d", Int32(ok));
+end phase89_c_logical_and_fail.

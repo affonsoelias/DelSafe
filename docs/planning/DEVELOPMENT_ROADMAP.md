@@ -825,11 +825,11 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
 
 > **Pascal/Ada Clarity Principle**: Eliminate subtle operator precedence and backend-parity surprises with clear DelSafe diagnostics — without introducing C-style `&&` / `||` operators or breaking DelSafe's readable DNA:
 
-- [ ] **89.1 Logical vs. Bitwise Operator Hygiene (`and`/`or` vs. `&`/`|`, No `&&`/`||`)**:
+- [x] **89.1 Logical vs. Bitwise Operator Hygiene (`and`/`or` vs. `&`/`|`, No `&&`/`||`)**:
   - Preserve `and` / `or` as DelSafe's boolean operators (intentionally excluding `&&` and `||`).
   - Fix flat left-to-right precedence in `compiler/src/uDelSafeParser.pas` (`ParseLogicalExpr`) so `and` binds tighter than `or` (or require explicit parentheses when mixing `and` and `or`, Ada-style).
   - Separate `&` and `|` in `compiler/src/uDelSafeLexer.pas` / `uDelSafeTypeChecker.pas` as pure bitwise operators (emitting a didactic error suggesting `and`/`or` if used on `Bool`), preceded by non-breaking `delsafec lint` warnings for `&`/`|` on `Bool` and unparenthesized mixed `and`/`or`.
-- [ ] **89.2 Case-Insensitive Identifier Collision Detection (Pascal Backend Parity)**:
+- [x] **89.2 Case-Insensitive Identifier Collision Detection (Pascal Backend Parity)**:
   - Detect case-only identifier collisions in the same scope/module (e.g., variable `acc` alongside record/enum type `Acc`) during DelSafe semantic analysis (`compiler/src/uDelSafeSymbols.pas` / `uDelSafeTypeChecker.pas`) — or safely disambiguate emitted names in `compiler/src/uDelSafeEmitterPascal.pas` — so users get a clear DelSafe diagnostic instead of a late Free Pascal `Duplicate identifier` error.
 - [ ] **89.3 Canonical Lambda Syntax (`return Type` + Mandatory `is` for Block Bodies)**:
   - Standardize explicit lambda return annotations on `fn(...) return Type` (matching `function ... return Type` and keeping `:` exclusively for parameter/variable types), removing `fn(...): Type` with a didactic parser error (`Expected "return Type" instead of ": Type" for lambda return type`).

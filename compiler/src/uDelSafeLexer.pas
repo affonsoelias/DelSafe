@@ -683,8 +683,13 @@ begin
           ReadChar;
           Result := CreateToken(tokBitAndAssign, '&=', StartLine, StartCol);
         end
+        else if PeekChar = '&' then
+        begin
+          ReadChar;
+          raise EDelSafeLexerError.Create('Operator "&&" is not supported in DelSafe; use "and" for boolean logic or "&" for bitwise AND', StartLine, StartCol);
+        end
         else
-          Result := CreateToken(tokAnd, 'and', StartLine, StartCol);
+          Result := CreateToken(tokBitAnd, '&', StartLine, StartCol);
       end;
     '|':
       begin
@@ -694,8 +699,13 @@ begin
           ReadChar;
           Result := CreateToken(tokBitOrAssign, '|=', StartLine, StartCol);
         end
+        else if PeekChar = '|' then
+        begin
+          ReadChar;
+          raise EDelSafeLexerError.Create('Operator "||" is not supported in DelSafe; use "or" for boolean logic or "|" for bitwise OR', StartLine, StartCol);
+        end
         else
-          Result := CreateToken(tokOr, 'or', StartLine, StartCol);
+          Result := CreateToken(tokBitOr, '|', StartLine, StartCol);
       end;
     '(':
       begin

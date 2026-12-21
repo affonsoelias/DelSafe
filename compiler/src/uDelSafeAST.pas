@@ -89,6 +89,7 @@ type
     Left: TASTExpr;
     Op: string;
     Right: TASTExpr;
+    IsParenthesized: Boolean;
     constructor Create(ALine, ACol: Integer; ALeft: TASTExpr; const AOp: string; ARight: TASTExpr);
     destructor Destroy; override;
     function Dump(Indent: Integer = 0): string; override;
@@ -878,6 +879,7 @@ begin
   Left := ALeft;
   Op := AOp;
   Right := ARight;
+  IsParenthesized := False;
 end;
 
 destructor TASTBinaryExpr.Destroy;
@@ -2474,7 +2476,11 @@ begin
   else if Node is TASTMemberAccessExpr then
     Exit(TASTMemberAccessExpr.Create(Node.Line, Node.Col, TASTExpr(CloneASTNode(TASTMemberAccessExpr(Node).Target)), TASTMemberAccessExpr(Node).Member))
   else if Node is TASTBinaryExpr then
-    Exit(TASTBinaryExpr.Create(Node.Line, Node.Col, TASTExpr(CloneASTNode(TASTBinaryExpr(Node).Left)), TASTBinaryExpr(Node).Op, TASTExpr(CloneASTNode(TASTBinaryExpr(Node).Right))))
+  begin
+    Result := TASTBinaryExpr.Create(Node.Line, Node.Col, TASTExpr(CloneASTNode(TASTBinaryExpr(Node).Left)), TASTBinaryExpr(Node).Op, TASTExpr(CloneASTNode(TASTBinaryExpr(Node).Right)));
+    TASTBinaryExpr(Result).IsParenthesized := TASTBinaryExpr(Node).IsParenthesized;
+    Exit;
+  end
   else if Node is TASTUnaryExpr then
   begin
     Result := TASTUnaryExpr.Create(Node.Line, Node.Col, TASTUnaryExpr(Node).Op, TASTExpr(CloneASTNode(TASTUnaryExpr(Node).Expr)));

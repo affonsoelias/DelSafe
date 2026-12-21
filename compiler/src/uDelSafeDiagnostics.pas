@@ -1664,6 +1664,17 @@ begin
     Result :=
       'E0425: Cannot Find Identifier / Symbol in Scope' + LineEnding + LineEnding +
       'The variable, constant, or routine name is undeclared in the current scope. Check for typos or missing module imports.'
+  else if C = 'E0428' then
+    Result :=
+      'E0428: Case-Insensitive Identifier Collision (Free Pascal Parity)' + LineEnding + LineEnding +
+      'DelSafe targets Free Pascal (which is case-insensitive) as well as C99. Two identifiers in the same scope, ' +
+      'record, or program block that differ only by letter case (for example, type `Acc` and variable `acc`) collide in Free Pascal.' + LineEnding + LineEnding +
+      'Failing example:' + LineEnding +
+      '  type Acc = record total: Int32; end record;' + LineEnding +
+      '  program Main; var acc: Acc; // E0428!' + LineEnding + LineEnding +
+      'Fixed example:' + LineEnding +
+      '  type Accum = record total: Int32; end record;' + LineEnding +
+      '  program Main; var acc: Accum;'
   else if (C = 'E0499') or (C = 'E0502') or (C = 'E0505') then
     Result :=
       C + ': Conflicting Borrow (Aliasing + Mutability Violation)' + LineEnding + LineEnding +
@@ -1773,6 +1784,7 @@ begin
     '  E0384  Cannot mutate immutable "let" binding' + LineEnding +
     '  E0412  Undefined type in scope' + LineEnding +
     '  E0425  Undefined identifier in scope' + LineEnding +
+    '  E0428  Case-insensitive identifier collision (Free Pascal parity)' + LineEnding +
     '  E0499  Cannot borrow mutably more than once' + LineEnding +
     '  E0502  Cannot borrow mutably while immutably borrowed' + LineEnding +
     '  E0505  Cannot move out of borrowed value' + LineEnding +

@@ -164,7 +164,10 @@ begin
       FSymbols[Idx] := Sym;
       Exit;
     end;
-    raise Exception.CreateFmt('Symbol "%s" already defined in this scope at line %d', [Sym.Name, TSymbol(FSymbols[Idx]).Line]);
+    if TSymbol(FSymbols[Idx]).Name <> Sym.Name then
+      raise Exception.CreateFmt('Identifier "%s" collides case-insensitively with "%s" already defined in this scope at line %d (DelSafe enforces case-insensitive uniqueness for Free Pascal compatibility)', [Sym.Name, TSymbol(FSymbols[Idx]).Name, TSymbol(FSymbols[Idx]).Line])
+    else
+      raise Exception.CreateFmt('Symbol "%s" already defined in this scope at line %d', [Sym.Name, TSymbol(FSymbols[Idx]).Line]);
   end;
   FSymbols.Add(Sym);
 end;

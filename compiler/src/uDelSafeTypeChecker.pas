@@ -491,12 +491,12 @@ begin
       Val := LVal shr RVal;
       Exit(True);
     end
-    else if SameText(Bin.Op, 'and') then
+    else if SameText(Bin.Op, 'and') or (Bin.Op = '&') then
     begin
       Val := LVal and RVal;
       Exit(True);
     end
-    else if SameText(Bin.Op, 'or') then
+    else if SameText(Bin.Op, 'or') or (Bin.Op = '|') then
     begin
       Val := LVal or RVal;
       Exit(True);
@@ -3599,6 +3599,26 @@ begin
     else Exit(LeftType);
   end;
 
+  // Pure bitwise operators: & and | (integers only; reject Bool with didactic error)
+  if (Bin.Op = '&') or (Bin.Op = '|') then
+  begin
+    if (LeftType = 'Bool') or (RightType = 'Bool') then
+    begin
+      if Bin.Op = '&' then
+        Error('E0308', 'Bitwise operator "&" cannot be used with Bool; use "and" for boolean logic', Bin.Line, Bin.Col)
+      else
+        Error('E0308', 'Bitwise operator "|" cannot be used with Bool; use "or" for boolean logic', Bin.Line, Bin.Col);
+    end;
+    if (not IsIntegerType(LeftType)) or (not IsIntegerType(RightType)) then
+      Error('E0369', Format('Bitwise operator "%s" requires integer operands, found: "%s" and "%s"', [Bin.Op, LeftType, RightType]), Bin.Line, Bin.Col);
+    if LeftType = 'IntLiteral' then
+    begin
+      if RightType = 'IntLiteral' then Exit('Int32')
+      else Exit(RightType);
+    end;
+    Exit(LeftType);
+  end;
+
   // Logical and bitwise operations: and, or, xor, implies
   if SameText(Bin.Op, 'and') or SameText(Bin.Op, 'or') or SameText(Bin.Op, 'xor') or SameText(Bin.Op, 'implies') then
   begin
@@ -4808,6 +4828,10 @@ begin
   if (not Assigned(Sym)) or (Sym.Kind = skVariable) or (Sym.Kind = skTrait) then
   begin
     TypeSym := FSymbols.ResolveTypeSymbol(Call.Callee);
+    if Assigned(Sym) and (Sym.Kind = skVariable) and Assigned(TypeSym) and
+       (TypeSym.Node is TASTRecordDecl) then
+      Error('E0428', Format('Cannot call record constructor "%s(...)" because local variable/parameter "%s" (line %d) collides with it case-insensitively in Free Pascal; rename the variable or the record',
+        [TASTRecordDecl(TypeSym.Node).Name, Sym.Name, Sym.Line]), Call.Line, Call.Col);
     if Assigned(TypeSym) and (TypeSym.Kind <> skTrait) then
       Sym := TypeSym
     else
@@ -8634,10 +8658,10 @@ end;
 
 procedure TDelSafeTypeChecker.CheckVarDecl(VarDecl: TASTVarDecl);
 var
-  VarInitType, ElemType: string;
+  VarInitType, ElemType, KindLabel: string;
   IsFixed: Boolean;
   DimN, I: Integer;
-  Sym: TSymbol;
+  Sym, GlobalSym: TSymbol;
   RecDecl: TASTRecordDecl;
   EmptyB: TConstBindingArray;
   InitIv: TIntInterval;
@@ -8714,6 +8738,26 @@ begin
       SetLength(EmptyB, 0);
       if TryEvalIntInterval(VarDecl.InitialExpr, InitIv, EmptyB) and InitIv.HasBounds then
         SetVarInterval(VarDecl.Name, InitIv);
+    end;
+  end;
+
+  if (FCurrentFunction = nil) and (FSymbols.CurrentScope <> FSymbols.GlobalScope) then
+  begin
+    GlobalSym := FSymbols.GlobalScope.ResolveLocal(VarDecl.Name);
+    if Assigned(GlobalSym) and (GlobalSym.SourceModule = '') and
+       ((GlobalSym.Line > 0) or Assigned(GlobalSym.Node)) and
+       (GlobalSym.Kind in [skType, skFunction, skConstant, skVariable]) then
+    begin
+      case GlobalSym.Kind of
+        skType:     KindLabel := 'type';
+        skFunction: KindLabel := 'routine';
+        skConstant: KindLabel := 'constant';
+        skVariable: KindLabel := 'module variable';
+      else
+        KindLabel := 'symbol';
+      end;
+      Error('E0428', Format('Identifier "%s" in program block collides case-insensitively with %s "%s" declared at line %d (rename one of them for Free Pascal backend compatibility)',
+        [VarDecl.Name, KindLabel, GlobalSym.Name, GlobalSym.Line]), VarDecl.Line, VarDecl.Col);
     end;
   end;
 
@@ -9490,6 +9534,7 @@ var
   Func: TASTFunction;
   TraitD: TASTTraitDecl;
   ImplD: TASTImplDecl;
+  F1, F2: TASTRecordField;
 begin
   for I := 0 to AModule.Types.Count - 1 do
   begin
@@ -9497,6 +9542,18 @@ begin
     if Node is TASTRecordDecl then
     begin
       Rec := TASTRecordDecl(Node);
+      if Rec.SourceModule = '' then
+        for J := 0 to Rec.Fields.Count - 1 do
+        begin
+          F1 := TASTRecordField(Rec.Fields[J]);
+          for K := J + 1 to Rec.Fields.Count - 1 do
+          begin
+            F2 := TASTRecordField(Rec.Fields[K]);
+            if SameText(F1.Name, F2.Name) then
+              Error('E0428', Format('Duplicate field "%s" in record "%s" collides case-insensitively with "%s" at line %d',
+                [F2.Name, Rec.Name, F1.Name, F1.Line]), F2.Line, F2.Col);
+          end;
+        end;
       if Rec.GenericParams.Count = 0 then
         for J := 0 to Rec.Fields.Count - 1 do
           TASTRecordField(Rec.Fields[J]).TypeName := NormalizeTypeName(TASTRecordField(Rec.Fields[J]).TypeName);

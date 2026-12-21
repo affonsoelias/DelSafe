@@ -153,6 +153,8 @@ type
     tokMinus,          // -
     tokStar,           // *
     tokSlash,          // /
+    tokBitAnd,         // &
+    tokBitOr,          // |
     tokLParen,         // (
     tokRParen,         // )
     tokLBracket,       // [
@@ -295,6 +297,8 @@ begin
     tokMinus:         Result := '-';
     tokStar:          Result := '*';
     tokSlash:         Result := '/';
+    tokBitAnd:        Result := '&';
+    tokBitOr:         Result := '|';
     tokLParen:        Result := '(';
     tokRParen:        Result := ')';
     tokLBracket:      Result := '[';

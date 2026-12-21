@@ -1,0 +1,47 @@
+module phase89a_operators_and_hygiene_test;
+
+// Phase 89.1 regression:
+// - `and` binds tighter than `or` / `xor`, which bind tighter than `implies`.
+// - `&` and `|` are pure bitwise operators binding tighter than comparisons.
+// - Explicit parentheses clarify mixed logical expressions (L008 lint rule).
+
+const
+    C_MASK = $FF & $0F | $20;
+
+program Main;
+var
+    flags: Int32;
+    a, b, c: Int32;
+    r1, r2, r3, r4: Bool;
+begin
+    // 1. Logical precedence: and > or / xor > implies
+    r1 := true or false and false;
+    Assert(r1, "true or false and false must be true");
+
+    r2 := false or true and false;
+    Assert(not r2, "false or true and false must be false");
+
+    r3 := false and true or true;
+    Assert(r3, "false and true or true must be true");
+
+    r4 := false and false implies false;
+    Assert(r4, "false and false implies false must be true");
+
+    // Parenthesized form matches unparenthesized precedence
+    Assert((true or (false and false)) = r1);
+    Assert((false or (true and false)) = r2);
+
+    // 2. Bitwise & and | bind tighter than = and <>
+    flags := $15;
+    Assert(flags & $0F = $05, "flags & $0F = $05 must parse as (flags & $0F) = $05");
+    Assert(flags | $20 <> $15, "flags | $20 <> $15 must parse as (flags | $20) <> $15");
+    Assert(C_MASK = $2F, "const C_MASK = $FF & $0F | $20 must equal $2F");
+
+    a := $0F;
+    b := $05;
+    c := $20;
+    Assert((a & b | c) = ((a & b) | c), "bitwise & binds tighter than |");
+    Assert((c | a & b) = (c | (a & b)), "bitwise & binds tighter than | (rhs)");
+
+    PrintLn("PHASE89A_OPERATORS_HYGIENE_OK");
+end phase89a_operators_and_hygiene_test.

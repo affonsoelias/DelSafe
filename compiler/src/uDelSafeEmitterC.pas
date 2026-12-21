@@ -3978,7 +3978,7 @@ begin
     if (Bin.Op = '=') or (Bin.Op = '<>') or (Bin.Op = '<') or (Bin.Op = '<=') or
        (Bin.Op = '>') or (Bin.Op = '>=') or SameText(Bin.Op, 'implies') or SameText(Bin.Op, 'in') then
       Exit('Bool');
-    if SameText(Bin.Op, 'and') or SameText(Bin.Op, 'or') then
+    if SameText(Bin.Op, 'and') or SameText(Bin.Op, 'or') or (Bin.Op = '&') or (Bin.Op = '|') then
     begin
       LeftType := GetExprTypeName(Bin.Left);
       if LeftType = 'Bool' then Exit('Bool');
@@ -4681,6 +4681,8 @@ begin
       else
         OpStr := '!=';
     end
+    else if (OpStr = '&') or (OpStr = '|') then
+      Exit(Format('(%s %s %s)', [EmitExpr(Bin.Left), OpStr, EmitExpr(Bin.Right)]))
     else if SameText(OpStr, 'and') then
     begin
       LType := GetExprTypeName(Bin.Left);
