@@ -32,9 +32,27 @@ For FFI boundaries (`extern c`), use exact C-matching scalars: `CChar`, `CShort`
 | `Float32` | 32-bit IEEE 754 | Single-precision float |
 | `Float64` | 64-bit IEEE 754 | Double-precision float (default for float literals) |
 | `Bool` | 1 byte | Values `true` and `false` |
-| `Char` | 1 byte | Single character literal, e.g. `'A'`, `'\n'`, `'\0'` |
+| `Char` | 1 byte | Single character literal: `'A'`, `'\n'`, `'\0'` (see [Escape Sequences](01_BASIC_SYNTAX.md#7-escape-sequences-in-string-and-char-literals)) |
 | `String` | Managed text | UTF-8 text; 0-based indexing `s[i]` yields `Char`; `.AsBytes()` gives `ReadOnlySpan<UInt8>` |
 | `CStr` | Null-terminated C pointer | 0-based indexing; explicit conversion in hosted code via `CStrToString(cs)` and `StringAsCStr(borrow s)` |
+
+```delsafe
+module cstr_boundary_demo;
+
+program Main;
+var
+    owned: String;
+    rawPtr: CStr;
+    roundTrip: String;
+begin
+    owned := "DelSafe FFI";
+    // Implicit `owned := rawPtr` is rejected with E0308 — convert explicitly:
+    rawPtr := StringAsCStr(borrow owned);
+    roundTrip := CStrToString(rawPtr);
+    Assert(roundTrip = "DelSafe FFI");
+    PrintLn("String <-> CStr boundary demo passed.");
+end cstr_boundary_demo.
+```
 
 ---
 
@@ -92,6 +110,37 @@ end types_enum_demo.
 - **Subranges** (`1..31`, `'a'..'z'`) restrict valid values; the compiler and optional `delsafec verify` (Z3/cvc5) check subrange bounds.
 - **`distinct type`** (`UserId = distinct Int32;`) creates a new nominal type incompatible with `Int32` and other distinct types like `OrderId`. Convert explicitly with `UserId(42)` or `uid as Int32`.
 
+Enums can also carry **typed payloads** (Algebraic Data Types / tagged unions):
+
+```delsafe
+module adt_enum_demo;
+
+type
+    Shape = enum
+        Origin,
+        Circle(radius: Float64),
+        Rect(width: Float64, height: Float64)
+    end enum;
+
+function ShapeLabel(shapeVal: Shape) return String is
+begin
+    return match shapeVal do
+        case Shape.Origin: "origin";
+        case Shape.Circle(let r): if r > 4.0 then "big-circle" else "small-circle";
+        case Shape.Rect(let w, let h) if w > h: "wide-rect";
+        case Shape.Rect(let _w, let _h): "tall-or-square-rect";
+    end match;
+end ShapeLabel;
+
+program Main;
+begin
+    Assert(ShapeLabel(Shape.Origin) = "origin");
+    Assert(ShapeLabel(Shape.Circle(5.0)) = "big-circle");
+    Assert(ShapeLabel(Shape.Rect(10.0, 4.0)) = "wide-rect");
+    PrintLn("ADT enum demo passed.");
+end adt_enum_demo.
+```
+
 ---
 
 ## 5. Tuples, `Option<T>` & `Result<T, E>`
@@ -135,11 +184,41 @@ end tuple_monad_demo.
 
 Use `expr as TargetType` for explicit conversions (e.g., `count as Float64`, `byteVal as Int32`, `addr as Pointer`).
 
-With `--overflow-checks=on`, integer `+`, `-`, `*` trap on overflow. When you need explicit overflow semantics, use the built-in helpers:
+With `--overflow-checks=on`, integer `+`, `-`, `*` trap on overflow. When you need explicit modular (wrap-around) arithmetic that never traps, use the built-in helpers:
 
 - **Wrapping:** `WrappingAdd(a, b)`, `WrappingSub(a, b)`, `WrappingMul(a, b)`
-- **Checked (returns `Option<T>`):** `CheckedAdd(a, b)`, `CheckedSub(a, b)`, `CheckedMul(a, b)`
-- **Saturating:** `SaturatingAdd(a, b)`, `SaturatingSub(a, b)`, `SaturatingMul(a, b)`
+
+```delsafe
+module casts_overflow_demo;
+
+program Main;
+var
+    count: Int32;
+    ratio: Float64;
+    w32: Int32;
+    wSub: Int32;
+    u32: UInt32;
+    u64: UInt64;
+begin
+    count := 7;
+    ratio := (count as Float64) / 2.0;
+    Assert(ratio > 3.4);
+
+    w32 := WrappingAdd(Int32(2147483647), Int32(1));
+    Assert(w32 = Int32(-2147483648));
+
+    wSub := WrappingSub(Int32(-2147483648), Int32(1));
+    Assert(wSub = Int32(2147483647));
+
+    u32 := WrappingAdd(UInt32($FFFFFFFF), UInt32(5));
+    Assert(u32 = UInt32(4));
+
+    u64 := WrappingMul(UInt64(1) shl 63, UInt64(2));
+    Assert(u64 = UInt64(0));
+
+    PrintLn("Casts and overflow arithmetic demo passed.");
+end casts_overflow_demo.
+```
 
 ---
 

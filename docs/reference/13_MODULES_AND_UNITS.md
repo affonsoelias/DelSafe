@@ -75,9 +75,9 @@ end math_helpers.
 
 ### Visibility Rules
 
-- Everything in `interface` is **public** by default (`private` is disallowed in `interface`).
-- Everything in `implementation` is **private** by default (no need for redundant module-level `public`/`private`).
-- Use `public` / `private` inside `record` and `impl` blocks to encapsulate internal fields and methods (`pub`/`priv` were removed).
+- Everything in `interface` is **public** by default — **do NOT write `public function` in `interface`** (`private` is disallowed in `interface`).
+- Everything in `implementation` is **private** by default — no redundant module-level `public`/`private` is needed.
+- Reserve `public` / `private` specifically for `record` fields and `impl` methods (abbreviated `pub`/`priv` were removed).
 - Contracts on exported routines are written once in `interface`, not repeated in `implementation`.
 - `initialization` runs once at startup; `finalization` runs once at shutdown (optional).
 
@@ -99,6 +99,22 @@ A project's `delsafe.json` configures module search paths, backend, and freestan
 - `paths.delsafe`: list of source directories searched by `build`, `run`, `check`, `fix`, `lint`, and `test`.
 - `outputs.as_unit`: emit modular `.pas` units (Free Pascal) or `.h`/`.c` pairs (C99) when compiling with `--unit`.
 - `profile`: `"hosted"` (default) or `"freestanding"` (no libc/RTL).
+
+Minimal `delsafe.json` example:
+
+```json
+{
+  "name": "my_project",
+  "version": "0.1.0",
+  "profile": "hosted",
+  "paths": {
+    "delsafe": ["src"]
+  },
+  "outputs": {
+    "as_unit": false
+  }
+}
+```
 
 ```bash
 delsafec emit pascal my_unit.dels --unit

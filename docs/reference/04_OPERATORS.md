@@ -18,7 +18,12 @@ This page lists every DelSafe operator in exact precedence order, directly match
 | 8 | Relational | `=`, `<>`, `<`, `<=`, `>`, `>=`, `in` | Equality, inequality, ordering, set membership |
 | 9 | Logical AND | `and` | Boolean short-circuit AND (binds tighter than `or` and `xor`) |
 | 10 | Logical OR / XOR | `or`, `xor` | Boolean OR and exclusive OR |
-| 11 | Implication | `implies` | Boolean implication (`a implies b` ≡ `(not a) or b`) |
+| 11 | Implication | `implies` | Boolean implication: *"if A is true, then B must be true"* (`(not a) or b`) |
+
+> **Division Operators (`/` vs. `div` vs. `mod`):**
+> - `/` is **floating-point division**: `7 / 2` yields `3.5`.
+> - `div` is **integer quotient**: `7 div 2` yields `3`.
+> - `mod` is **integer remainder**: `7 mod 2` yields `1`.
 
 > **Important Precedence Highlight:** Because `&` and `|` bind tighter than `=`, `<>`, `<`, `>`, you can write `if flags & $0F = $0F then` directly and it parses as `(flags & $0F) = $0F`.
 
@@ -90,9 +95,17 @@ begin
     Assert((flags & $0F = $0A) and (flags | $01 = $0B));
     Assert(a <> b);
 
-    // Integer div / mod and compound assignments
+    // Integer div / mod vs floating-point /
+    Assert((7.0 / 2.0) = 3.5);
     total := 29 div 5;
     Assert(total = 5);
+    Assert((29 mod 5) = 4);
+
+    // Bit shifts and bitwise NOT
+    Assert((1 shl 4) = 16);
+    Assert((16 shr 2) = 4);
+
+    // Compound assignments
     total += 10;
     total mod= 6;
     Assert(total = 3);
@@ -100,9 +113,13 @@ begin
     Dec(total);
     Assert(total = 4);
 
-    // Boolean logic with clear parentheses
+    // String concatenation and comparison
+    let greeting := "Del" + "Safe";
+    Assert((greeting = "DelSafe") and (greeting <> "Other") and ("abc" < "abd"));
+
+    // Boolean logic with clear parentheses + `implies`
     ok := ((a < b) and (total = 4)) or false;
-    Assert(ok and (false implies true));
+    Assert(ok and (not false) and (false implies false) and (true implies ok));
     PrintLn("Operators demo passed.");
 end operators_demo.
 ```

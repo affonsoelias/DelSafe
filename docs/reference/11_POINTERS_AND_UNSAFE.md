@@ -1,6 +1,6 @@
 # 11. Pointers and Unsafe
 
-Safe DelSafe code relies on values, `borrow` / `mut borrow`, `Span<T>`, and `Box<T>`. When interfacing with C libraries, hardware registers, or OS kernels, DelSafe provides explicit raw pointers confined to `unsafe ... end unsafe;` blocks.
+Safe DelSafe code relies on values, `borrow` / `mut borrow`, `Span<T>`, and `Box<T>`. Prefer those safe tools whenever you can — reach for raw pointers (`^T`, `Pointer`) and `unsafe` only when interfacing with C libraries, hardware registers (MMIO), or OS kernels.
 
 ---
 
@@ -72,15 +72,18 @@ begin
 
     Assert((prev = 100) and (value = 250) and (ptr <> nil));
 
-    // PtrFromAddr + VolatileRead/Write
+    // PtrFromAddr + pointer indexing + untyped Pointer + VolatileRead/Write
     arr := Default(array[4] of UInt16);
+    var untyped: Pointer;
     unsafe
         uptr := PtrFromAddr<UInt16>(AddrOf(@arr));
+        untyped := @arr;
         VolatileWrite<UInt16>(uptr, $1234);
+        uptr[1] := $5678;
         readBack := VolatileRead<UInt16>(uptr);
     end unsafe;
 
-    Assert((readBack = $1234) and (arr[0] = $1234));
+    Assert((readBack = $1234) and (arr[0] = $1234) and (arr[1] = $5678) and (untyped <> nil));
     Assert((SizeOf(Pair) = 4) and (OffsetOf(Pair, hi) = 2));
 
     PrintLn("Pointers and unsafe demo passed.");

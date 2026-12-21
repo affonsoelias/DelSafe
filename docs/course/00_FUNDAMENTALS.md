@@ -70,7 +70,7 @@ When `delsafec` compiles your code, it protects you automatically with four shie
 
 1. **No Uninitialized Garbage (`E0381`):** If you declare `var total: Int32;` without a starting value and try to read it on a branch where it wasn't assigned, the compiler refuses to build until you initialize it (`:= 0` or `:= Default(Int32)`).
 2. **No Forgotten Errors (`Result`, `Option`, `@must_use`):** Instead of crashing on `null` or silently ignoring failed calls, DelSafe models "might be missing" as `Option<T>` and "might fail" as `Result<T, E>`, and won't let you accidentally ignore a `Result` (`E0966`).
-3. **No Overflow Surprises (`--overflow-checks`):** Arithmetic traps overflow safely by default (`on`), or lets you choose `WrappingAdd`, `CheckedAdd` (returns `Option`), or `SaturatingAdd` explicitly.
+3. **No Overflow Surprises (`--overflow-checks`):** Arithmetic traps overflow safely by default (`on`), or lets you choose `WrappingAdd`, `WrappingSub`, or `WrappingMul` explicitly for modular wrap-around math.
 4. **Clear Ownership (`take`, `borrow`, `mut borrow`):**
    - `borrow x`: "Look at `x`, don't change it." (Safe for many readers at once.)
    - `mut borrow x`: "Temporarily hold the only edit pen for `x`." (One writer at a time.)

@@ -60,6 +60,34 @@ type
         loByte: UInt8;
     end union;
 
+    FlagsReg = packed record
+        enabled: Bool : 1;
+        mode: UInt8 : 3;
+        reserved: UInt8 : 4;
+    end record;
+
+    CounterBox = record
+        public labelText: String;
+        private count: Int32;
+    end record;
+
+impl CounterBox
+    public function Value(borrow self) return Int32 is
+    begin
+        return self.count;
+    end Value;
+
+    public procedure Bump(mut borrow self) is
+    begin
+        Inc(self.count);
+    end Bump;
+end impl;
+
+function IsSecure(borrow cfg: ServerCfg) return Bool is
+begin
+    return cfg.tls;
+end IsSecure;
+
 trait Describable
     function Describe(borrow self) return String;
 end trait;
@@ -76,6 +104,8 @@ var
     dev, prod, copied: ServerCfg;
     pte: PteWord;
     lo: UInt8;
+    flags: FlagsReg;
+    cb: CounterBox;
 begin
     dev := ServerCfg(host: "127.0.0.1", port: 8080, tls: false);
     prod := dev with (host: "0.0.0.0", port: 443, tls: true);
@@ -84,6 +114,19 @@ begin
     Assert(dev.port = 8080);
     Assert(prod.tls and prod.Equals(borrow copied));
     Assert(prod.Describe() = "0.0.0.0:443");
+    // UFCS: free function IsSecure(borrow prod) called as a method
+    Assert(prod.IsSecure());
+
+    // Encapsulated public/private record + impl methods
+    cb := CounterBox("hits", 1);
+    cb.Bump();
+    Assert(cb.Value() = 2);
+
+    // Declarative bitfields inside packed record (1 byte total)
+    flags := Default(FlagsReg);
+    flags.enabled := true;
+    flags.mode := 5;
+    Assert((SizeOf(FlagsReg) = 1) and flags.enabled and (flags.mode = 5));
 
     // Union writes are safe; reads require unsafe
     pte.raw := $0000_0000_0000_00AB;

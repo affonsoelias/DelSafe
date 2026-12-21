@@ -4,11 +4,28 @@ The official DelSafe compiler (`delsafec`) is an all-in-one toolchain for native
 
 ---
 
-## 1. Command Syntax Overview
+## 1. Command Syntax Overview & Quick Map
 
 ```bash
 delsafec <command | file.dels> [options]
 ```
+
+| Goal | Command |
+| :--- | :--- |
+| Create a new app or library | `delsafec new my_app` / `delsafec new my_lib --lib` |
+| Fast syntax, type & borrow check (no native compile) | `delsafec check [file\|dir]` |
+| Auto-run on save | `delsafec watch <check\|run\|test\|build> [target]` |
+| Compile and run now | `delsafec run [--target=c]` |
+| Optimized production build | `delsafec build --release [--target=c]` |
+| Run unit tests & FPC/C99 parity | `delsafec test --target=all` / `delsafec test --diff` |
+| Format code canonically | `delsafec fmt src/` (`--check` in CI) |
+| Catch style & logic warnings (`L001`–`L008`) | `delsafec lint src/` (`--fix` auto-fixes) |
+| Auto-apply compiler fixes & migrations | `delsafec fix src/ --dry-run` → `delsafec fix src/` |
+| Mathematically prove contracts (Z3 / cvc5) | `delsafec verify src/math_safe.dels` |
+| Generate API docs / doctests | `delsafec doc` (`--test` runs doc assertions) |
+| Generate bindings from `.h` or `.pas` | `delsafec bindgen include/mylib.h --safe-wrapper` |
+| Check toolchains & Windows DLL health | `delsafec doctor --check-dlls` |
+| Explain a compiler error code | `delsafec --explain E0381` (or `list`) |
 
 ---
 
@@ -40,7 +57,7 @@ delsafec build --target=js --html -o public/module.js
 - `--cc=clang`: Uses Clang / LLVM (native C99 and WebAssembly cross-compilation).
 - `--debug` / `-g`: Emits DWARF debug symbols (`-O0 -g` for GCC/Clang, `-O- -gw -gl` for FPC; keeps optimizations without stripping when paired with `--release`) and C99 `#line <line> "<file.dels>"` source maps so GDB, LLDB, and VS Code break and unwind stack traces directly in `.dels` files. See the [Debugging Guide](DEBUGGING.md).
 - `--no-line-directives`: Suppresses C99 `#line` emission under `--debug` / `-g` when stepping through generated `.c` code instead of `.dels`.
-- `--overflow-checks=<on|off>`: Controls runtime signed/unsigned integer overflow trapping across both Pascal and C99 backends (`on` is the safe default; use `off` only after profiling tight hot loops, or opt into `WrappingAdd`/`CheckedAdd`/`SaturatingAdd`).
+- `--overflow-checks=<on|off>`: Controls runtime signed/unsigned integer overflow trapping across both Pascal and C99 backends (`on` is the safe default; use `off` only after profiling tight hot loops, or opt into `WrappingAdd`/`WrappingSub`/`WrappingMul`).
 - `--sanitize=<address|undefined|thread|all>`: Compiles C99 binaries with ASan/UBSan/TSan (`-O1 -fno-omit-frame-pointer -g`; `thread` requires Linux/macOS Clang/GCC; automatically uses MinGW trap-mode UBSan on Windows when `libubsan` is unavailable). Supported across `build`, `run`, `test`, `fuzz`, and direct `.dels` compilation.
 
 ### Cross-Compilation Flags (`--os`, `--arch`, `--target-triple`):
@@ -61,57 +78,73 @@ When `--html` is passed together with `--target=wasm` or `--target=js`, the comp
 - For `.js`: copies Pas2JS's `rtl.js` runtime and initializes modules under `window.pas`.
 
 ### `delsafec run`
-Compiles the project application and runs it immediately in the terminal:
+Compiles the project application (from `delsafe.json`) — or a single standalone `.dels` file — and executes it immediately. For cross-compiled foreign binaries, it builds normally and skips local execution with a warning.
+
 ```bash
-delsafec run
-delsafec run --target=c
+delsafec run                       # build & run current project (Free Pascal)
+delsafec run --target=c            # build & run with GCC/Clang C99 backend
+delsafec run --release             # build & run with optimizations
+delsafec run --debug               # build with DWARF + #line debug symbols
+delsafec run -p my_crate           # run a specific workspace member
 ```
 
 ### `delsafec check [file.dels | dir]`
-Runs syntax analysis, type checking, the *Borrow Checker*, and optional SMT contract verification (`--verify`) without invoking Free Pascal, GCC/Clang codegen, or native linking:
+**When to use it:** while editing or in fast CI checks. It runs the lexer, parser, type checker, and *Borrow Checker* (plus optional `--verify` proofs) in milliseconds **without** calling Free Pascal, GCC/Clang, or the linker — and automatically loads the nearest `delsafe.json` (`paths.delsafe`, `profile: freestanding`).
+
 ```bash
 delsafec check                         # check current delsafe.json project / workspace
 delsafec check src/main.dels           # check a single file in milliseconds
 delsafec check src/                    # check all .dels files recursively
 delsafec check src/ --verify           # also run Z3 / cvc5 contract verification
+delsafec check -p my_crate             # check one workspace member
 ```
 
 ### `delsafec watch [check|run|test|build] [target]`
-Watches `.dels` and `delsafe.json` files recursively and re-runs the chosen command automatically on save (cross-platform across Windows, Linux, and macOS):
-```bash
-delsafec watch check src/main.dels
-delsafec watch run src/main.dels
-delsafec watch test --target=all
-delsafec watch build --interval=200 --clear
-```
-Watcher flags: `--interval=<ms>` (default `300`), `--once`, `--max-runs=<N>`, `--watch-dir=<dir>`, `--clear`.
+Watches `.dels` and `delsafe.json` files recursively and re-runs the chosen command automatically whenever you save a file (works on Windows, Linux, and macOS).
 
-### `delsafec doctor` / `delsafec --doctor [--check-dlls[=<file.exe|dll>]]`
-Diagnoses installed backends (`fpc`, `gcc`, `clang`, `pas2js`), package managers (`fppkg`, `vcpkg`), cross-compilers (`zig`, `lld`, `docker`), optional SMT solvers (`z3`, `cvc5`), and — on Windows — performs recursive PE32/PE32+ import inspection to catch missing transitive DLLs or ABI version mismatches (such as `libcrypto`/`libssl`) before runtime `ExitCode -1073741515`.
+```bash
+delsafec watch check src/main.dels         # fastest feedback loop (no linking)
+delsafec watch run src/main.dels           # recompile and re-run on save
+delsafec watch test --target=all           # TDD loop across FPC and C99
+delsafec watch build --interval=200 --clear # rebuild project and clear screen each run
+```
+Watcher flags: `--interval=<ms>` (default `300`), `--once` (run once and exit), `--max-runs=<N>`, `--watch-dir=<dir>`, `--clear`.
+
+> For toolchain diagnostics and recursive Windows DLL inspection, see [`delsafec doctor`](#delsafec-doctor--delsafec---doctor) in Section 5.
 
 ### `delsafec test [filter | path] [options]`
-Runs the automated unit test suite under `tests/` (or executes a specific test file directly):
-```bash
-# Run all tests (*_test.dels / *_fail.dels in tests/)
-delsafec test
+Runs the automated test suite under `tests/` (or a single test file directly). Use **`--target=all`** to verify both Free Pascal and C99, **`--diff`** to confirm both backends produce identical stdout and exit codes, **`--coverage`** for `.dels` line coverage via `gcov`/`llvm-cov`, and **`--no-cache`** to bypass incremental test caching.
 
-# Run tests with the native C99 backend, differential parity, coverage, or sanitizers
-delsafec test --target=c
-delsafec test --target=all
-delsafec test --diff
+```bash
+delsafec test                                               # run all tests (default backend)
+delsafec test --target=c                                    # run on C99 backend only
+delsafec test --target=all                                  # run on both FPC and C99
+delsafec test --diff                                        # differential parity (FPC vs C99)
 delsafec test --no-cache                                    # bypass incremental test binary cache
 delsafec test --coverage                                    # C99 gcov/llvm-cov mapped via #line
 delsafec test --coverage --coverage-lcov=cov.info --coverage-json=cov.json
 delsafec test --target=c --sanitize=undefined               # or --sanitize=all on Linux/macOS
+delsafec test freestanding --target=all                     # bare-metal unit tests (FPC & C99 .h/.c)
+delsafec test math                                          # filter tests matching "math"
+delsafec test tests/language/stdlib/math_suite_test.dels    # run a single test file directly
+```
 
-# Run dedicated bare-metal freestanding unit tests (FPC & C99 .h/.c)
-delsafec test freestanding --target=all
+Minimal unit test (`tests/language/math_demo_test.dels`):
+```delsafe
+module math_demo_test;
 
-# Run only tests whose path or filename contains "math"
-delsafec test math
+program Main;
+begin
+    Assert((2 + 2) = 4, "basic addition must equal 4");
+    PrintLn("MATH_DEMO_OK");
+end math_demo_test.
+```
 
-# Run a single test file directly (with or without delsafe.json)
-delsafec test tests/language/stdlib/math_suite_test.dels
+Minimal compile-fail test (`tests/compile_fail/sample_fail.dels`):
+```delsafe
+// expect-error: !=
+module sample_fail;
+...
 ```
 
 The test runner supports three modes:
@@ -122,7 +155,27 @@ The test runner supports three modes:
 See the [Test Suite Guide](../../tests/README.md) for templates and full directive reference.
 
 ### `delsafec fuzz <target.dels> [options]`
-Builds and executes a C99 fuzz harness targeting an exported `FuzzTarget` / `FuzzInput` (or `--entry=<name>`) accepting `(Span<UInt8>)`, `(^UInt8; USize)`, `(String)`, or `(CStr)`:
+Feeds randomized or mutated inputs into a parser/decoder under sanitizers (ASan/UBSan) to uncover crashes, out-of-bounds reads, or invalid assertions that unit tests miss. Export `FuzzTarget` / `FuzzInput` (or pass `--entry=<name>`) accepting `(Span<UInt8>)`, `(^UInt8; USize)`, `(String)`, or `(CStr)`:
+
+```delsafe
+module parser_fuzz_demo;
+
+import JSON;
+
+interface
+
+export extern c procedure FuzzTarget(input: String);
+
+implementation
+
+export extern c procedure FuzzTarget(input: String) is
+begin
+    _ := Validate(borrow input);
+end FuzzTarget;
+
+end parser_fuzz_demo.
+```
+
 ```bash
 # Deterministic seed-corpus replay under UBSan/ASan (works on Windows, Linux & macOS)
 delsafec fuzz tests/fuzz/json_parser_fuzz.dels --replay
@@ -188,23 +241,53 @@ Benchmark options:
 - `--target=<pascal|c>`: Selects a single backend target.
 
 ### `delsafec profile <file.dels> [options]`
-Compiles and runs a program with heap instrumentation, reporting execution timing and verifying zero memory leaks:
+Compiles and executes a program with heap instrumentation to report average **execution timing** across `--runs=N` and confirm **zero memory leaks** at exit:
 ```bash
-delsafec profile src/main.dels
-delsafec profile src/main.dels --runs=10 --target=c
-delsafec profile src/main.dels --json
+delsafec profile src/main.dels                    # default backend & leak check
+delsafec profile src/main.dels --runs=10 --target=c  # 10 timed runs on C99 backend
+delsafec profile src/main.dels --json             # machine-readable report for CI
 ```
 
 ### `delsafec verify <file.dels> [options]` (and `--verify`)
-Opt-in mathematical contract verification powered by an external SMT solver (**Z3** or **cvc5**). Translates pure/bounded integer and boolean routines, `contract require` / `contract ensure` clauses, subranges, division-by-zero checks, and overflow obligations into SMT-LIB 2 (`QF_NIA`) and reports concrete counterexamples if any obligation fails:
+Unlike runtime contracts (which only check the inputs your tests happen to run), `verify` **mathematically proves** your `contract require` / `contract ensure`, subranges, division-by-zero checks, and overflow obligations for **all** possible inputs using an optional external SMT solver (**Z3** or **cvc5**) — returning a concrete counterexample if any bug is possible.
+
+```delsafe
+module safe_math_verify;
+
+interface
+
+function ClampPercent(x: Int32) return Int32
+contract
+    require
+        x >= -1000;
+        x <= 1000;
+    ensure
+        result >= 0;
+        result <= 100;
+
+implementation
+
+function ClampPercent(x: Int32) return Int32 is
+begin
+    if x < 0 then
+        return 0;
+    else if x > 100 then
+        return 100;
+    end if;
+    return x;
+end ClampPercent;
+
+end safe_math_verify.
+```
+
 ```bash
-delsafec verify src/math_safe.dels                   # auto-detects z3 or cvc5
-delsafec verify src/math_safe.dels --solver=cvc5     # select solver explicitly
-delsafec verify src/math_safe.dels --emit-smt        # print generated SMT-LIB 2 queries
-delsafec verify src/math_safe.dels --timeout=5000    # per-obligation solver timeout (ms)
-delsafec verify src/math_safe.dels --overflow-checks=on
-delsafec verify src/math_safe.dels --freestanding    # verify bare-metal unit routines
-delsafec verify src/math_safe.dels --json            # structured JSON summary
+delsafec verify safe_math_verify.dels                # auto-detects z3 or cvc5
+delsafec verify safe_math_verify.dels --solver=cvc5  # select solver explicitly
+delsafec verify safe_math_verify.dels --emit-smt     # print generated SMT-LIB 2 queries
+delsafec verify safe_math_verify.dels --timeout=5000 # per-obligation solver timeout (ms)
+delsafec verify safe_math_verify.dels --overflow-checks=on
+delsafec verify src/kernel.dels --freestanding       # verify bare-metal unit routines
+delsafec verify safe_math_verify.dels --json         # structured JSON summary
 delsafec src/main.dels --verify                      # verify before backend codegen
 ```
 - **Installing a solver (optional):** `winget install Microsoft.Z3` (Windows), `brew install z3` (macOS), `sudo apt install z3` (Ubuntu/Debian), or install `cvc5`.
@@ -213,19 +296,24 @@ delsafec src/main.dels --verify                      # verify before backend cod
 ### `delsafec lint [path] [options]`
 Runs DelSafe's static code quality analyzer recursively across a file or directory (skipping build/generated/VCS folders):
 ```bash
-# Analyze project sources
-delsafec lint src/
-
-# Enforce a specific integer-to-pointer style (L007: both | intrinsic | cast)
-delsafec lint src/ --ptr-style=intrinsic
-
-# Automatically apply safe fixes (L002 unused imports, L007 pointer style)
-delsafec lint src/ --fix
-
-# Output machine-readable JSON lint report
-delsafec lint src/ --json
+delsafec lint src/                          # analyze project sources
+delsafec lint src/ --ptr-style=intrinsic    # enforce PtrFromAddr<T>(addr) style (L007)
+delsafec lint src/ --fix                    # auto-fix L002 (unused imports) & L007 (ptr style)
+delsafec lint src/ --json                   # machine-readable JSON report for CI
 ```
-Optional rule **`L008` (`mixed-logical-precedence`)** warns when `and` and `or` / `xor` are mixed without explicit parentheses (suppressible with `@allow(mixed-logical-precedence)` or `@allow(L008)`).
+
+| Rule | Name | What It Flags | Auto-Fix (`--fix`) |
+| :---: | :--- | :--- | :---: |
+| `L001` | `unused-variable` | Local variable declared but never read | No |
+| `L002` | `unused-import` | Imported module whose exported symbols are never used | Yes |
+| `L003` | `unreachable-code` | Statements after an unconditional `return`/`break`/`continue` | No |
+| `L004` | `unused-param` | Routine parameter never read in the body | No |
+| `L005` | `redundant-boolean` | Comparisons like `flag = true` or `flag = false` | No |
+| `L006` | `naming-convention` | Identifier casing deviating from DelSafe conventions | No |
+| `L007` | `ptr-from-addr-style` | Inconsistent `PtrFromAddr<T>(addr)` vs. `addr as ^T` (configurable: `both` \| `intrinsic` \| `cast`) | Yes |
+| `L008` | `mixed-logical-precedence` | Mixing `and` with `or` / `xor` without explicit parentheses | No |
+
+Suppress a specific rule on a module, function, or procedure with `@allow(<name-or-code>)`, e.g. `@allow(mixed-logical-precedence)` or `@allow(L008)` (or `@allow(all)`).
 
 Optional rule **`L007` (`ptr-from-addr-style`)** checks integer-to-raw-pointer conversions (`PtrFromAddr<T>(addr)` vs. `addr as ^T`) with 3-level precedence (`--ptr-style` CLI flag → `@allow(ptr-from-addr-style)` on a module or function → `lint.overrides` path globs in `delsafe.json` → global `lint.ptr_from_addr_style` / `lint.ptr_from_addr_severity` in `delsafe.json`, default `"both"` / `"warning"`):
 ```json
@@ -245,7 +333,7 @@ Optional rule **`L007` (`ptr-from-addr-style`)** checks integer-to-raw-pointer c
 ```
 
 ### `delsafec clean`
-Safely removes all build artifacts from the current project (`bin/`, `generated/`, and `.delsafe/cache/build/`), preserving source code and the compiler:
+Safely removes all build, test-cache, and coverage artifacts from the current project (`bin/`, `generated/`, `.delsafe/cache/build/`, `.delsafe/cache/tests/`), keeping your source files and the `delsafec` compiler untouched:
 ```bash
 delsafec clean
 ```
@@ -447,7 +535,13 @@ clang --target=x86_64-none-elf -std=c99 -ffreestanding -masm=intel -mcmodel=smal
 ---
 
 ### `delsafec emit-header <file.dels> [-o <output.h>]`
-Generates an **ANSI C99 / C++ compatible** header (`.h`) with `extern "C"` linkage containing:
+Generates an **ANSI C99 / C++ compatible** header (`.h`) with `extern "C"` linkage so C, C++, Python (`ctypes`), or Rust can call your exported DelSafe library:
+
+```bash
+delsafec emit-header src/math_lib.dels -o include/math_lib.h
+```
+
+Generated header contents:
 - Include guards (`#ifndef DELSAFE_<MODULE>_H`) and `<stdint.h>`, `<stdbool.h>`, `<stddef.h>`;
 - Portable ABI/visibility macros (`DELSAFE_API` for `dllexport`/`dllimport`/`visibility`, `DELSAFE_STDCALL`, `DELSAFE_PACKED`, `DELSAFE_BITPACKED`, `DELSAFE_ALIGNED(n)`, `DELSAFE_NORETURN`);
 - Exported compile-time literal constants as `#define NAME VALUE`;
@@ -485,13 +579,16 @@ Options:
 ## 4. Project & Package Management
 
 ### `delsafec new [name | .]` (alias: `delsafec init`)
-Scaffolds a new DelSafe project with `delsafe.json`, `src/<name>.dels`, `tests/<name>_test.dels`, `.gitignore`, and `README.md`:
+Scaffolds a new DelSafe application or reusable library unit package with `delsafe.json`, `src/<name>.dels`, `tests/<name>_test.dels`, `.gitignore`, and `README.md`:
 ```bash
-# Create a new project in a new folder:
+# Create a new executable application in a new folder:
 delsafec new my_project
 
 # Initialize inside the current directory:
 delsafec new .
+
+# Create a reusable library unit (generates interface/implementation + LICENSE + .gitattributes):
+delsafec new my_lib --lib --author="Jane Doe" --license=MIT
 ```
 
 ### Custom Paths & Native Interop (`paths` in `delsafe.json`)
@@ -646,7 +743,22 @@ You can also specify these flags directly on the CLI:
 A root `delsafe.json` can define `"workspace": { "members": ["crates/*"], "default_members": [...], "exclude": [...] }` and members can depend on siblings via `{ "workspace": true }`. `delsafec build`, `run`, `test`, `clean`, and `pkg` commands automatically share the root `delsafe.lock`, `.delsafe/deps/`, and `.delsafe/cache/build/` cache while building members in topological dependency order.
 
 ### `delsafec pkg <subcommand>`
-Built-in DelSafe package manager:
+Built-in DelSafe package manager covering Registry packages (`delsafe-ecosystem`), Git/local deps, native C libraries (`pkg-config`, MSYS2, `vcpkg`), and Free Pascal/Lazarus/Boss packages.
+
+**Everyday Package Workflow:**
+```bash
+delsafec pkg search sqlite                 # 1. find a package in the registry
+delsafec pkg add delsafe-sqlite            # 2. install & lock sha256 digest in delsafe.lock
+delsafec pkg add-sys sqlite3               # 3. install/verify native C library (MSYS2/pkg-config)
+delsafec pkg add-sys raylib --vcpkg --manifest # or pin via vcpkg.json
+delsafec pkg add-fpc lazutils              # 4. register Free Pascal / Lazarus (.lpk) / Boss pkg
+delsafec pkg list                          # 5. inspect dependency tree
+delsafec pkg audit                         # 6. verify SHA integrity & TLS policy
+delsafec pkg update                        # 7. update dependencies & refresh lockfile
+delsafec pkg publish --dry-run             # 8. validate before publishing a library release
+```
+
+**Subcommand Reference:**
 - `delsafec new [name | .] [--lib] [--author=...] [--license=...] [--repo=...]`: Create a new application or structured library unit package (`--lib` sets `type: "lib"`, generates `LICENSE`, `.gitattributes`, and a `Unit` module, preserving hyphenated manifest `"name"` while sanitizing module filenames to `snake_case`).
 - `delsafec pkg add <package> [--registry=<url>]`: Add a Registry, Git (`--git=...`), or local (`--path=...`) dependency to `delsafe.json` and record real commit + `sha256-...` digest in `delsafe.lock` (failing on transitive SemVer conflicts).
 - `delsafec pkg add-sys <lib> [--vcpkg] [--manifest] [--vcpkg-triplet=<t>]`: Install via MSYS2 `pacman` or `vcpkg` (creating/updating `vcpkg.json` with `--manifest`), verify via `pkg-config` / fallback probing, and register in `"system_libs"`.
@@ -665,32 +777,47 @@ Built-in DelSafe package manager:
 
 ## 5. Language Tooling & Diagnostics
 
-### `delsafec --doctor`
-Verifies installation, paths, versions, and resolution provenance (`[env: ...]`, `[project]`, `[config]`, `[auto]`) of the DelSafe host and cross-compilation toolchains, emitting `[WARN]` fallback notices if any configured path is invalid:
+### `delsafec doctor` / `delsafec --doctor`
+Diagnoses installed host, cross-compilation, and optional formal verification toolchains — showing detected paths, versions, and provenance (`[env: ...]`, `[project]`, `[config]`, `[auto]`) — plus recursive Windows PE32/PE32+ DLL import checks to catch missing transitive DLLs or ABI version mismatches (`libcrypto`/`libssl`) before runtime `ExitCode -1073741515`:
+
+```bash
+delsafec doctor                              # full toolchain health check (same as --doctor)
+delsafec doctor --check-dlls                 # inspect built project executable DLLs (Windows)
+delsafec doctor --check-dlls=bin/my_app.exe  # inspect any specific .exe or .dll transitively
+```
+
+Checks performed:
 1. **Free Pascal (`fpc`)**: Native Object Pascal compiler.
 2. **GCC (`gcc`)**: Native C compiler (MSYS2 UCRT64 on Windows, system GCC on Linux/macOS).
 3. **Clang / LLVM (`clang`)**: Native C compiler, WebAssembly (`wasm32`), and cross-target ELF object emitter.
 4. **`pkg-config` / MSYS2 / `vcpkg`**: Native C FFI library resolution (`x64-mingw-dynamic`, `x64-windows`, `vcpkg_installed/<triplet>/`) and Windows DLL bundling.
 5. **Pas2JS (`pas2js`)**: Free Pascal to modular JavaScript compiler.
 6. **Cross-Compilation Toolchains**: `zig cc` (`ZIG_EXE`), `clang + ld.lld`, and `docker` / `podman` (`DOCKER_EXE`).
+7. **Optional SMT Solvers (`z3` / `cvc5`)**: Formal verification engines for `delsafec verify`.
 
-### `delsafec fix [file.dels] [--dry-run]`
-Re-runs compiler type/borrow/diagnostic analysis and automatically applies `MachineApplicable` source edits (such as mutability, `borrow` vs. `take`, `unsafe` wrapping, or closer fixes):
+### `delsafec fix [file.dels | dir] [--dry-run]`
+Re-runs compiler syntax, type, and borrow analysis and automatically applies `MachineApplicable` fixes — always preview with `--dry-run` first:
 ```bash
-# Preview compiler-suggested edits without modifying files
-delsafec fix src/main.dels --dry-run
+# 1. Preview proposed diffs without modifying any files
+delsafec fix src/ --dry-run
 
-# Apply safe compiler fixes directly in place
+# 2. Apply safe fixes in place (single file or recursive directory)
 delsafec fix src/main.dels
-delsafec fix src/                      # recursively auto-fix all .dels files in a directory
-delsafec fix src/main.dels --dry-run   # preview MachineApplicable fixes without writing
+delsafec fix src/
 ```
-Covers `E0381` (`:= Default(...)`), `E0382` (`borrow`), `E0384` (`let` → `var` / `borrow` → `mut borrow`), `E0308` (`CStrToString` / `StringAsCStr`), auto-imports across all 23 `std/` modules, and Phase 89 migration fixes (`pub`, `priv`, `@derive`, `match ... with`, `when`, `cdecl`, `: Type`).
+Covers `E0000` (`!=` → `<>`), `E0381` (`:= Default(...)`), `E0382` (`borrow`), `E0384` (`let` → `var` / `borrow` → `mut borrow`), `E0308` (`CStrToString` / `StringAsCStr`), auto-imports across all 23 `std/` modules, and Phase 89 migrations (`pub`, `priv`, `@derive`, `match ... with`, `when`, `cdecl`, `: Type`).
 
 ### `delsafec --explain <CODE | list>`, `--max-errors=N`, & `--no-color`
-- `delsafec --explain <E0xxx>`: Displays detailed explanations, minimal broken examples, and recommended fixes — including safety and systems codes such as `E0381` (definite initialization), `E0960` (non-C-ABI type across FFI boundary), `E0965` (`Send`/`Sync` thread isolation), `E0966` (`@must_use`), `E0967` (packed bitfield rules), and `E0968` (`errdefer` rules). Pass `list` to view every supported error code.
-- `--max-errors=N`: Sets the maximum number of diagnostics reported per compilation pass during multi-error recovery (default: `20`).
-- `--no-color`: Disables ANSI terminal colors in diagnostic snippets (also honors `NO_COLOR=1`).
+Prints a plain-English explanation, minimal broken example, and fix for any compiler diagnostic code:
+```bash
+delsafec --explain list      # list every documented error code
+delsafec --explain E0381     # definite initialization error
+delsafec --explain E0428     # case-only identifier collision (FPC parity)
+delsafec --explain E0960     # non-C-ABI type crossing an extern c boundary
+delsafec build --max-errors=5 --no-color
+```
+- `--max-errors=N`: Maximum diagnostics reported per compilation pass (default: `20`).
+- `--no-color`: Disables ANSI terminal colors (also honors `NO_COLOR=1`).
 
 ### `delsafec lsp` (or `--lsp`)
 Starts the built-in **Language Server Protocol (LSP)** server, providing completions, hover docs, cross-module go-to-definition (`F12`), cross-file and local-scoped references (`Shift+F12`), inlay hints (inferred variable types and `borrow`/`take`/`mut borrow` parameter cues), signature help (`(`, `,`), full-document semantic tokens, workspace symbols (`Ctrl+T`), Document Outline (`textDocument/documentSymbol`), safe rename (`F2`), formatting (`Shift+Alt+F`), IDE quick-fixes (`textDocument/codeAction`), and real-time `@cfg`-aware diagnostics for VS Code and compatible editors.
@@ -702,7 +829,10 @@ delsafec build --emit-json-diag
 ```
 
 ### `delsafec --check-only`
-Runs syntax analysis, type checking, and the Borrow Checker without emitting code or binaries (fast validation for CI/linters).
+Legacy single-file alias that skips codegen and binary linking. Prefer **`delsafec check [file|dir]`** for new workflows (it also handles directories and `delsafe.json` projects):
+```bash
+delsafec src/main.dels --check-only
+```
 
 ### `delsafec fmt [file | folder] [--check]`
 Official canonical code formatter enforcing DelSafe style:
@@ -724,7 +854,11 @@ delsafec fmt src/ --check
 ```
 
 ### `delsafec --dump-tokens` and `delsafec --dump-ast`
-Prints the lexer token stream or Abstract Syntax Tree (AST) for debugging and compiler study.
+Prints the lexer token stream or parsed Abstract Syntax Tree (AST) for debugging compiler behavior or studying how DelSafe parses a file:
+```bash
+delsafec src/main.dels --dump-tokens
+delsafec src/main.dels --dump-ast
+```
 
 ---
 

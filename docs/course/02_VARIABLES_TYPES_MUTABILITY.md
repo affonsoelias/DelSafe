@@ -462,16 +462,14 @@ Tuples also compose seamlessly inside `Option<(Int32, String)>`, `Result<(Int32,
        // var oid: OrderId := uid; // Compile Error E0308: distinct types do not mix!
        raw: Int32 := uid as Int32; // Explicit unwrap when needed
    ```
-3. **Configurable Integer Overflow (`--overflow-checks=on|off`):** Safe mode (`on`, the default) traps signed/unsigned overflow on both Pascal and C99 backends. When you explicitly want wrap-around, optional checking, or clamping math, use the built-in helpers:
-   - `WrappingAdd(a, b)` / `WrappingSub` / `WrappingMul` (wraps around modulo $2^n$)
-   - `CheckedAdd(a, b)` / `CheckedSub` / `CheckedMul` (returns `Option<T>` — `None` on overflow)
-   - `SaturatingAdd(a, b)` / `SaturatingSub` / `SaturatingMul` (clamps at min/max bound)
+3. **Configurable Integer Overflow (`--overflow-checks=on|off`):** Safe mode (`on`, the default) traps signed/unsigned overflow on both Pascal and C99 backends. When you explicitly want modular wrap-around math that never traps, use the built-in helpers:
+   - `WrappingAdd(a, b)` / `WrappingSub(a, b)` / `WrappingMul(a, b)` (wraps around modulo $2^n$)
 
 ---
 
 ## 6. Summary
 1. Prefer immutable bindings (`let`) where possible; use `var` only for variables that must mutate, omit redundant types via `:=` inference, and satisfy definite initialization (`E0381`).
-2. Integers and floats support explicit casts (`Int32(x)`), `distinct type` domain wrappers, checked/wrapping/saturating arithmetic, `Ord`, `Chr`, `SizeOf`, `$`/`0x` hex, `%`/`0b` binary literals, bitwise operators, and `Abs`/`Min`/`Max`/`Clamp`.
+2. Integers and floats support explicit casts (`Int32(x)`), `distinct type` domain wrappers, wrapping arithmetic, `Ord`, `Chr`, `SizeOf`, `$`/`0x` hex, `%`/`0b` binary literals, bitwise operators, and `Abs`/`Min`/`Max`/`Clamp`.
 3. Strings are UTF-8, support 0-based `s[i]` (`Char`) indexing, zero-overhead `$"..."` interpolation, and `Trim`, `UpperCase`, `LowerCase`, `StartsWith`, `EndsWith`, `Contains`, `IndexOf`, `Replace`.
 4. Dynamic arrays support `[...]` literals, `.Push()`, `.Pop()`, `.Clear()`, `.Insert()`, `.Delete()`, and `.Slice()`, while `map[K]V` provides `Contains`, `Remove`, `Clear`, `Count`/`Length`, and `for k, v in map` iteration.
 5. Value `Option<T>`, `Result<T, E>`, sets (`set of`), subranges (`1..31`), simple type aliases, named record constructors, and `Default(T)` express rich domain invariants statically.
@@ -479,6 +477,6 @@ Tuples also compose seamlessly inside `Option<(Int32, String)>`, `Result<(Int32,
 
 ## 7. Hands-On Exercise
 1. Declare `type AccountId = distinct Int64;` and write a variable `id: AccountId := AccountId(42);`. Try assigning it to an `Int64` without `as Int64` to see `E0308`.
-2. Call `CheckedAdd(UInt8(250), UInt8(10))` and check `.is_none`, then compare with `SaturatingAdd(UInt8(250), UInt8(10))`.
+2. Call `WrappingAdd(UInt32($FFFFFFFF), UInt32(5))` and assert it wraps to `4`, then test `WrappingSub(Int32(-2147483648), Int32(1))`.
 
 ➡️ **Next:** **[Chapter 03: Control Flow & Pattern Matching](03_CONTROL_FLOW_AND_MATCH.md)**

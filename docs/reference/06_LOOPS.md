@@ -6,8 +6,8 @@ DelSafe supports three loop families: `for` (`to`, `downto`, `in`), `while`, and
 
 ## 1. Counting `for` Loops (`to` / `downto`)
 
-- `for i := a to b do` increments `i` from `a` through `b` (inclusive).
-- `for i := b downto a do` decrements `i` from `b` down to `a` (inclusive).
+- `for i := a to b do` increments `i` from `a` through `b` (**inclusive**; executes `0` times if `a > b`).
+- `for i := b downto a do` decrements `i` from `b` down to `a` (**inclusive**; executes `0` times if `b < a`).
 - Every `for` loop closes with `end for;`.
 
 ## 2. Collection `for .. in` Loops
@@ -22,8 +22,8 @@ DelSafe supports three loop families: `for` (`to`, `downto`, `in`), `while`, and
 
 ## 3. `while .. do` and `repeat .. until`
 
-- `while cond do ... end while;` evaluates `cond` **before** each iteration (0 or more runs).
-- `repeat ... until cond;` evaluates `cond` **after** each iteration (always runs at least once; stops when `cond` becomes `true`).
+- `while cond do ... end while;` evaluates `cond` **before** each iteration — keeps looping **while `cond` is `true`** (0 or more runs).
+- `repeat ... until cond;` evaluates `cond` **after** each iteration — keeps looping **until `cond` becomes `true`** (always runs at least once).
 
 ---
 
@@ -70,14 +70,35 @@ begin
     end for;
     Assert(oddSum = 25);
 
-    // Iterating a dynamic array and a string
+    // Iterating a fixed array, dynamic array, ReadOnlySpan, string, and map
+    var fixedArr: array[3] of Int32;
+    fixedArr[0] := 1;
+    fixedArr[1] := 2;
+    fixedArr[2] := 3;
+    var fixedSum := 0;
+    for fv in fixedArr do
+        fixedSum += fv;
+    end for;
+    Assert(fixedSum = 6);
+
     nums := [2, 4, 6];
-    let mutTotal := 0;
-    var accTotal := mutTotal;
-    for val in nums do
+    let ro := nums.AsReadOnlySpan();
+    var accTotal := 0;
+    for val in ro do
         accTotal += val;
     end for;
     Assert(accTotal = 12);
+
+    var scores: map[String]Int32;
+    scores["Ana"] := 10;
+    scores["Leo"] := 15;
+    var mapTotal := 0;
+    for kName, vScore in scores do
+        if kName <> "" then
+            mapTotal += vScore;
+        end if;
+    end for;
+    Assert(mapTotal = 25);
 
     word := "banana";
     aCount := 0;

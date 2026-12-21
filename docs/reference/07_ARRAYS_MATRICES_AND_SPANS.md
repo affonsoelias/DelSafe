@@ -90,15 +90,37 @@ begin
     mat[2, 2] := 9;
     Assert(mat[0, 0] + mat[1, 1] + mat[2, 2] = 15);
 
-    // Dynamic array + Push + Length
+    // Dynamic array + Push + SetLength + Length
     dyn := [1, 2, 3, 4];
     dyn.Push(5);
     Assert(Length(borrow dyn) = 5);
 
-    // Zero-copy ReadOnlySpan + SubSpan
+    var grown: array of Int32;
+    SetLength(grown, 3);
+    grown[0] := 7;
+    Assert(Length(borrow grown) = 3);
+
+    // Mutable Span<T> in-place update
+    var mutSp := dyn.AsSpan();
+    mutSp[0] := 10;
+    Assert(dyn[0] = 10);
+    mutSp[0] := 1;
+
+    // Zero-copy ReadOnlySpan + SubSpan + String.AsBytes
     view := dyn.AsReadOnlySpan();
     sub := SubSpan(view, 1, 3);
     Assert((sub.len = 3) and (SumView(sub) = 9));
+
+    let tag := "DEL";
+    let tagBytes := tag.AsBytes();
+    Assert((tagBytes.len = 3) and (tagBytes[0] = 68));
+
+    // Sort + BinarySearch
+    var unsorted: array of Int32 := [40, 10, 30, 20];
+    Sort<Int32>(mut borrow unsorted);
+    Assert((unsorted[0] = 10) and (unsorted[3] = 40));
+    let idxOpt := BinarySearch<Int32>(borrow unsorted, 30);
+    Assert(idxOpt.is_some and (idxOpt.value = 2));
 
     // UFCS Filter / Map pipeline
     doubled := dyn.Filter<Int32>(IsEven).Map<Int32, Int32>(DoubleIt);

@@ -16,9 +16,9 @@ Defines `TTokenKind` (an enumeration of every keyword, operator, and symbol in D
 ## 2. `uDelSafeLexer.pas` — Scanning Characters into Tokens
 `TDelSafeLexer` walks the input string once with a single character cursor (`FPos`):
 - Tracks 1-based `Line` and `Col` on every token so diagnostics point at exact coordinates.
-- Skips `//` single-line comments and `(* ... *)` / `{ ... }` block comments.
+- Skips `//` single-line comments and `{ ... }` / `/* ... */` block comments.
 - Captures `///` documentation comments into `TToken.DocComment`, which `uDelSafeParser` attaches to functions, records, and constants for `delsafec doc` and `emit-header`.
-- Parses numeric literals (`42`, `100_000`, `$FF`, `0xFF`, `%1010`, `0b1010`, `3.14`) and string/char escapes (`\n`, `\0`, `\x1B`, `$"hello {name}"`).
+- Parses numeric literals (`42`, `100_000`, `$FF`, `0xFF`, `%1010`, `0b1010`, `3.14`) and string/char escapes (`\n`, `\r`, `\t`, `\b`, `\0`, `\\`, `\"`, `\'`, `$"hello {name}"`).
 
 ---
 

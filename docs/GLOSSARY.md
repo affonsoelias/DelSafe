@@ -58,7 +58,7 @@ A rule ensuring you never read a local `var` before assigning it on **every** po
 ### Overflow Checks (`--overflow-checks=on|off`)
 What happens when a number gets too big for its box (for example, adding `1` to `UInt8(255)`):
 - **Checked (default):** Stops safely instead of silently wrapping around.
-- **Explicit choices:** `WrappingAdd` wraps like a car odometer (`255 + 1 = 0`), `CheckedAdd` returns `Option<T>`, and `SaturatingAdd` clamps at the maximum (`255 + 1 = 255`).
+- **Explicit choices:** `WrappingAdd`, `WrappingSub`, and `WrappingMul` wrap around like a car odometer (e.g., `WrappingAdd(UInt32($FFFFFFFF), UInt32(5)) = 4`).
 
 ### `Drop` (Deterministic RAII)
 If a `record` owns OS handles, sockets, or memory, implementing `Drop` ensures DelSafe automatically runs your cleanup code the moment that variable leaves scope — predictable down to the exact line of code.

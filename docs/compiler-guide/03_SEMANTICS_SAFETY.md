@@ -6,7 +6,7 @@
 
 ## 1. `uDelSafeSymbols.pas` — Scopes & Lookup
 `TSymbolTable` manages nested lexical scopes (`EnterScope` / `LeaveScope`):
-- Registers built-in types (`Int8`..`UInt64`, `Float32`/`Float64`, `Bool`, `Char`, `String`, `CStr`, `Pointer`, `USize`/`ISize`) and built-in intrinsics (`Length`, `PrintLn`, `SpanFromArray`, `AsReadOnlySpan`, `WrappingAdd`, `CheckedAdd`, `SaturatingAdd`, etc.).
+- Registers built-in types (`Int8`..`UInt64`, `Float32`/`Float64`, `Bool`, `Char`, `String`, `CStr`, `Pointer`, `USize`/`ISize`) and built-in intrinsics (`Length`, `PrintLn`, `SpanFromArray`, `AsReadOnlySpan`, `WrappingAdd`, `WrappingSub`, `WrappingMul`, etc.).
 - Stores `TSymbol` entries (`skVariable`, `skConstant`, `skType`, `skFunction`, `skEnumVariant`, `skTrait`) with `IsMutable`, `IsPublic`, `Ownership`, and `SourceModule` for visibility enforcement (`E0603`).
 
 ---

@@ -28,16 +28,68 @@ end basic_syntax_demo.
 
 ## 2. Comments
 
-DelSafe supports three comment styles:
+DelSafe supports four comment forms:
 
 | Style | Syntax | Usage |
 | :--- | :--- | :--- |
-| Line comment | `// comment` | Single-line remarks until end of line |
-| Doc comment | `/// doc text` | Attached to the following declaration for `delsafec doc` |
-| Pascal block comment | `{ comment }` | Single-line or multi-line block comment |
-| C block comment | `/* comment */` | Single-line or multi-line block comment |
+| Line comment | `// comment` | Ignored by the compiler; for humans reading the source code |
+| Doc comment | `/// doc text` | Attached to the next declaration and read by `delsafec doc` (and `/// @bench` by `delsafec bench`) |
+| Pascal block comment | `{ comment }` | Single-line or multi-line comment ignored by the compiler |
+| C block comment | `/* comment */` | Single-line or multi-line comment ignored by the compiler |
 
-> **Note:** Nested comments and `(* ... *)` comments are not used in DelSafe. Prefer `//` for everyday comments and `///` for API documentation.
+> **Note:** Nested block comments and `(* ... *)` comments are not used in DelSafe. Prefer `//` for everyday notes and `///` when you want automatic API documentation.
+
+### 2.1 What Are `///` Documentation Comments For?
+
+- **Regular comments (`//`, `{ ... }`, `/* ... */`)** are thrown away by the compiler. They only help someone reading that `.dels` file directly.
+- **Doc comments (`///`)** are **100% optional** (zero runtime cost), but instead of throwing them away, `delsafec` attaches them to the declaration immediately underneath (`module`, `record` and its fields, `enum` and its variants, `trait`, `function`, or `procedure`).
+
+Two compiler tools read `///` comments:
+
+1. **`delsafec doc <path>`** — automatically generates HTML and Markdown API documentation from your `///` comments. Inside a `///` block:
+   - The **first non-empty line** becomes the short **summary**.
+   - Any **following lines** become the detailed **description**.
+   - **`@param <name> <description>`** documents a parameter.
+   - **`@return <description>`** (or **`@returns`**) documents the return value.
+2. **`delsafec bench`** — recognizes `/// @bench` above a routine as a benchmark function.
+
+```delsafe
+/// Basic billing math helpers.
+module doc_comments_demo;
+
+type
+    /// Represents a line item in an invoice.
+    InvoiceItem = record
+        /// Unit price in cents.
+        unitCents: Int32;
+        /// Number of units purchased.
+        quantity: Int32;
+    end record;
+
+/// Computes the total price for a single invoice item.
+/// Multiplies unit price by quantity without tax.
+/// @param item Borrowed invoice item to price.
+/// @return Total price in cents.
+function LineTotal(borrow item: InvoiceItem) return Int32 is
+begin
+    return item.unitCents * item.quantity; // regular comment: ignored by `delsafec doc`
+end LineTotal;
+
+program Main;
+var
+    pen: InvoiceItem;
+begin
+    pen := InvoiceItem(250, 4);
+    Assert(LineTotal(borrow pen) = 1000);
+    PrintLn("Doc comments demo passed.");
+end doc_comments_demo.
+```
+
+Generate the documentation with:
+
+```bash
+delsafec doc doc_comments_demo.dels
+```
 
 ---
 
@@ -87,7 +139,7 @@ DelSafe forbids anonymous `end;` closers (`E0001`). Every block closes with its 
 
 ## 6. String Interpolation & Console Output
 
-Use `$"..."` for inline expression interpolation, or printf-style format strings with `Print` / `PrintLn`:
+Use `$"..."` for inline expression interpolation, or printf-style format strings with `Print` (no trailing newline) and `PrintLn` (appends a newline):
 
 ```delsafe
 module output_demo;
@@ -99,9 +151,72 @@ var
 begin
     itemName := "Apples";
     qty := 4;
+    Print("Summary -> ");
     PrintLn($"Cart: {qty}x {itemName}");
     PrintLn("Formatted: %dx %s", qty, itemName);
 end output_demo.
 ```
 
-Escape sequences in string and `Char` literals include `\n`, `\r`, `\t`, `\b`, `\0`, `\\`, `\"`, and `\'`.
+---
+
+## 7. Escape Sequences in `String` and `Char` Literals
+
+An **escape sequence** starts with a backslash (`\`) and represents a special control character or quote inside `"..."` (`String`) or `'...'` (`Char`) literals. DelSafe supports **exactly 8** escape sequences (defined in `compiler/src/uDelSafeLexer.pas`):
+
+| Escape | Name | ASCII / Byte Code | Meaning | `Char` Example | `String` Example |
+| :---: | :--- | :---: | :--- | :---: | :--- |
+| `\n` | Line Feed (LF) | `10` (`$0A`) | Moves to the next line | `'\n'` | `"Line 1\nLine 2"` |
+| `\r` | Carriage Return (CR) | `13` (`$0D`) | Returns cursor to start of line (HTTP/Windows `\r\n`) | `'\r'` | `"GET / HTTP/1.1\r\n"` |
+| `\t` | Horizontal Tab | `9` (`$09`) | Inserts a tab stop for alignment | `'\t'` | `"Name\tScore"` |
+| `\b` | Backspace | `8` (`$08`) | Moves cursor one character back | `'\b'` | `"abc\b"` |
+| `\0` | Null byte | `0` (`$00`) | Zero byte (C-string terminator for `CStr`) | `'\0'` | `"end\0"` |
+| `\\` | Backslash | `92` (`$5C`) | Literal backslash character (Windows paths) | `'\\'` | `"C:\\Users\\Dev"` |
+| `\"` | Double quote | `34` (`$22`) | Literal `"` inside a double-quoted string | `'\"'` | `"She said \"hi\""` |
+| `\'` | Single quote | `39` (`$27`) | Literal `'` inside a `Char` or `String` literal | `'\''` | `"It\'s DelSafe"` |
+
+> **Important:** Hex (`\x1B`) and Unicode (`\u0041`) escape sequences are **not** supported by the DelSafe lexer. An unrecognized sequence like `\x` produces the literal character after the backslash (`x`). To create an arbitrary byte or ASCII control character such as ESC (`27`), use a cast or constructor: `27 as Char` or `Char(27)`.
+
+```delsafe
+module escapes_demo;
+
+program Main;
+var
+    nl: Char;
+    cr: Char;
+    tab: Char;
+    bs: Char;
+    nul: Char;
+    slash: Char;
+    dquote: Char;
+    squote: Char;
+    escChar: Char;
+    pathText: String;
+    msg: String;
+begin
+    nl := '\n';
+    cr := '\r';
+    tab := '\t';
+    bs := '\b';
+    nul := '\0';
+    slash := '\\';
+    dquote := '\"';
+    squote := '\'';
+    escChar := 27 as Char;
+
+    Assert(Ord(nl) = 10);
+    Assert(Ord(cr) = 13);
+    Assert(Ord(tab) = 9);
+    Assert(Ord(bs) = 8);
+    Assert(Ord(nul) = 0);
+    Assert(Ord(slash) = 92);
+    Assert(Ord(dquote) = 34);
+    Assert(Ord(squote) = 39);
+    Assert(Ord(escChar) = 27);
+
+    pathText := "C:\\Users\\Dev";
+    msg := "Name\tScore\nAlice\t\"100\" (it\'s top)";
+    Assert(pathText.Length() = 12);
+    Assert(msg.Length() > 0);
+    PrintLn("Escape sequences demo passed.");
+end escapes_demo.
+```

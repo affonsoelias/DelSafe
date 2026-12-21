@@ -26,9 +26,11 @@ Maps store key-value pairs (such as `map[String]Int32` or `map[Int32]String`).
 
 | Operation | Syntax | Behavior |
 | :--- | :--- | :--- |
+| Empty literal | `[:]` | Creates an empty map |
+| Literal | `["Alice": 10, "Bob": 25]` | Initializes a map with starting entries |
 | Insert / Update | `m["Alice"] := 10;` | Inserts or overwrites key |
 | Compound update | `m["Alice"] += 5;` | Updates existing entry |
-| Lookup | `m["Alice"]` | Returns value (or zero/empty default if missing) |
+| Lookup | `m["Alice"]` | Returns value (or the value type's default `0` / `""` / `false` if missing — never crashes; use `m.Contains(key)` to distinguish missing from zero!) |
 | Membership | `m.Contains("Alice")` | Returns `Bool` |
 | Size | `m.Count()` / `m.Length()` | Number of stored entries |
 | Delete | `m.Remove("Bob")` | Deletes entry if present |
@@ -50,16 +52,20 @@ type
         ExecPerm
     end enum;
     PermSet = set of Permission;
+    InlineFlags = set of (FlagA, FlagB, FlagC);
 
 program Main;
 var
     basePerms, extraPerms, unionPerms, interPerms, diffPerms: PermSet;
+    inlineSet: InlineFlags;
     scores: map[String]Int32;
+    labels: map[Int32]String;
     totalScore: Int32;
 begin
-    // Sets
+    // Sets (named enum set and inline enum set)
     basePerms := [ReadPerm, WritePerm];
     extraPerms := [WritePerm, ExecPerm];
+    inlineSet := [FlagA, FlagC];
 
     unionPerms := basePerms + extraPerms;
     interPerms := basePerms * extraPerms;
@@ -68,11 +74,15 @@ begin
     Assert((ReadPerm in unionPerms) and (WritePerm in unionPerms) and (ExecPerm in unionPerms));
     Assert((WritePerm in interPerms) and (not (ReadPerm in interPerms)));
     Assert((ReadPerm in diffPerms) and (not (WritePerm in diffPerms)));
+    Assert((FlagA in inlineSet) and (not (FlagB in inlineSet)));
 
-    // Maps
-    scores["Alice"] := 10;
-    scores["Bob"] := 25;
+    // Maps (literal, empty [:], missing key default, and integer keys)
+    scores := ["Alice": 10, "Bob": 25];
     scores["Alice"] += 5;
+
+    labels := [:];
+    labels[1] := "One";
+    Assert(labels.Contains(1) and (labels[1] = "One"));
 
     Assert(scores.Count() = 2);
     Assert(scores.Contains("Alice"));

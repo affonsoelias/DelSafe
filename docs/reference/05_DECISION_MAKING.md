@@ -47,10 +47,13 @@ DelSafe uses one unified, Delphi-style `match` syntax:
 - Always `match <expr> do ... end match;` (never `match ... with`).
 - Arms are separated by `:` (never `=>`, which is reserved for single-expression lambdas).
 - Pattern guards use `if <cond>` (never `when`).
-- Payload bindings always use explicit `let`, e.g., `Some(let v)`, `Ok(let v)`, `Err(let e)` (never bare `Some(v)`).
-- `case` is optional on literal/range/wildcard arms, and used on binding/guard arms like `case let c if ...:` or `case Ok(let v):`.
-- In **match expressions**, every arm ends with `;` (never `,`).
-- Optional `begin ... end;` blocks inside arms are disallowed — write statements directly under the arm.
+- Payload bindings always use explicit `let`: `Some(let v)`, `Ok(let v)`, `Err(let e)` (never bare `Some(v)`).
+- **When to write `case`:**
+  - **Optional** on literal, range, and wildcard arms (`200:` and `case 200:` are both valid).
+  - **Required** on binding, guard, ADT, and monad arms (`case let c if ...:`, `case Some(let v):`, `case Ok(let v):`, `case Shape.Circle(let r):`).
+- **Closing `end match;` vs. `end match`:**
+  - As a **statement**, close with `end match;` and write statements directly under each arm (no `begin ... end;`).
+  - As an **expression** (e.g., `return match ...` or `let label := match ...`), every arm ends with `;` (never `,`) and the outer statement provides the final `;` after `end match`.
 
 ---
 
@@ -93,18 +96,22 @@ begin
     Assert(ScoreResult(Ok(10)) = 11);
     Assert(ScoreResult(Err("bad")) = -1);
 
-    // Match statement with ranges and wildcard
+    // Match statement with multi-statement arm (no begin..end), ranges, and wildcard
     letter := 'B';
     grade := 0;
+    var bonus := 0;
     match letter do
         'A':
             grade := 4;
+            bonus := 10;
         'B'..'C':
             grade := 3;
+            bonus := 5;
         _:
             grade := 0;
+            bonus := 0;
     end match;
-    Assert(grade = 3);
+    Assert((grade = 3) and (bonus = 5));
 
     // Matching Option<T>
     optVal := Some(12);

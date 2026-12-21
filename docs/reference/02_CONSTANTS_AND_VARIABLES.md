@@ -87,8 +87,33 @@ end definite_init_demo.
 ## 4. Scope & Shadowing
 
 - Module-level `var` and `const` declarations are visible throughout the module (or exported if placed in a unit's `interface`).
-- Inline `let` / `var` declarations inside an `if`, `for`, `while`, or `repeat` block are scoped to that block.
-- Inner scopes must not introduce case-only collisions with outer types or variables (`E0428`).
+- Inline `let` / `var` declarations inside an `if`, `for`, `while`, or `repeat` block are scoped strictly to that block.
+- Inner scopes must not introduce case-only collisions with outer types or variables (`E0428`):
+  - **Invalid:** `var user: User;` (collides with type `User` in Free Pascal).
+  - **Valid:** `var currentUser: User;`.
+
+```delsafe
+module scope_demo;
+
+program Main;
+var
+    total: Int32;
+begin
+    total := 10;
+    if total > 5 then
+        let bonus := 3; // visible only inside this `if` block
+        total += bonus;
+    end if;
+
+    for i := 1 to 3 do
+        let doubled := i * 2; // visible only inside this `for` block
+        total += doubled;
+    end for;
+
+    Assert(total = 25);
+    PrintLn($"Scope demo passed: total={total}");
+end scope_demo.
+```
 
 ---
 

@@ -49,66 +49,97 @@ DelSafe simplifies linking external headers and Pascal units with minimal ceremo
 2. You write `import pascal UnitName;` to add Free Pascal / Delphi units to `uses`.
 3. Foreign routines are declared with explicit typed **`extern c` / `extern pascal`** signatures (`E0425` is raised if an undeclared foreign symbol is called — there is no silent untyped fallback).
 
-### Step-by-Step Practical Example:
+### Step-by-Step Practical Examples:
 
-Create `interop_auto.dels`:
+Because DelSafe compiles to **both** C99 (`--target=c`) and Free Pascal (`--target=pascal`), keep C imports and Pascal-only imports clearly separated:
+
+#### Example 1A: Calling C `<math.h>` (Works on Both `--target=pascal` and `--target=c`)
+
+Create `interop_c_math.dels`:
 
 ```delsafe
-module interop_auto;
+module interop_c_math;
 
-// 1. Import Free Pascal and C99 units/headers
-import pascal SysUtils;
 import c "<math.h>";
 
-// 2. Declare exact typed FFI signatures (strictly type-checked; no silent fallback)
-extern pascal function GetTickCount64() return UInt64;
 extern c function sin(x: Float64) return Float64;
 extern c function sqrt(x: Float64) return Float64;
 
 program Main;
 var
-    start_ticks: UInt64;
     angle: Float64;
-    sin_result: Float64;
+    sinResult: Float64;
     hypotenuse: Float64;
 begin
-    PrintLn("=== C99 & PASCAL INTEROP DEMO ===");
+    PrintLn("=== C99 MATH INTEROP DEMO ===");
 
-    // Step 1: Call Free Pascal's GetTickCount64():
-    start_ticks := GetTickCount64();
-    PrintLn("System uptime ticks: " + IntToStr(Int32(start_ticks)));
+    angle := 0.785398; // ~45 degrees in radians
+    sinResult := sin(angle);
+    PrintLn($"C sin(45 deg) = {sinResult}");
 
-    // Step 2: Call C99 <math.h> trigonometry directly:
-    angle := 0.785398; // ~45 degrees
-    sin_result := sin(angle);
-    PrintLn("C sin(45 deg) = " + FloatToStr(sin_result));
-
-    // Step 3: Call C99 <math.h> sqrt directly:
     hypotenuse := sqrt(9.0 + 16.0); // sqrt(25) = 5.0
-    PrintLn("C sqrt(3^2 + 4^2) = " + FloatToStr(hypotenuse));
+    PrintLn($"C sqrt(3^2 + 4^2) = {hypotenuse}");
 
-    PrintLn("\nSuccess: C and Pascal called with typed zero-overhead ABI!");
-end interop_auto.
+    Assert((hypotenuse > 4.99) and (hypotenuse < 5.01));
+    PrintLn("Success: C called with typed zero-overhead ABI!");
+end interop_c_math.
+```
+
+#### Example 1B: Calling a Free Pascal Unit (`@cfg(target = "pascal")`)
+
+Free Pascal units (like `SysUtils` or `Classes`) only exist when compiling with `--target=pascal`. Always guard them with `@cfg(target = "pascal")` so your file never triggers `E0701` under `--target=c`:
+
+Create `interop_pascal_unit.dels`:
+
+```delsafe
+module interop_pascal_unit;
+
+@cfg(target = "pascal")
+import pascal SysUtils;
+
+@cfg(target = "pascal")
+extern pascal function GetTickCount64() return UInt64;
+
+@cfg(target = "pascal")
+procedure ShowUptime is
+begin
+    let startTicks := GetTickCount64();
+    PrintLn($"System uptime ticks: {startTicks}");
+end ShowUptime;
+
+@cfg(target = "c")
+procedure ShowUptime is
+begin
+    PrintLn("SysUtils uptime is only enabled on --target=pascal.");
+end ShowUptime;
+
+program Main;
+begin
+    PrintLn("=== PASCAL UNIT INTEROP DEMO ===");
+    ShowUptime();
+end interop_pascal_unit.
 ```
 
 ### Compiling and Running:
 ```bash
-# Compile and run with Free Pascal backend:
-delsafec interop_auto.dels -o bin/interop_pas.exe
+# Example 1A works identically on BOTH backends:
+delsafec interop_c_math.dels -o bin/interop_pas.exe
 ./bin/interop_pas.exe
 
-# Compile and run with GCC C99 backend:
-delsafec interop_auto.dels --target=c -o bin/interop_c.exe
+delsafec interop_c_math.dels --target=c -o bin/interop_c.exe
 ./bin/interop_c.exe
+
+# Example 1B uses the Free Pascal backend:
+delsafec interop_pascal_unit.dels -o bin/interop_unit_pas.exe
+./bin/interop_unit_pas.exe
 ```
 
-Output on both targets:
+Output of `interop_c_math.dels` on both targets:
 ```text
-=== ZERO-BOILERPLATE INTEROP DEMO ===
-System uptime ticks: 48920114
+=== C99 MATH INTEROP DEMO ===
 C sin(45 deg) = 0.707107
 C sqrt(3^2 + 4^2) = 5
-Success: C and Pascal called with zero manual binding lines!
+Success: C called with typed zero-overhead ABI!
 ```
 
 ---
@@ -131,17 +162,52 @@ extern c "sqlite3" function sqlite3_libversion() return CStr;
 extern c "raylib" procedure InitWindow(width, height: CInt; title: CStr);
 ```
 
-### 2. Calling Conventions: `extern c` (default) vs `stdcall`
+### 2. Calling Conventions: Is `stdcall` Optional?
 
-DelSafe unifies all C-ABI declarations, function pointers, callbacks, and exports under **`extern c`** (retiring legacy `cdecl` syntax in DelSafe source; Free Pascal still emits `cdecl;` internally where required). For Windows Win32 APIs, specify `stdcall` (on exports, `export stdcall` emits `DELSAFE_STDCALL` in C headers/sources and `stdcall` on Windows / `cdecl` elsewhere in FPC):
+**Yes — `stdcall` is completely optional, and you do NOT use it for normal C libraries.**
+
+A **calling convention** is the low-level rule that tells two compiled languages *where* to put function arguments (which CPU registers or stack slots) and *who* cleans up the stack when the function returns. If both sides disagree on that rule, the program crashes.
+
+Use this decision table so there is zero guesswork:
+
+| What You Are Doing | Syntax to Write | Why |
+| :--- | :--- | :--- |
+| Calling C runtime or cross-platform C libraries (`libc`, `sqlite3`, `curl`, `openssl`, `raylib`, `sdl2`) | `extern c` *(default)* | Matches standard C ABI (`cdecl`) on Windows, Linux, and macOS |
+| Exporting a DelSafe function for C, C++, Python (`ctypes`), Rust, or a bare-metal kernel | `export extern c` *(default)* | Generates standard C-ABI symbol + header prototype |
+| Exporting a DelSafe function **specifically** for Windows 32-bit Win32 API, COM, or a legacy DLL caller that explicitly demands `__stdcall` | `export stdcall` *(optional)* | Emits `DELSAFE_STDCALL` in C99 (`.h`/`.c`) and `{$IFDEF WINDOWS}stdcall{$ELSE}cdecl{$ENDIF}` in Free Pascal |
+| Calling a Free Pascal / Lazarus unit | `@cfg(target = "pascal") extern pascal` | Matches Free Pascal unit linkage (Pascal backend only) |
+| Calling an external `.s` / `.asm` routine | `extern asm` | Links directly to an assembly symbol |
+
+> **Important Rule:** Legacy `cdecl` syntax was retired in Phase 89 — always write `extern c` or `export extern c` in DelSafe source. Only add `stdcall` on an **`export`** when an external Windows caller explicitly asks for `__stdcall`.
 
 ```delsafe
-extern c "kernel32" stdcall function GetCurrentProcessId() return UInt32;
+module calling_conventions_demo;
 
-export stdcall function StdSum(a: Int32; b: Int32) return Int32 is
+// Calling standard C runtime (default C ABI — no stdcall needed)
+extern c function puts(s: CStr) return CInt;
+
+// Default export for C, C++, Python, Rust, and bare-metal kernels
+export extern c function AddC(a, b: Int32) return Int32 is
 begin
     return a + b;
-end StdSum;
+end AddC;
+
+// Optional: only when a Windows caller specifically requires __stdcall
+export stdcall function AddWin32(a, b: Int32) return Int32 is
+begin
+    return a + b;
+end AddWin32;
+
+program Main;
+var
+    msg: String;
+begin
+    msg := "Hello from standard C ABI!";
+    _ := puts(StringAsCStr(borrow msg));
+    Assert(AddC(10, 20) = 30);
+    Assert(AddWin32(10, 20) = 30);
+    PrintLn("Calling conventions demo passed.");
+end calling_conventions_demo.
 ```
 
 ### 3. Safe `CStr` vs. `String` Ownership Boundaries
@@ -221,23 +287,22 @@ In DelSafe, **you can attach Design-by-Contract (`require`) to foreign C functio
 ```delsafe
 module safe_c_contracts;
 
-// Foreign C function wrapped in a contract:
+// Foreign C functions wrapped in contracts:
 extern c function sqrt(x: Float64) return Float64
 contract
     require
         x >= 0.0; // The C function will NEVER receive a negative number!
 
-extern c function puts(s: String) return Int32
-contract
-    require
-        Length(s) > 0; // Guard against empty or null strings
+extern c function puts(s: CStr) return CInt;
 
 program Main;
 var
     val: Float64;
+    msg: String;
 begin
     val := sqrt(144.0); // OK!
-    PrintLn("Square root: " + FloatToStr(val));
+    msg := $"Square root: {val}";
+    _ := puts(StringAsCStr(borrow msg));
 
     // This contract violation will be caught by DelSafe BEFORE touching C:
     // val := sqrt(-25.0); // Contract Violation: Pre-condition 'x >= 0.0' failed!
@@ -260,12 +325,34 @@ import pascal SysUtils as PasSys;
 extern pascal function FormatDateTime(fmt: String; dt: Float64) return String;
 
 @cfg(target = "pascal")
-extern pascal class TStringList from "Classes"
-    function Create() return Self;
+extern pascal class TStringList from "Classes" is
+    constructor Create();
     procedure Add(borrow line: String);
     function Count() return Int32;
     procedure Free();
 end class;
+
+@cfg(target = "pascal")
+procedure DemoStringList is
+begin
+    var list: TStringList = TStringList.Create();
+    list.Add("first");
+    list.Add("second");
+    Assert(list.Count() = 2);
+    list.Free();
+    PrintLn("Pascal class interop demo passed.");
+end DemoStringList;
+
+@cfg(target = "c")
+procedure DemoStringList is
+begin
+    PrintLn("Pascal class demo is only enabled on --target=pascal.");
+end DemoStringList;
+
+program Main;
+begin
+    DemoStringList();
+end custom_pascal.
 ```
 
 ---

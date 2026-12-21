@@ -49,8 +49,30 @@ type
         count: Int32;
     end record;
 
+    PointPair = record
+        x: Int32;
+        y: Int32;
+    end record;
+
+    TrackedResource = record
+        id: Int32;
+    end record;
+
 var
     g_log: String;
+    g_dropped: Int32;
+
+impl Drop for TrackedResource
+    procedure Drop(mut borrow self) is
+    begin
+        g_dropped += self.id;
+    end Drop;
+end impl;
+
+procedure BumpXAndReadY(mut borrow xField: Int32; borrow yField: Int32) is
+begin
+    xField += yField;
+end BumpXAndReadY;
 
 function ProcessStep(shouldFail: Bool) return Result<Int32, String> is
 begin
@@ -62,13 +84,38 @@ begin
     return Ok(42);
 end ProcessStep;
 
+procedure RunScopedDrop is
+var
+    res: TrackedResource;
+begin
+    res := TrackedResource(7);
+    Assert(res.id = 7);
+    // Drop runs automatically when `res` leaves scope
+end RunScopedDrop;
+
 program Main;
 var
     boxed: Box<Counter>;
     okRes, errRes: Result<Int32, String>;
+    pt: PointPair;
 begin
     boxed := Box(Counter(99));
     Assert(boxed.count = 99);
+
+    // Disjoint field borrows (mut borrow pt.x alongside borrow pt.y)
+    pt := PointPair(10, 5);
+    BumpXAndReadY(mut borrow pt.x, borrow pt.y);
+    Assert(pt.x = 15);
+
+    // Deterministic RAII Drop
+    g_dropped := 0;
+    RunScopedDrop();
+    Assert(g_dropped = 7);
+
+    // Ownership move illustration:
+    // var moved := Box(Counter(1));
+    // var owner2 := moved;   // ownership moves to `owner2`
+    // PrintLn($"{moved.count}"); // ERROR E0382: use of moved value
 
     g_log := "";
     okRes := ProcessStep(false);
