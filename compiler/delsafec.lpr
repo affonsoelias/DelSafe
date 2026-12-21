@@ -79,7 +79,7 @@ Begin
   WriteLn('  run               Compile and immediately run the project binary (-p <member>)');
   WriteLn('  check [path]      Fast syntax, type, and borrow check without native codegen/linking (--verify, --emit-json-diag)');
   WriteLn('  watch <mode>      Watch .dels files and re-run check, run, test, or build on save (--interval=ms, --once)');
-  WriteLn('  test [filter]     Run unit tests (--target=pascal|c|all, --both, -p <member>, --workspace)');
+  WriteLn('  test [filter]     Run unit tests (--target=pascal|c|all, --both, --no-cache, --coverage, --coverage-lcov=<f>, --coverage-json=<f>, -p <member>, --workspace)');
   WriteLn('  bench [filter]    Run benchmark suite (--compare to compare backends)');
   WriteLn('  profile <file>    Run profiling and memory audit (--runs=N, --json)');
   WriteLn('  verify <file>     Formally verify contracts & subranges via SMT solver (Z3 / cvc5)');
@@ -328,6 +328,11 @@ Var
   GlobalLastSourceText: string = '';
   GlobalBuildCacheRoot: string = '';
   GlobalWorkspaceRoot: string = '';
+  GlobalTestNoCache: Boolean = False;
+  GlobalLastCompileWasCached: Boolean = False;
+  GlobalCoverageMode: Boolean = False;
+  GlobalCoverageLcovOut: string = '';
+  GlobalCoverageJsonOut: string = '';
 
 Function ShouldUseColor: Boolean;
 Begin
@@ -2653,7 +2658,7 @@ Var
   P, I: Integer;
   BuildCache: TDelSafeBuildCache;
   CacheUpToDate: Boolean;
-  CacheItem: PFileCacheItem;
+  FlagsFingerprint: string;
   EffectiveTarget, EffectiveCComp, EffectiveBackend: string;
   EffIncludes, EffExtraCFlags, EffLibDirs, EffLibs, EffPasUnits, EffPasIncludes, EffDllNames, AutoSysLibs: TStringList;
   TCInfo: TToolchainInfo;
@@ -2666,6 +2671,7 @@ Var
   CheckStartMs: QWord;
 Begin
   CheckStartMs := GetTickCount64;
+  GlobalLastCompileWasCached := False;
   ModuleNode := nil;
   DependencyFiles := nil;
   EffIncludes := nil;
@@ -2764,6 +2770,13 @@ Begin
     End;
   End;
 
+  FlagsFingerprint := SHA256String(
+    TargetBackendStr + '|' + EffectiveCComp + '|' + GlobalSanitizeMode + '|' +
+    IntToStr(GlobalOverflowChecksMode) + '|' + BoolToStr(GlobalFreestanding, True) + '|' +
+    BoolToStr(GlobalDebugMode, True) + '|' + BoolToStr(GlobalNoLineDirectives, True) + '|' +
+    BoolToStr(AsLibrary Or GlobalOptionSharedLib, True)
+  );
+
   // Early incremental cache check (0 ms rebuild)
   If Incremental And (Not ForceRebuild) And (Not CheckOnly) And (Not DumpASTOnly) And FileExists(FinalExe) Then
   Begin
@@ -2774,18 +2787,9 @@ Begin
       Try
         If BuildCache.LoadFromFile(CachePath) Then
         Begin
-          CacheUpToDate := True;
-          For I := 0 To BuildCache.Files.Count - 1 Do
-          Begin
-            CacheItem := PFileCacheItem(BuildCache.Files[I]);
-            If (Not FileExists(CacheItem^.Path)) Or (SHA256File(CacheItem^.Path) <> CacheItem^.Hash) Then
-            Begin
-              CacheUpToDate := False;
-              Break;
-            End;
-          End;
+          CacheUpToDate := BuildCache.AreCachedFilesUnchanged(FinalExe, FlagsFingerprint);
 
-          If CacheUpToDate And FileExists(FinalExe) And (SHA256File(FinalExe) = BuildCache.OutputExeHash) Then
+          If CacheUpToDate Then
           Begin
             CopySharedLibraries(BaseProjDir, FinalExe, GlobalSharedLibs);
             If GlobalBundleDlls Then
@@ -2799,6 +2803,7 @@ Begin
                 ActiveVcpkgBinDir := ActiveVcpkgPrefix + PathDelim + 'bin';
               BundleMSYS2Dlls(FinalExe, TCInfo, SilentBanner, nil, ActiveVcpkgBinDir);
             End;
+            GlobalLastCompileWasCached := True;
             If Not SilentBanner Then
             Begin
               WriteLn(Format('[INCREMENTAL] No changes detected in "%s" or its %d dependencies.', [ExtractFileName(SourceFile), BuildCache.Files.Count - 1]));
@@ -3150,7 +3155,7 @@ Begin
   If Success Then
   Begin
     If Incremental Then
-      SaveBuildCache(EffCacheRoot, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
+      SaveBuildCache(EffCacheRoot, SourceFile, TargetBackendStr, FinalExe, DependencyFiles, FlagsFingerprint);
     If GlobalEmitWasmManifest Then
       SaveWasmManifestToFile(ModuleNode, FinalExe, ChangeFileExt(FinalExe, '.wasm.json'));
     If Not SilentBanner Then
@@ -3208,7 +3213,7 @@ Begin
   If Success Then
   Begin
     If Incremental Then
-      SaveBuildCache(EffCacheRoot, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
+      SaveBuildCache(EffCacheRoot, SourceFile, TargetBackendStr, FinalExe, DependencyFiles, FlagsFingerprint);
     If Not SilentBanner Then
     Begin
       WriteLn('');
@@ -3291,7 +3296,7 @@ Begin
     If GlobalBundleDlls And HasTCInfo And (CrossSpec.OS = 'windows') And (Not AsLibrary) And (Not GlobalOptionSharedLib) Then
       BundleMSYS2Dlls(FinalExe, TCInfo, SilentBanner, EffDllNames, ActiveVcpkgBinDir);
     If Incremental Then
-      SaveBuildCache(EffCacheRoot, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
+      SaveBuildCache(EffCacheRoot, SourceFile, TargetBackendStr, FinalExe, DependencyFiles, FlagsFingerprint);
     If EmitHeader Or GlobalEmitHeader Or AsLibrary Or GlobalOptionSharedLib Then
     Begin
       SaveCHeaderToFile(ModuleNode, ChangeFileExt(FinalExe, '.h'));
@@ -3382,7 +3387,7 @@ Begin
       If GlobalBundleDlls And HasTCInfo And (CrossSpec.OS = 'windows') And (Not AsLibrary) And (Not GlobalOptionSharedLib) Then
         BundleMSYS2Dlls(FinalExe, TCInfo, SilentBanner, EffDllNames, ActiveVcpkgBinDir);
       If Incremental Then
-        SaveBuildCache(EffCacheRoot, SourceFile, TargetBackendStr, FinalExe, DependencyFiles);
+        SaveBuildCache(EffCacheRoot, SourceFile, TargetBackendStr, FinalExe, DependencyFiles, FlagsFingerprint);
       If EmitHeader Or GlobalEmitHeader Or AsLibrary Or GlobalOptionSharedLib Then
       Begin
         SaveCHeaderToFile(ModuleNode, ChangeFileExt(FinalExe, '.h'));
@@ -4134,25 +4139,294 @@ Begin
   End;
 End;
 
+Type
+  TCovFileEntry = Record
+    SourcePath: string;
+    LineNums: array of Integer;
+    HitCounts: array of Int64;
+  End;
+  TCovFileArray = array of TCovFileEntry;
+
+Function NormalizeCovPath(Const P: String): string;
+Begin
+  Result := StringReplace(Trim(P), '\', '/', [rfReplaceAll]);
+End;
+
+Function FindOrAddCovFile(Var Files: TCovFileArray; Const SrcPath: String): Integer;
+Var
+  I, N: Integer;
+  Norm: string;
+Begin
+  Norm := NormalizeCovPath(SrcPath);
+  For I := 0 To High(Files) Do
+    If SameText(Files[I].SourcePath, Norm) Then
+      Exit(I);
+  N := Length(Files);
+  SetLength(Files, N + 1);
+  Files[N].SourcePath := Norm;
+  SetLength(Files[N].LineNums, 0);
+  SetLength(Files[N].HitCounts, 0);
+  Result := N;
+End;
+
+Procedure RecordCovLineHit(Var Entry: TCovFileEntry; LineNo: Integer; Hits: Int64);
+Var
+  I, N: Integer;
+Begin
+  For I := 0 To High(Entry.LineNums) Do
+    If Entry.LineNums[I] = LineNo Then
+    Begin
+      Entry.HitCounts[I] := Entry.HitCounts[I] + Hits;
+      Exit;
+    End;
+  N := Length(Entry.LineNums);
+  SetLength(Entry.LineNums, N + 1);
+  SetLength(Entry.HitCounts, N + 1);
+  Entry.LineNums[N] := LineNo;
+  Entry.HitCounts[N] := Hits;
+End;
+
+Procedure MergeGcovStdout(Const GcovText: String; Var Files: TCovFileArray);
+Var
+  SL: TStringList;
+  I, C1, C2, LineNo, FileIdx: Integer;
+  Line, CountPart, LinePart, RestPart, CurSrc: string;
+  Hits: Int64;
+Begin
+  SL := TStringList.Create;
+  FileIdx := -1;
+  Try
+    SL.Text := GcovText;
+    For I := 0 To SL.Count - 1 Do
+    Begin
+      Line := SL[I];
+      C1 := Pos(':', Line);
+      If C1 = 0 Then Continue;
+      CountPart := Trim(Copy(Line, 1, C1 - 1));
+      RestPart := Copy(Line, C1 + 1, Length(Line));
+      C2 := Pos(':', RestPart);
+      If C2 = 0 Then Continue;
+      LinePart := Trim(Copy(RestPart, 1, C2 - 1));
+      RestPart := Copy(RestPart, C2 + 1, Length(RestPart));
+      LineNo := StrToIntDef(LinePart, -1);
+
+      If LineNo = 0 Then
+      Begin
+        If Pos('Source:', RestPart) = 1 Then
+        Begin
+          CurSrc := Trim(Copy(RestPart, 8, Length(RestPart)));
+          If EndsWithLower(CurSrc, '.dels') Then
+            FileIdx := FindOrAddCovFile(Files, CurSrc)
+          Else
+            FileIdx := -1;
+        End;
+        Continue;
+      End;
+
+      If (FileIdx < 0) Or (LineNo < 0) Or (CountPart = '-') Or (CountPart = '') Then
+        Continue;
+
+      If (CountPart = '#####') Or (CountPart = '=====') Then
+        Hits := 0
+      Else
+      Begin
+        While (Length(CountPart) > 0) And (CountPart[Length(CountPart)] = '*') Do
+          Delete(CountPart, Length(CountPart), 1);
+        If Not TryStrToInt64(CountPart, Hits) Then
+          Continue;
+      End;
+      RecordCovLineHit(Files[FileIdx], LineNo, Hits);
+    End;
+  Finally
+    SL.Free;
+  End;
+End;
+
+Function EscapeJsonSimple(Const S: String): string;
+Begin
+  Result := StringReplace(S, '\', '\\', [rfReplaceAll]);
+  Result := StringReplace(Result, '"', '\"', [rfReplaceAll]);
+End;
+
+Procedure PrintCoverageReport(Var Files: TCovFileArray; Const BaseDir, LcovOut, JsonOut: String);
+Var
+  I, J, TmpL: Integer;
+  TmpH: Int64;
+  TmpEntry: TCovFileEntry;
+  Covered, Total, TotalCovered, TotalLines: Int64;
+  Pct, TotalPct: Double;
+  NormBase, RelPath, UncovStr: string;
+  OutSL: TStringList;
+  InvFS: TFormatSettings;
+Begin
+  If Length(Files) = 0 Then
+  Begin
+    WriteLn('');
+    WriteLn('Coverage: no .dels line hits recorded.');
+    Exit;
+  End;
+
+  InvFS := DefaultFormatSettings;
+  InvFS.DecimalSeparator := '.';
+
+  // Sort files lexicographically by path
+  For I := 0 To High(Files) - 1 Do
+    For J := I + 1 To High(Files) Do
+      If CompareText(Files[I].SourcePath, Files[J].SourcePath) > 0 Then
+      Begin
+        TmpEntry := Files[I];
+        Files[I] := Files[J];
+        Files[J] := TmpEntry;
+      End;
+
+  NormBase := LowerCase(IncludeTrailingPathDelimiter(NormalizeCovPath(ExpandFileName(BaseDir))));
+  TotalCovered := 0;
+  TotalLines := 0;
+
+  WriteLn('');
+  WriteLn('========================================================');
+  WriteLn('  DelSafe Test Coverage Report (C99 --coverage + #line) ');
+  WriteLn('========================================================');
+
+  For I := 0 To High(Files) Do
+  Begin
+    // Sort line numbers ascending
+    For J := 0 To High(Files[I].LineNums) - 1 Do
+    Begin
+      If Files[I].LineNums[J] > Files[I].LineNums[J + 1] Then
+      Begin
+        TmpL := Files[I].LineNums[J];
+        Files[I].LineNums[J] := Files[I].LineNums[J + 1];
+        Files[I].LineNums[J + 1] := TmpL;
+        TmpH := Files[I].HitCounts[J];
+        Files[I].HitCounts[J] := Files[I].HitCounts[J + 1];
+        Files[I].HitCounts[J + 1] := TmpH;
+      End;
+    End;
+
+    Covered := 0;
+    Total := Length(Files[I].LineNums);
+    For J := 0 To High(Files[I].HitCounts) Do
+      If Files[I].HitCounts[J] > 0 Then Inc(Covered);
+    Inc(TotalCovered, Covered);
+    Inc(TotalLines, Total);
+
+    RelPath := Files[I].SourcePath;
+    If Pos(NormBase, LowerCase(RelPath)) = 1 Then
+      RelPath := Copy(RelPath, Length(NormBase) + 1, Length(RelPath));
+    If Total > 0 Then Pct := (Covered * 100.0) / Total Else Pct := 0.0;
+    WriteLn(Format('  %-42s %5.1f%%  (%d/%d lines)', [RelPath, Pct, Covered, Total], InvFS));
+  End;
+
+  If TotalLines > 0 Then TotalPct := (TotalCovered * 100.0) / TotalLines Else TotalPct := 0.0;
+  WriteLn('--------------------------------------------------------');
+  WriteLn(Format('  %-42s %5.1f%%  (%d/%d lines across %d file(s))',
+    ['TOTAL', TotalPct, TotalCovered, TotalLines, Length(Files)], InvFS));
+  WriteLn('========================================================');
+
+  If LcovOut <> '' Then
+  Begin
+    If ExtractFileDir(LcovOut) <> '' Then ForceDirectories(ExtractFileDir(LcovOut));
+    OutSL := TStringList.Create;
+    Try
+      OutSL.Add('TN:');
+      For I := 0 To High(Files) Do
+      Begin
+        OutSL.Add('SF:' + Files[I].SourcePath);
+        Covered := 0;
+        Total := Length(Files[I].LineNums);
+        For J := 0 To High(Files[I].LineNums) Do
+        Begin
+          OutSL.Add(Format('DA:%d,%d', [Files[I].LineNums[J], Files[I].HitCounts[J]]));
+          If Files[I].HitCounts[J] > 0 Then Inc(Covered);
+        End;
+        OutSL.Add('LF:' + IntToStr(Total));
+        OutSL.Add('LH:' + IntToStr(Covered));
+        OutSL.Add('end_of_record');
+      End;
+      OutSL.SaveToFile(LcovOut);
+      WriteLn('  LCOV report written to: ' + LcovOut);
+    Finally
+      OutSL.Free;
+    End;
+  End;
+
+  If JsonOut <> '' Then
+  Begin
+    If ExtractFileDir(JsonOut) <> '' Then ForceDirectories(ExtractFileDir(JsonOut));
+    OutSL := TStringList.Create;
+    Try
+      OutSL.Add('{');
+      OutSL.Add('  "files": [');
+      For I := 0 To High(Files) Do
+      Begin
+        Covered := 0;
+        Total := Length(Files[I].LineNums);
+        UncovStr := '';
+        For J := 0 To High(Files[I].LineNums) Do
+        Begin
+          If Files[I].HitCounts[J] > 0 Then
+            Inc(Covered)
+          Else
+          Begin
+            If UncovStr <> '' Then UncovStr := UncovStr + ', ';
+            UncovStr := UncovStr + IntToStr(Files[I].LineNums[J]);
+          End;
+        End;
+        If Total > 0 Then Pct := (Covered * 100.0) / Total Else Pct := 0.0;
+        RelPath := Format('    {"path": "%s", "covered": %d, "total": %d, "percent": %.2f, "uncovered_lines": [%s]}',
+          [EscapeJsonSimple(Files[I].SourcePath), Covered, Total, Pct, UncovStr], InvFS);
+        If I < High(Files) Then RelPath := RelPath + ',';
+        OutSL.Add(RelPath);
+      End;
+      OutSL.Add('  ],');
+      OutSL.Add(Format('  "total_covered": %d,', [TotalCovered]));
+      OutSL.Add(Format('  "total_lines": %d,', [TotalLines]));
+      OutSL.Add(Format('  "percent": %.2f', [TotalPct], InvFS));
+      OutSL.Add('}');
+      OutSL.SaveToFile(JsonOut);
+      WriteLn('  JSON coverage report written to: ' + JsonOut);
+    Finally
+      OutSL.Free;
+    End;
+  End;
+End;
+
 Function HandleProjectTest(Const Filter: String; TargetPascal: Boolean;
                            Out OutPassed, OutFailed, OutTotal: Integer): Boolean;
 Var
-  TestsDir, TestFile, TestExe, BaseDir, RelDisplay, TestRunOut: string;
+  TestsDir, TestFile, TestExe, BaseDir, RelDisplay, TestRunOut, TargetKey: string;
+  CovDir, TestSlug, OrigDir, GcovExe, GcovPrefix, GcovOut: string;
+  SavedDebug, SavedNoLine: Boolean;
+  SavedOutCSrcDir: string;
+  CovTCInfo: TToolchainInfo;
+  CovFiles: TCovFileArray;
+  CovSR: TSearchRec;
   TestFiles, ExpectedErrs: TStringList;
   ExpectedEmitPas, ForbiddenEmitPas, ExpectedEmitC, ForbiddenEmitC, ExpectedHdrC, ForbiddenHdrC: TStringList;
-  I, J, ExitCode: Integer;
+  I, J, ExitCode, CovFlagIdx: Integer;
   PassedCount, FailedCount, RunCount: Integer;
   StartTime, ElapsedTime: TDateTime;
   ElapsedMs: Int64;
   BackendName, MissingSubstr, TargetFilter, EmittedBody, EmittedHdr, FailReason: string;
-  IsCompileFail, IsFreestanding, TargetMatches, AllMatched: Boolean;
+  IsCompileFail, IsFreestanding, TargetMatches, AllMatched, UseCache: Boolean;
 Begin
   OutPassed := 0;
   OutFailed := 0;
   OutTotal := 0;
   Result := False;
+  SetLength(CovFiles, 0);
+  GcovExe := '';
+  GcovPrefix := '';
 
   SetupProjectTestEnvironment(BaseDir, TestsDir);
+
+  If GlobalCoverageMode And (Not TargetPascal) Then
+  Begin
+    CovTCInfo := DetectToolchain;
+    If Not FindGcovTool(GlobalCCompiler, CovTCInfo, GcovExe, GcovPrefix) Then
+      raise Exception.Create('Coverage mode (--coverage) requires "gcov" (GCC) or "llvm-cov" (Clang) on PATH. Run "delsafec --doctor" to check your toolchain.');
+  End;
 
   TestFiles := TStringList.Create;
   Try
@@ -4169,6 +4443,8 @@ Begin
         BackendName := 'GCC C99';
       If GlobalSanitizeMode <> '' Then
         BackendName := BackendName + ' [sanitize=' + GlobalSanitizeMode + ']';
+      If GlobalCoverageMode Then
+        BackendName := BackendName + ' [coverage]';
     End;
 
     WriteLn('========================================================');
@@ -4374,46 +4650,148 @@ Begin
       Else
       Begin
         Inc(RunCount);
-        TestExe := BaseDir + PathDelim + 'bin' + PathDelim + 'tests'
-                   + PathDelim + ChangeFileExt(ExtractFileName(TestFile), '.exe');
-        ForceDirectories(ExtractFileDir(TestExe));
-
         Write(Format('  [TEST] %s ... ', [RelDisplay]));
 
-        Try
-          CompileFile(TestFile, TargetPascal, False, False, TestExe, True);
-
-          StartTime := Now;
-          If (Not TargetPascal) And (GlobalSanitizeMode <> '') Then
+        If GlobalCoverageMode And (Not TargetPascal) Then
+        Begin
+          TestSlug := ChangeFileExt(ExtractFileName(TestFile), '') + '_' +
+                      Copy(SHA256String(LowerCase(ExpandFileName(TestFile))), 1, 8);
+          CovDir := BaseDir + PathDelim + '.delsafe' + PathDelim + 'coverage' + PathDelim + TestSlug;
+          ForceDirectories(CovDir);
+          // Remove stale gcov artifacts from previous runs
+          If FindFirst(CovDir + PathDelim + '*.gcda', faAnyFile, CovSR) = 0 Then
           Begin
-            ExitCode := RunProcessCaptureExact(TestExe, '', '', TestRunOut, True, True, 'ASAN_OPTIONS', 'detect_leaks=0');
-            If Trim(TestRunOut) <> '' Then
-              Write(TrimRight(TestRunOut) + LineEnding);
-          End
-          Else
-            ExitCode := ExecuteProcess(TestExe, '');
-          ElapsedTime := Now - StartTime;
-          ElapsedMs := Round(ElapsedTime * 86400 * 1000);
-
-          If ExitCode = 0 Then
-          Begin
-            Inc(PassedCount);
-            WriteLn(Format('PASS (%d ms)', [ElapsedMs]));
-          End
-          Else
-          Begin
-            Inc(FailedCount);
-            WriteLn(Format('FAIL! (ExitCode: %d)', [ExitCode]));
-            {$IFDEF MSWINDOWS}
-            If ExitCode = -1073741515 Then
-              DiagnoseMissingDllsForBinary(TestExe, DetectToolchain, '');
-            {$ENDIF}
+            Try Repeat SysUtils.DeleteFile(CovDir + PathDelim + CovSR.Name); Until FindNext(CovSR) <> 0;
+            Finally SysUtils.FindClose(CovSR); End;
           End;
-        Except
-          on E: Exception Do
+          If FindFirst(CovDir + PathDelim + '*.gcno', faAnyFile, CovSR) = 0 Then
           Begin
-            Inc(FailedCount);
-            WriteLn('COMPILATION ERROR: ' + E.Message);
+            Try Repeat SysUtils.DeleteFile(CovDir + PathDelim + CovSR.Name); Until FindNext(CovSR) <> 0;
+            Finally SysUtils.FindClose(CovSR); End;
+          End;
+
+          TestExe := CovDir + PathDelim + TestSlug {$IFDEF MSWINDOWS} + '.exe' {$ENDIF};
+          SavedDebug := GlobalDebugMode;
+          SavedNoLine := GlobalNoLineDirectives;
+          SavedOutCSrcDir := GlobalOutCSrcDir;
+          OrigDir := GetCurrentDir;
+          CovFlagIdx := GlobalExtraCFlags.Add('--coverage');
+          Try
+            GlobalDebugMode := True;
+            GlobalNoLineDirectives := False;
+            GlobalOutCSrcDir := CovDir;
+            Try
+              CompileFile(TestFile, TargetPascal, False, False, TestExe, True, False, True);
+              SetCurrentDir(CovDir);
+              StartTime := Now;
+              If GlobalSanitizeMode <> '' Then
+              Begin
+                ExitCode := RunProcessCaptureExact(TestExe, '', '', TestRunOut, True, True, 'ASAN_OPTIONS', 'detect_leaks=0');
+                If Trim(TestRunOut) <> '' Then
+                  Write(TrimRight(TestRunOut) + LineEnding);
+              End
+              Else
+                ExitCode := ExecuteProcess(TestExe, '');
+              ElapsedTime := Now - StartTime;
+              ElapsedMs := Round(ElapsedTime * 86400 * 1000);
+              SetCurrentDir(OrigDir);
+
+              If ExitCode = 0 Then
+              Begin
+                Inc(PassedCount);
+                WriteLn(Format('PASS (%d ms)', [ElapsedMs]));
+                If FindFirst(CovDir + PathDelim + '*.gcno', faAnyFile, CovSR) = 0 Then
+                Begin
+                  Try
+                    Repeat
+                      GcovOut := '';
+                      RunProcessCaptureExact(GcovExe, Trim(GcovPrefix + ' -t "' + CovDir + PathDelim + CovSR.Name + '"'),
+                                             CovTCInfo.MSYS2BinDir, GcovOut, True, False);
+                      If GcovOut <> '' Then
+                        MergeGcovStdout(GcovOut, CovFiles);
+                    Until FindNext(CovSR) <> 0;
+                  Finally
+                    SysUtils.FindClose(CovSR);
+                  End;
+                End;
+              End
+              Else
+              Begin
+                Inc(FailedCount);
+                WriteLn(Format('FAIL! (ExitCode: %d)', [ExitCode]));
+                {$IFDEF MSWINDOWS}
+                If ExitCode = -1073741515 Then
+                  DiagnoseMissingDllsForBinary(TestExe, DetectToolchain, '');
+                {$ENDIF}
+              End;
+            Except
+              on E: Exception Do
+              Begin
+                Inc(FailedCount);
+                WriteLn('COMPILATION ERROR: ' + E.Message);
+              End;
+            End;
+          Finally
+            SetCurrentDir(OrigDir);
+            If (CovFlagIdx >= 0) And (CovFlagIdx < GlobalExtraCFlags.Count) Then
+              GlobalExtraCFlags.Delete(CovFlagIdx);
+            GlobalDebugMode := SavedDebug;
+            GlobalNoLineDirectives := SavedNoLine;
+            GlobalOutCSrcDir := SavedOutCSrcDir;
+          End;
+        End
+        Else
+        Begin
+          If TargetPascal Then
+            TargetKey := 'pascal'
+          Else
+          Begin
+            TargetKey := 'c_' + LowerCase(GlobalCCompiler);
+            If GlobalSanitizeMode <> '' Then
+              TargetKey := TargetKey + '_' + LowerCase(GlobalSanitizeMode);
+          End;
+          TestExe := GetTestBinaryPath(BaseDir, TestFile, TargetKey);
+          ForceDirectories(ExtractFileDir(TestExe));
+          UseCache := (Not GlobalTestNoCache);
+
+          Try
+            CompileFile(TestFile, TargetPascal, False, False, TestExe, True, UseCache, Not UseCache);
+
+            StartTime := Now;
+            If (Not TargetPascal) And (GlobalSanitizeMode <> '') Then
+            Begin
+              ExitCode := RunProcessCaptureExact(TestExe, '', '', TestRunOut, True, True, 'ASAN_OPTIONS', 'detect_leaks=0');
+              If Trim(TestRunOut) <> '' Then
+                Write(TrimRight(TestRunOut) + LineEnding);
+            End
+            Else
+              ExitCode := ExecuteProcess(TestExe, '');
+            ElapsedTime := Now - StartTime;
+            ElapsedMs := Round(ElapsedTime * 86400 * 1000);
+
+            If ExitCode = 0 Then
+            Begin
+              Inc(PassedCount);
+              If GlobalLastCompileWasCached Then
+                WriteLn(Format('PASS (cached, %d ms)', [ElapsedMs]))
+              Else
+                WriteLn(Format('PASS (%d ms)', [ElapsedMs]));
+            End
+            Else
+            Begin
+              Inc(FailedCount);
+              WriteLn(Format('FAIL! (ExitCode: %d)', [ExitCode]));
+              {$IFDEF MSWINDOWS}
+              If ExitCode = -1073741515 Then
+                DiagnoseMissingDllsForBinary(TestExe, DetectToolchain, '');
+              {$ENDIF}
+            End;
+          Except
+            on E: Exception Do
+            Begin
+              Inc(FailedCount);
+              WriteLn('COMPILATION ERROR: ' + E.Message);
+            End;
           End;
         End;
       End;
@@ -4423,6 +4801,9 @@ Begin
     WriteLn(Format('  Results: %d run | %d passed | %d failed', [
             RunCount, PassedCount, FailedCount]));
     WriteLn('========================================================');
+
+    If GlobalCoverageMode And (Not TargetPascal) Then
+      PrintCoverageReport(CovFiles, BaseDir, GlobalCoverageLcovOut, GlobalCoverageJsonOut);
 
     OutPassed := PassedCount;
     OutFailed := FailedCount;
@@ -7513,12 +7894,37 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'test') Then
           End
         Else If (Arg = '--diff') Or (Arg = '--differential') Then
           OptionDiff := True
+        Else If (Arg = '--no-cache') Or (Arg = '--force') Then
+          GlobalTestNoCache := True
+        Else If Arg = '--coverage' Then
+          GlobalCoverageMode := True
+        Else If Pos('--coverage-lcov=', Arg) = 1 Then
+          Begin
+            GlobalCoverageMode := True;
+            GlobalCoverageLcovOut := Copy(Arg, 17, Length(Arg));
+          End
+        Else If Pos('--coverage-json=', Arg) = 1 Then
+          Begin
+            GlobalCoverageMode := True;
+            GlobalCoverageJsonOut := Copy(Arg, 17, Length(Arg));
+          End
         Else If ParsePathFlag(Arg, I) Then
           // Consumed by --sanitize, --cc, -I, -L, etc.
         Else If (Length(Arg) > 0) And (Arg[1] <> '-') And (FilterName = '') Then
           FilterName := Arg;
         Inc(I);
       End;
+
+    If GlobalCoverageMode Then
+    Begin
+      If HasExplicitTarget And OptionTargetPascal And (Not OptionTargetAll) And (Not OptionDiff) Then
+        WriteLn('Note: --coverage uses the C99 backend with #line directives; switching target to C99.');
+      If (Not OptionDiff) Then
+      Begin
+        OptionTargetPascal := False;
+        OptionTargetAll := False;
+      End;
+    End;
 
     If (GlobalSanitizeMode <> '') And (Not HasExplicitTarget) And (Not OptionDiff) Then
       OptionTargetPascal := False;

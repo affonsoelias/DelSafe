@@ -34,6 +34,8 @@ type
     FOutputExe: string;
     FOutputExeHash: string;
     FCompilerVersion: string;
+    FCompilerStamp: string;
+    FFlagsFingerprint: string;
     FFiles: TFPList;
     function FindItem(const APath: string): PFileCacheItem;
     procedure ClearFiles;
@@ -45,6 +47,7 @@ type
     procedure AddFile(const APath, AHash: string; ASize, AModTime: Int64);
     function LoadFromFile(const CachePath: string): Boolean;
     function SaveToFile(const CachePath: string): Boolean;
+    function AreCachedFilesUnchanged(const CurrentOutputExe, ExpectedFlags: string): Boolean;
     function IsUpToDate(const AllFiles: TStrings; const CurrentOutputExe: string; out Reason: string): Boolean;
 
     property Files: TFPList read FFiles;
@@ -54,6 +57,8 @@ type
     property OutputExe: string read FOutputExe write FOutputExe;
     property OutputExeHash: string read FOutputExeHash write FOutputExeHash;
     property CompilerVersion: string read FCompilerVersion write FCompilerVersion;
+    property CompilerStamp: string read FCompilerStamp write FCompilerStamp;
+    property FlagsFingerprint: string read FFlagsFingerprint write FFlagsFingerprint;
   end;
 
 // Official DelSafe toolchain version
@@ -63,15 +68,18 @@ const
 // Standalone high-performance SHA-256 cryptographic functions
 function SHA256String(const S: string): string;
 function SHA256File(const AFilePath: string): string;
+function GetCurrentCompilerStamp: string;
 
-// Incremental Build Cache Management
+// Incremental Build & Test Cache Management
 function GetBuildCacheDir(const BaseDir: string): string;
 function GetBuildCachePath(const BaseDir, SourceFile, TargetBackend: string): string;
+function GetTestCacheDir(const BaseDir: string): string;
+function GetTestBinaryPath(const BaseDir, TestFile, TargetKey: string): string;
 function CheckIncrementalBuild(const BaseDir, SourceFile, TargetBackend, OutputExe: string;
                                const DependencyFiles: TStrings; ForceRebuild: Boolean;
-                               out Reason: string): Boolean;
+                               out Reason: string; const FlagsFingerprint: string = ''): Boolean;
 procedure SaveBuildCache(const BaseDir, SourceFile, TargetBackend, OutputExe: string;
-                         const DependencyFiles: TStrings);
+                         const DependencyFiles: TStrings; const FlagsFingerprint: string = '');
 procedure InvalidateBuildCache(const BaseDir, SourceFile, TargetBackend: string);
 
 implementation
@@ -271,6 +279,32 @@ begin
   end;
 end;
 
+function GetFileSizeFast(const AFilePath: string): Int64;
+var
+  H: THandle;
+begin
+  Result := -1;
+  if not FileExists(AFilePath) then Exit;
+  H := FileOpen(AFilePath, fmOpenRead or fmShareDenyNone);
+  if H <> feInvalidHandle then
+  begin
+    Result := FileSeek(H, Int64(0), 2);
+    FileClose(H);
+  end;
+end;
+
+function GetCurrentCompilerStamp: string;
+var
+  ExePath: string;
+  AgeVal: LongInt;
+  Sz: Int64;
+begin
+  ExePath := ParamStr(0);
+  AgeVal := FileAge(ExePath);
+  Sz := GetFileSizeFast(ExePath);
+  Result := DELSAFE_COMPILER_VERSION + ':' + IntToStr(AgeVal) + ':' + IntToStr(Sz);
+end;
+
 { TDelSafeBuildCache }
 
 constructor TDelSafeBuildCache.Create;
@@ -278,6 +312,8 @@ begin
   inherited Create;
   FFiles := TFPList.Create;
   FCompilerVersion := DELSAFE_COMPILER_VERSION;
+  FCompilerStamp := GetCurrentCompilerStamp;
+  FFlagsFingerprint := '';
 end;
 
 destructor TDelSafeBuildCache.Destroy;
@@ -377,6 +413,8 @@ begin
         FOutputExe := RootObj.Get('output_exe', '');
         FOutputExeHash := RootObj.Get('output_exe_hash', '');
         FCompilerVersion := RootObj.Get('compiler_version', '');
+        FCompilerStamp := RootObj.Get('compiler_stamp', '');
+        FFlagsFingerprint := RootObj.Get('flags_fingerprint', '');
 
         FilesArr := RootObj.Get('files', TJSONArray(nil));
         if Assigned(FilesArr) then
@@ -423,6 +461,8 @@ begin
     RootObj.Add('output_exe', FOutputExe);
     RootObj.Add('output_exe_hash', FOutputExeHash);
     RootObj.Add('compiler_version', FCompilerVersion);
+    RootObj.Add('compiler_stamp', FCompilerStamp);
+    RootObj.Add('flags_fingerprint', FFlagsFingerprint);
     RootObj.Add('timestamp', Int64(DateTimeToFileDate(Now)));
 
     FilesArr := TJSONArray.Create;
@@ -454,6 +494,34 @@ begin
   finally
     RootObj.Free;
   end;
+end;
+
+function TDelSafeBuildCache.AreCachedFilesUnchanged(const CurrentOutputExe, ExpectedFlags: string): Boolean;
+var
+  I: Integer;
+  Item: PFileCacheItem;
+  AgeVal: LongInt;
+  CurSize: Int64;
+begin
+  Result := False;
+  if FCompilerVersion <> DELSAFE_COMPILER_VERSION then Exit;
+  if (FCompilerStamp <> '') and (FCompilerStamp <> GetCurrentCompilerStamp) then Exit;
+  if (ExpectedFlags <> '') and (FFlagsFingerprint <> ExpectedFlags) then Exit;
+  if (FFiles.Count = 0) or (not FileExists(CurrentOutputExe)) then Exit;
+
+  for I := 0 to FFiles.Count - 1 do
+  begin
+    Item := PFileCacheItem(FFiles[I]);
+    if not FileExists(Item^.Path) then Exit;
+    AgeVal := FileAge(Item^.Path);
+    CurSize := GetFileSizeFast(Item^.Path);
+    if (AgeVal <> Item^.LastModified) or (CurSize <> Item^.FileSize) then
+    begin
+      if SHA256File(Item^.Path) <> Item^.Hash then Exit;
+    end;
+  end;
+
+  Result := (FOutputExeHash <> '') and (SHA256File(CurrentOutputExe) = FOutputExeHash);
 end;
 
 function TDelSafeBuildCache.IsUpToDate(const AllFiles: TStrings; const CurrentOutputExe: string; out Reason: string): Boolean;
@@ -541,9 +609,24 @@ begin
   Result := GetBuildCacheDir(BaseDir) + PathDelim + SafeName;
 end;
 
+function GetTestCacheDir(const BaseDir: string): string;
+begin
+  Result := BaseDir + PathDelim + '.delsafe' + PathDelim + 'cache' + PathDelim + 'tests';
+end;
+
+function GetTestBinaryPath(const BaseDir, TestFile, TargetKey: string): string;
+var
+  SrcKey: string;
+begin
+  SrcKey := Copy(SHA256String(LowerCase(ExpandFileName(TestFile))), 1, 8);
+  Result := GetTestCacheDir(BaseDir) + PathDelim +
+            ChangeFileExt(ExtractFileName(TestFile), '') + '_' + SrcKey + '_' +
+            LowerCase(TargetKey) {$IFDEF MSWINDOWS} + '.exe' {$ENDIF};
+end;
+
 function CheckIncrementalBuild(const BaseDir, SourceFile, TargetBackend, OutputExe: string;
                                const DependencyFiles: TStrings; ForceRebuild: Boolean;
-                               out Reason: string): Boolean;
+                               out Reason: string; const FlagsFingerprint: string = ''): Boolean;
 var
   CachePath: string;
   Cache: TDelSafeBuildCache;
@@ -570,6 +653,18 @@ begin
       Exit(False);
     end;
 
+    if (Cache.CompilerStamp <> '') and (Cache.CompilerStamp <> GetCurrentCompilerStamp) then
+    begin
+      Reason := 'Compiler binary was rebuilt';
+      Exit(False);
+    end;
+
+    if (FlagsFingerprint <> '') and (Cache.FlagsFingerprint <> FlagsFingerprint) then
+    begin
+      Reason := 'Compiler flags changed';
+      Exit(False);
+    end;
+
     Result := Cache.IsUpToDate(DependencyFiles, OutputExe, Reason);
   finally
     Cache.Free;
@@ -577,14 +672,13 @@ begin
 end;
 
 procedure SaveBuildCache(const BaseDir, SourceFile, TargetBackend, OutputExe: string;
-                         const DependencyFiles: TStrings);
+                         const DependencyFiles: TStrings; const FlagsFingerprint: string = '');
 var
   CachePath, FilePath: string;
   Cache: TDelSafeBuildCache;
   I: Integer;
   FSize: Int64;
   FMod: LongInt;
-  H: THandle;
 begin
   CachePath := GetBuildCachePath(BaseDir, SourceFile, TargetBackend);
   Cache := TDelSafeBuildCache.Create;
@@ -594,19 +688,16 @@ begin
     Cache.OutputExe := OutputExe;
     Cache.OutputExeHash := SHA256File(OutputExe);
     Cache.CompilerVersion := DELSAFE_COMPILER_VERSION;
+    Cache.CompilerStamp := GetCurrentCompilerStamp;
+    Cache.FlagsFingerprint := FlagsFingerprint;
 
     for I := 0 to DependencyFiles.Count - 1 do
     begin
       FilePath := DependencyFiles[I];
       if FileExists(FilePath) then
       begin
-        FSize := 0;
-        H := FileOpen(FilePath, fmOpenRead or fmShareDenyNone);
-        if H <> feInvalidHandle then
-        begin
-          FSize := FileSeek(H, Int64(0), 2);
-          FileClose(H);
-        end;
+        FSize := GetFileSizeFast(FilePath);
+        if FSize < 0 then FSize := 0;
         FMod := FileAge(FilePath);
         Cache.AddFile(FilePath, SHA256File(FilePath), FSize, Int64(FMod));
       end;

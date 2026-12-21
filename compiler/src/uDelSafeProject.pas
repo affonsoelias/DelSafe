@@ -3094,6 +3094,20 @@ begin
     WriteLn('  - .delsafe/cache/build/ ... [REMOVED]');
   end;
 
+  BuildCacheDir := LockRoot + PathDelim + '.delsafe' + PathDelim + 'cache' + PathDelim + 'tests';
+  if DirectoryExists(BuildCacheDir) then
+  begin
+    DeleteDirectoryTree(BuildCacheDir);
+    WriteLn('  - .delsafe/cache/tests/ ... [REMOVED]');
+  end;
+
+  BuildCacheDir := LockRoot + PathDelim + '.delsafe' + PathDelim + 'coverage';
+  if DirectoryExists(BuildCacheDir) then
+  begin
+    DeleteDirectoryTree(BuildCacheDir);
+    WriteLn('  - .delsafe/coverage/ ... [REMOVED]');
+  end;
+
   WriteLn('');
   WriteLn('SUCCESS! Project cleaned.');
   WriteLn('========================================================');

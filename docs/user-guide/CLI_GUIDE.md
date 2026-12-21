@@ -67,17 +67,42 @@ delsafec run
 delsafec run --target=c
 ```
 
+### `delsafec check [file.dels | dir]`
+Runs syntax analysis, type checking, the *Borrow Checker*, and optional SMT contract verification (`--verify`) without invoking Free Pascal, GCC/Clang codegen, or native linking:
+```bash
+delsafec check                         # check current delsafe.json project / workspace
+delsafec check src/main.dels           # check a single file in milliseconds
+delsafec check src/                    # check all .dels files recursively
+delsafec check src/ --verify           # also run Z3 / cvc5 contract verification
+```
+
+### `delsafec watch [check|run|test|build] [target]`
+Watches `.dels` and `delsafe.json` files recursively and re-runs the chosen command automatically on save (cross-platform across Windows, Linux, and macOS):
+```bash
+delsafec watch check src/main.dels
+delsafec watch run src/main.dels
+delsafec watch test --target=all
+delsafec watch build --interval=200 --clear
+```
+Watcher flags: `--interval=<ms>` (default `300`), `--once`, `--max-runs=<N>`, `--watch-dir=<dir>`, `--clear`.
+
+### `delsafec doctor` / `delsafec --doctor [--check-dlls[=<file.exe|dll>]]`
+Diagnoses installed backends (`fpc`, `gcc`, `clang`, `pas2js`), package managers (`fppkg`, `vcpkg`), cross-compilers (`zig`, `lld`, `docker`), optional SMT solvers (`z3`, `cvc5`), and — on Windows — performs recursive PE32/PE32+ import inspection to catch missing transitive DLLs or ABI version mismatches (such as `libcrypto`/`libssl`) before runtime `ExitCode -1073741515`.
+
 ### `delsafec test [filter | path] [options]`
 Runs the automated unit test suite under `tests/` (or executes a specific test file directly):
 ```bash
 # Run all tests (*_test.dels / *_fail.dels in tests/)
 delsafec test
 
-# Run tests with the native C99 backend, differential parity, or sanitizers
+# Run tests with the native C99 backend, differential parity, coverage, or sanitizers
 delsafec test --target=c
 delsafec test --target=all
 delsafec test --diff
-delsafec test --target=c --sanitize=undefined   # or --sanitize=all on Linux/macOS
+delsafec test --no-cache                                    # bypass incremental test binary cache
+delsafec test --coverage                                    # C99 gcov/llvm-cov mapped via #line
+delsafec test --coverage --coverage-lcov=cov.info --coverage-json=cov.json
+delsafec test --target=c --sanitize=undefined               # or --sanitize=all on Linux/macOS
 
 # Run dedicated bare-metal freestanding unit tests (FPC & C99 .h/.c)
 delsafec test freestanding --target=all
@@ -439,6 +464,9 @@ Automatically generates a typed DelSafe interface unit (`.dels`) from either a *
 # Generate DelSafe FFI bindings from a C header (supports -I, --lib, --module, -o/--out=, --stdout):
 delsafec bindgen include/mylib.h --lib=libmylib.a --module=mylib_bindings -Iinclude -o src/mylib_bindings.dels
 
+# Generate DelSafe FFI bindings with safe idiomatic wrappers (String/CStr, Option<^T>)
+delsafec bindgen include/mylib.h --lib=mylib --safe-wrapper -o src/mylib_bindings.dels
+
 # Generate DelSafe wrapper bindings from a Free Pascal unit (--pascal / -p auto-detected for .pas/.pp/.inc):
 delsafec bindgen --pascal src/PasDemo.pas --module=pasdemo_bindings -o src/pasdemo_bindings.dels
 ```
@@ -449,6 +477,7 @@ Options:
 - `--stdout`: Write generated DelSafe bindings directly to standard output instead of a file;
 - `--module <name>` / `--module=<name>`: Override the generated DelSafe `module` identifier;
 - `--lib <lib>` / `--lib=<lib>`: Specify the native library passed to `import link "<lib>"` and `extern c "<lib>"` (defaults to `<stem>` for C headers);
+- `--safe-wrapper`: Emit safe idiomatic `Safe_*` wrapper functions (`CStr` ↔ `String`, nullable pointers → `Option<^T>`/`Option<Pointer>`) inside `unsafe ... end unsafe;`;
 - `-I <dir>` / `-I<dir>`: Forward header include search directories to `clang` when parsing C headers.
 
 ---
@@ -653,7 +682,10 @@ delsafec fix src/main.dels --dry-run
 
 # Apply safe compiler fixes directly in place
 delsafec fix src/main.dels
+delsafec fix src/                      # recursively auto-fix all .dels files in a directory
+delsafec fix src/main.dels --dry-run   # preview MachineApplicable fixes without writing
 ```
+Covers `E0381` (`:= Default(...)`), `E0382` (`borrow`), `E0384` (`let` → `var` / `borrow` → `mut borrow`), `E0308` (`CStrToString` / `StringAsCStr`), auto-imports across all 23 `std/` modules, and Phase 89 migration fixes (`pub`, `priv`, `@derive`, `match ... with`, `when`, `cdecl`, `: Type`).
 
 ### `delsafec --explain <CODE | list>`, `--max-errors=N`, & `--no-color`
 - `delsafec --explain <E0xxx>`: Displays detailed explanations, minimal broken examples, and recommended fixes — including safety and systems codes such as `E0381` (definite initialization), `E0960` (non-C-ABI type across FFI boundary), `E0965` (`Send`/`Sync` thread isolation), `E0966` (`@must_use`), `E0967` (packed bitfield rules), and `E0968` (`errdefer` rules). Pass `list` to view every supported error code.

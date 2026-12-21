@@ -128,6 +128,8 @@ function RunProcessCaptureExact(const ExePath, Params: string; const ExtraPathDi
 function ProbeSanitizerFlags(const CompilerType, SanitizeMode: string; const Info: TToolchainInfo;
                              OutFlags: TStrings; out NoteOrErr: string): Boolean;
 function ProbeLibFuzzerSupport(const Info: TToolchainInfo; out ErrMsg: string): Boolean;
+function FindGcovTool(const CCompiler: string; const Info: TToolchainInfo;
+                      out ToolExe, ExtraPrefix: string): Boolean;
 function GetMSYS2PackagePrefix(const Subsystem: string): string;
 function MapLibToMSYS2Package(const LibName, Subsystem: string): string;
 function GetDefaultVcpkgTriplet(const Info: TToolchainInfo): string;
@@ -1606,6 +1608,101 @@ begin
   for I := 0 to List.Count - 1 do
     if SameText(List[I], Trimmed) then Exit;
   List.Add(Trimmed);
+end;
+
+function FindGcovTool(const CCompiler: string; const Info: TToolchainInfo;
+                      out ToolExe, ExtraPrefix: string): Boolean;
+  function ProbeExe(const BaseDir, ExeBase: string): string;
+  var
+    Cand: string;
+  begin
+    Result := '';
+    if BaseDir = '' then Exit;
+    {$IFDEF MSWINDOWS}
+    Cand := IncludeTrailingPathDelimiter(BaseDir) + ExeBase + '.exe';
+    if FileExists(Cand) and (not DirectoryExists(Cand)) then Exit(Cand);
+    {$ENDIF}
+    Cand := IncludeTrailingPathDelimiter(BaseDir) + ExeBase;
+    if FileExists(Cand) and (not DirectoryExists(Cand)) then Exit(Cand);
+  end;
+
+  function FindOnPath(const ExeBase: string): string;
+  var
+    PathEnv, Entry, Cand: string;
+    Dirs: TStringList;
+    I: Integer;
+  begin
+    Result := '';
+    PathEnv := SysUtils.GetEnvironmentVariable('PATH');
+    if PathEnv = '' then Exit;
+    Dirs := TStringList.Create;
+    try
+      Dirs.Delimiter := PathSeparator;
+      Dirs.StrictDelimiter := True;
+      Dirs.DelimitedText := PathEnv;
+      for I := 0 to Dirs.Count - 1 do
+      begin
+        Entry := Trim(Dirs[I]);
+        if Entry = '' then Continue;
+        Cand := ProbeExe(Entry, ExeBase);
+        if Cand <> '' then Exit(Cand);
+      end;
+    finally
+      Dirs.Free;
+    end;
+  end;
+
+var
+  Cand: string;
+begin
+  Result := False;
+  ToolExe := '';
+  ExtraPrefix := '';
+
+  if SameText(CCompiler, 'clang') then
+  begin
+    if Info.ClangFound and (Info.ClangPath <> '') then
+    begin
+      Cand := ProbeExe(ExtractFileDir(Info.ClangPath), 'llvm-cov');
+      if Cand <> '' then begin ToolExe := Cand; ExtraPrefix := 'gcov'; Exit(True); end;
+    end;
+    if Info.MSYS2BinDir <> '' then
+    begin
+      Cand := ProbeExe(Info.MSYS2BinDir, 'llvm-cov');
+      if Cand <> '' then begin ToolExe := Cand; ExtraPrefix := 'gcov'; Exit(True); end;
+    end;
+    Cand := FindOnPath('llvm-cov');
+    if Cand <> '' then begin ToolExe := Cand; ExtraPrefix := 'gcov'; Exit(True); end;
+    if Info.GCCFound and (Info.GCCPath <> '') then
+    begin
+      Cand := ProbeExe(ExtractFileDir(Info.GCCPath), 'gcov');
+      if Cand <> '' then begin ToolExe := Cand; Exit(True); end;
+    end;
+    Cand := FindOnPath('gcov');
+    if Cand <> '' then begin ToolExe := Cand; Exit(True); end;
+  end
+  else
+  begin
+    if Info.GCCFound and (Info.GCCPath <> '') then
+    begin
+      Cand := ProbeExe(ExtractFileDir(Info.GCCPath), 'gcov');
+      if Cand <> '' then begin ToolExe := Cand; Exit(True); end;
+    end;
+    if Info.MSYS2BinDir <> '' then
+    begin
+      Cand := ProbeExe(Info.MSYS2BinDir, 'gcov');
+      if Cand <> '' then begin ToolExe := Cand; Exit(True); end;
+    end;
+    Cand := FindOnPath('gcov');
+    if Cand <> '' then begin ToolExe := Cand; Exit(True); end;
+    if Info.ClangFound and (Info.ClangPath <> '') then
+    begin
+      Cand := ProbeExe(ExtractFileDir(Info.ClangPath), 'llvm-cov');
+      if Cand <> '' then begin ToolExe := Cand; ExtraPrefix := 'gcov'; Exit(True); end;
+    end;
+    Cand := FindOnPath('llvm-cov');
+    if Cand <> '' then begin ToolExe := Cand; ExtraPrefix := 'gcov'; Exit(True); end;
+  end;
 end;
 
 function GetMSYS2PackagePrefix(const Subsystem: string): string;
