@@ -797,3 +797,54 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
   - `std/csv`, `std/toml` / `std/ini`, `std/regex`, `std/compress` (gzip/deflate/zip), lightweight HTTP server support in `std/http`, and monotonic clock / timers (`Instant`, `Stopwatch`, `Sleep`).
 - [ ] **87.2 Ecosystem Packages (`delsafe-ecosystem` + `bindgen`)**:
   - Keep heavy or specialized domains (databases such as SQLite/PostgreSQL, graphics/audio such as Raylib/SDL2, image/PDF codecs, advanced TLS, and Lazarus/FCL GUI interop) as external ecosystem packages instead of bloating `std/`.
+
+---
+
+### 📋 Phase 88: Developer Experience & Zero-Syntax Compiler Tooling (`Post-v0.6.0`) (Planned)
+
+> **Zero-Syntax Ergonomics Principle**: Dramatically improve day-to-day productivity, FFI workflows, and diagnostics purely through `delsafec` tooling — without adding any language syntax complexity or changing the ABI:
+
+- [ ] **88.1 Instant Check Mode (`delsafec check`)**:
+  - Run lexer, parser, type checker, borrow checker, and static proofs without invoking Free Pascal or GCC/Clang linking, giving millisecond error feedback on large codebases (similar to `cargo check`).
+- [ ] **88.2 Live File Watcher (`delsafec watch`)**:
+  - Support `delsafec watch run`, `delsafec watch test`, and `delsafec watch check` to automatically rebuild/re-run on `.dels` file saves for fast inner-loop development (web backends like **Zephyr**, CLIs, and learning workflows).
+- [ ] **88.3 Enhanced `delsafec bindgen` for Real-World C & Pascal Headers**:
+  - Extend `compiler/src/uDelSafeBindgen.pas` to extract `#define` integer/flag/string constants, C `enum` definitions, and function-pointer `typedef`s cleanly (plus optional `--safe-wrapper` scaffolding) for libraries such as OpenSSL, SQLite, libpq, Raylib, and SDL2.
+- [ ] **88.4 Recursive Native DLL Diagnostics (`--bundle-dlls` & `--doctor`)**:
+  - Recursively inspect transitive DLL dependencies on Windows/MSYS2 during `--bundle-dlls` and `delsafec --doctor` (e.g., flagging missing `libcrypto`/`libssl` dependencies of `libcurl`/`libpq` clearly instead of failing with opaque `ExitCode -1073741515` startup errors).
+- [ ] **88.5 Expanded LSP Quick-Fixes & `delsafec fix` Automation**:
+  - Add more `MachineApplicable` fixes in `compiler/src/uDelSafeLSP.pas` and `delsafec fix` (such as `E0381` `:= Default(...)`, missing `borrow`/`mut borrow` qualifiers, and auto-imports) so the compiler and editor teach while resolving errors.
+- [ ] **88.6 Incremental Multi-Module Build & Test Cache**:
+  - Expand `compiler/src/uDelSafeIncremental.pas` caching across `delsafec build` and `delsafec test` to avoid recompiling unchanged `.dels` modules and keep large projects fast.
+- [ ] **88.7 Test Coverage Reporting (`delsafec test --coverage`)**:
+  - Instrument C99 test builds (`--coverage` via `gcov`/`llvm-cov`) and map line coverage back to `.dels` sources using emitted `#line` directives.
+
+---
+
+### 📋 Phase 89: Semantic Clarity & Dual-Backend Hygiene (`Post-v0.6.0`) (Planned)
+
+> **Pascal/Ada Clarity Principle**: Eliminate subtle operator precedence and backend-parity surprises with clear DelSafe diagnostics — without introducing C-style `&&` / `||` operators or breaking DelSafe's readable DNA:
+
+- [ ] **89.1 Logical vs. Bitwise Operator Hygiene (`and`/`or` vs. `&`/`|`, No `&&`/`||`)**:
+  - Preserve `and` / `or` as DelSafe's boolean operators (intentionally excluding `&&` and `||`).
+  - Fix flat left-to-right precedence in `compiler/src/uDelSafeParser.pas` (`ParseLogicalExpr`) so `and` binds tighter than `or` (or require explicit parentheses when mixing `and` and `or`, Ada-style).
+  - Separate `&` and `|` in `compiler/src/uDelSafeLexer.pas` / `uDelSafeTypeChecker.pas` as pure bitwise operators (emitting a didactic error suggesting `and`/`or` if used on `Bool`), preceded by non-breaking `delsafec lint` warnings for `&`/`|` on `Bool` and unparenthesized mixed `and`/`or`.
+- [ ] **89.2 Case-Insensitive Identifier Collision Detection (Pascal Backend Parity)**:
+  - Detect case-only identifier collisions in the same scope/module (e.g., variable `acc` alongside record/enum type `Acc`) during DelSafe semantic analysis (`compiler/src/uDelSafeSymbols.pas` / `uDelSafeTypeChecker.pas`) — or safely disambiguate emitted names in `compiler/src/uDelSafeEmitterPascal.pas` — so users get a clear DelSafe diagnostic instead of a late Free Pascal `Duplicate identifier` error.
+- [ ] **89.3 Canonical Lambda Syntax (`return Type` + Mandatory `is` for Block Bodies)**:
+  - Standardize explicit lambda return annotations on `fn(...) return Type` (matching `function ... return Type` and keeping `:` exclusively for parameter/variable types), removing `fn(...): Type` with a didactic parser error (`Expected "return Type" instead of ": Type" for lambda return type`).
+  - Require `is` before multi-statement block lambda bodies (`fn(...) [return Type] is [var ...] begin ... end fn`) to match `function` / `procedure` consistently, while single-expression lambdas keep `=>` (`fn(...) [return Type] => expr`); simplify `LookaheadIsLambda` in `compiler/src/uDelSafeParser.pas` and migrate remaining tests/docs/Zephyr lambdas.
+- [ ] **89.4 Canonical Derive Attribute (`[derive(...)]`, Remove `@derive(...)`)**:
+  - Standardize type derivations exclusively on `[derive(Debug, JSON, Clone, Equals)]` (reserving `@...` for compiler/ABI directives like `@packed`, `@align`, `@repr(C)`, `@must_use`), removing `@derive(...)` with a didactic parser error suggesting `[derive(...)]`.
+- [ ] **89.5 Canonical Function Type Return (`return Type`, Remove `: Type`)**:
+  - Enforce `return Type` on function type declarations (`type F = function(x: Int32) return Bool;`) and remove the alternate `: Type` return form so `function`, `type ... = function`, and `fn(...)` all follow one universal rule (`:` for variables/params/fields, `return` for return types).
+- [ ] **89.6 Canonical C-ABI Syntax (`extern c`, Retire `cdecl`)**:
+  - Standardize C-ABI function pointer types (`type Op = extern c function(a: CInt; b: CInt) return CInt;`) and C-ABI callbacks/exports on `extern c`, deprecating/retiring legacy `cdecl` syntax with a clear migration across `std/http.dels`, FFI tests, and **Kernel Safira**.
+- [ ] **89.7 Canonical Delphi-Style `match` Syntax (`do`, `:`, `if`, `;`, `Some(let v)`)**:
+  - Standardize `match` on: `match expr do`, Delphi-style `:` arm separator (removing `=>` from `match`, keeping `=>` exclusively for single-expression lambdas), optional `case` (still required for statement-arm `case let x if ...:`), `if` guards (removing `when`), explicit `Some(let v)` / `Ok(let v)` bindings (removing bare `Some(v)`), `;`-only arm terminators in `match` expressions (removing `,`), and removing `match ... with` and optional `begin ... end;` arm blocks.
+  - Provide didactic parser errors and gradual migration across tests, docs, and **Zephyr**.
+- [ ] **89.8 Canonical Visibility Keywords (`public` / `private`, Remove `pub` / `priv`)**:
+  - Standardize visibility on full Pascal/Ada-style words `public` and `private`, removing abbreviated `pub` and `priv` aliases with didactic errors.
+  - Preserve mandatory `interface` / `implementation` sections for all library units (where `interface` is public by default and `implementation` is private by default without redundant module-level keywords), using `public` and `private` specifically for `record` field encapsulation and `impl` methods (and optional local visibility in executable `program Main;` files).
+- [ ] **89.9 Phase 89 Documentation Refresh (`docs/course/` & `docs/user-guide/`)**:
+  - Update `docs/course/12_MODULES_PACKAGES_AND_DEPENDENCIES.md`, `docs/course/06_RECORDS_AND_UFCS.md`, `docs/course/03_CONTROL_FLOW_AND_MATCH.md`, `docs/course/04_FUNCTIONS_AND_CONTRACTS.md`, `docs/course/11_FFI_AND_INTEROPERABILITY.md`, and `docs/user-guide/SYNTAX_CHEATSHEET.md` with clear, beginner-friendly examples of `public`/`private` on `record`/`impl` vs. `interface`/`implementation`, expanded `record with (...)` copy-update walkthroughs, canonical Delphi-style `match`, `extern c`, `[derive(...)]`, and canonical `fn(...) return Type` / `is` lambdas.

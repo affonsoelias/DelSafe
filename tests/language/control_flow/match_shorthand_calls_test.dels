@@ -1,0 +1,121 @@
+module match_shorthand_calls_test;
+
+// Regression: shorthand `match` arms (without `case`) whose bodies start with
+// procedure/method calls such as `PrintLn("OK");` or `acc.Add(1);` must not be
+// mistaken for new case patterns like `Some(let v):` or `Mode.Fast =>`.
+
+type
+    Mode = enum
+        Fast,
+        Safe
+    end enum;
+
+    Accum = record
+        total: Int32;
+    end record;
+
+impl Accum
+    procedure Add(mut borrow self; n: Int32) is
+    begin
+        self.total := self.total + n;
+    end Add;
+end impl;
+
+var
+    g_log: Int32 := 0;
+
+procedure Mark(n: Int32) is
+begin
+    g_log := g_log + n;
+end Mark;
+
+program Main;
+var
+    statusCode: Int32;
+    command: String;
+    optVal: Option<Int32>;
+    total: Int32;
+    acc: Accum;
+    m: Mode;
+begin
+    // 1. Integer shorthand arms with calls (multi-statement bodies)
+    statusCode := 200;
+    match statusCode do
+        200 =>
+            PrintLn("OK");
+            Mark(1);
+            Mark(2);
+        -1 =>
+            PrintLn("Error");
+            Mark(100);
+        _ =>
+            PrintLn("Other");
+            Mark(1000);
+    end match;
+    Assert(g_log = 3, "int shorthand arm body mismatch");
+
+    statusCode := -1;
+    match statusCode do
+        200 =>
+            Mark(1);
+        -1 =>
+            Mark(10);
+        _ =>
+            Mark(1000);
+    end match;
+    Assert(g_log = 13, "negative int shorthand arm mismatch");
+
+    // 2. String shorthand arms with procedure and impl method calls
+    acc := Accum(0);
+    command := "start";
+    match command with
+        "start":
+            Mark(20);
+            acc.Add(5);
+        "stop":
+            Mark(200);
+        _:
+            PrintLn("Unknown command");
+    end match;
+    Assert(g_log = 33, "string shorthand arm mismatch");
+    Assert(acc.total = 5, "method call inside shorthand arm mismatch");
+
+    // 3. Option shorthand arms with calls
+    total := 10;
+    optVal := Some(25);
+    match optVal with
+        Some(let v):
+            acc.Add(v);
+            total += v;
+        None:
+            Mark(9999);
+    end match;
+    Assert(total = 35, "Option shorthand arm mismatch");
+    Assert(acc.total = 30, "Option shorthand method call mismatch");
+
+    // 4. Enum shorthand arms with calls
+    m := Mode.Safe;
+    match m with
+        Mode.Fast:
+            Mark(5000);
+        Mode.Safe =>
+            Mark(7);
+            acc.Add(1);
+    end match;
+    Assert(g_log = 40, "enum shorthand arm mismatch");
+    Assert(acc.total = 31, "enum shorthand method call mismatch");
+
+    // 5. Explicit `case` arms still work
+    optVal := None;
+    match optVal with
+        case Some(let v):
+            total += v;
+        case None:
+            total += 0;
+            Mark(2);
+    end match;
+    Assert(total = 35, "explicit case None mismatch");
+    Assert(g_log = 42, "explicit case body mismatch");
+
+    PrintLn("MATCH_SHORTHAND_CALLS_OK");
+end match_shorthand_calls_test.

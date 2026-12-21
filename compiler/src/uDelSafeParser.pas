@@ -2337,6 +2337,9 @@ begin
 end;
 
 function TDelSafeParser.IsShorthandMatchCaseStart(AllowBareLet: Boolean): Boolean;
+var
+  S: TParserState;
+  TmpCase: TASTMatchCase;
 begin
   if Check(tokCase) then Exit(True);
   if Check(tokEnd) or Check(tokEOF) then Exit(False);
@@ -2348,9 +2351,27 @@ begin
     Exit(True);
   if Check(tokIdentifier) and
      ((FPeekTok.Kind = tokColon) or (FPeekTok.Kind = tokFatArrow) or (FPeekTok.Kind = tokComma) or
-      (FPeekTok.Kind = tokDot) or (FPeekTok.Kind = tokLParen) or (FPeekTok.Kind = tokIf) or
+      (FPeekTok.Kind = tokDot) or (FPeekTok.Kind = tokDotDot) or (FPeekTok.Kind = tokLParen) or
+      (FPeekTok.Kind = tokIf) or
       ((FPeekTok.Kind = tokIdentifier) and SameText(FPeekTok.Value, 'when'))) then
-    Exit(True);
+  begin
+    // Disambiguate statements such as `PrintLn("OK");` or `obj.Run();` from
+    // shorthand case patterns such as `Some(let v):` or `Mode.Fast =>` by
+    // speculatively parsing a full case head (pattern + optional guard + ":"/"=>").
+    S := SaveParserState;
+    try
+      try
+        TmpCase := ParseMatchCaseHead;
+        TmpCase.Free;
+        Result := True;
+      except
+        Result := False;
+      end;
+    finally
+      RestoreParserState(S);
+    end;
+    Exit;
+  end;
   Result := False;
 end;
 
