@@ -760,7 +760,7 @@ This document tracks the official development status of the compiler toolchain a
 
 ---
 
-## 🎯 Target Release: `v0.6.0`
+## ✅ Released: `v0.6.0`
 
 All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.0`** release alongside already completed Phases **75–77**:
 
@@ -863,3 +863,28 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
   - Added `@uninit` on mutable `var` declarations (header and inline) to bypass mandatory zero-initialization (`E0381`) for unmanaged, non-`Drop` scalars, fixed arrays, records, and unions overwritten in loops — rejecting `let`, initializers, `String`/`Box`/dynamic arrays/`map`/`Option`/`Result`, and `Drop` records.
 - [x] **90.4 Pure Intel Inline Assembly (`asm ... end asm;`) Boundary Hardening**:
   - Kept `asm ... end asm;` strictly pure Intel assembly while expanding C99 freestanding safe allowlist (`rdmsr`, `wrmsr`, `rdtsc`, `rdtscp`, `xgetbv`, `xsetbv`, `pushfq`/`popfq`, `mul`/`div`/`idiv`, `bswap`, `bt`/`bts`/`btr`/`btc`, `bsf`/`bsr`/`lzcnt`/`tzcnt`/`popcnt`, `cmpxchg`, `movsxd`, `imul`, `int`, `ud2`, `clflush`, `prefetch*`, `fxsave`/`fxrstor`, `xsave`/`xrstor`, `rdfsbase`/`wrfsbase`/`rdgsbase`/`wrgsbase`, `stac`/`clac`) with exact implicit clobbers, optional `lock` prefix, and bracket-aware reserved keyword protection (`dword ptr [ptr]`).
+
+---
+
+## ✅ Released: `v0.7.0` (2026-12-21)
+
+Published release: [`v0.7.0`](https://github.com/affonsoelias/DelSafe/releases/tag/v0.7.0).
+
+| Scope | Phases | Focus |
+| :--- | :--- | :--- |
+| **Developer Experience & Zero-Syntax Tooling** | Phase 88 *(Done)* | `delsafec check`, `delsafec watch`, enhanced `delsafec bindgen`, recursive Windows DLL diagnostics, expanded LSP quick-fixes & `delsafec fix`, incremental multi-module test cache, and `delsafec test --coverage` |
+| **Canonical Syntax & Dual-Backend Hygiene** | Phase 89 *(Done)* | `<>`-only inequality, `and`/`or` vs. pure bitwise `&`/`|`, `E0428` case-insensitive collision check, `L008` mixed logical precedence lint, `return Type` + mandatory `is` on block lambdas, `[derive(...)]`, `extern c`, Delphi-style `match`, and `public`/`private` |
+| **Systems & Bare-Metal Polish** | Phase 90 *(Done)* | Git commit/build metadata in `delsafec --version`, FPC companion ELF section emission (`--emit-sections-asm`), opt-in `@uninit` attribute (`E0381`), and pure Intel `asm ... end asm;` hardening |
+| **Reference & Migration Documentation** | Docs Overhaul *(Done)* | Language Reference (`docs/reference/01`–`15`, including Error Handling and Concurrency), `docs/user-guide/MIGRATION_GUIDE.md`, expanded escapes/`///`/FFI/`CLI_GUIDE.md`, and verified runnable course examples |
+
+---
+
+## 🔧 Next Focus: `v0.7.1` Stabilization & Real-World Dogfooding (Planned)
+
+> **Stability First**: Syntax and major compiler features are intentionally paused after `v0.7.0`. Real-world usage across **Kernel Safira** (bare-metal / Phase 90 features), **Zephyr** (`delsafec fix` migration & full test suite), and the VS Code extension (`1.1.0`) will drive fixes before pulling new features.
+
+- [ ] **Non-`export` `extern c` in `interface` + `implementation` (`E9999`)**: Fix false duplicate-symbol error when declaring `extern c` (without `export`) in a unit's `interface` and implementing it in `implementation`.
+- [ ] **Respect `paths.delsafe` in single-target CLI commands**: Ensure `delsafec check <file>`, `delsafec fix <dir>`, and `delsafec lint <file>` honor `paths.delsafe` from `delsafe.json`, matching project-mode `delsafec check`.
+- [ ] **Linter `L002` (`unused-import`) unqualified calls**: Recognize unqualified calls to imported module symbols so valid imports are not flagged as unused.
+- [ ] **Refresh package manager checksums for `v0.7.0`**: Replace `REPLACE_WITH_*_SHA256` placeholders in `packaging/winget/` and `packaging/homebrew/delsafe.rb` using the published `v0.7.0` `SHA256SUMS.txt`.
+- [ ] **Dogfooding fixes (`Kernel Safira`, `Zephyr`, VS Code `1.1.0`)**: Collect and address edge cases uncovered during real-world validation before starting **`v0.8.0`** (**Phase 87** lean `std/` & ecosystem additions, and **Phase 86.2** internal borrow provenance / LSP polish).
