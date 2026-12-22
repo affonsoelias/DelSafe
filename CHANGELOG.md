@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **WebAssembly Guide (`docs/user-guide/WEBASSEMBLY.md`)**: Documented standalone `wasm32 -nostdlib` compilation via Clang/LLD, `--html` browser runner, `--manifest` (`.wasm.json`), JavaScript/Node.js interop with `delsafe_wasm_alloc` / `delsafe_wasm_reset_heap`, multi-target `delsafe.json`, `@cfg(target = "wasm")`, and standalone runtime limitations; linked from `README.md`, `docs/README.md`, and `docs/user-guide/CLI_GUIDE.md`.
+
 ### Fixed
+- **Standalone WebAssembly (`__wasm__`) C99 Preamble (`uDelSafeEmitterC.pas`)**: Upgraded the 256 KB bump allocator with 8-byte size headers, `calloc`, and `realloc` (enabling `array of T` and `map<K, V>` in Wasm) and added freestanding `fprintf`/`stderr`, `exit`, and `abort` (`__builtin_trap()`) stubs so default checked integer overflow and `Span<T>` bounds checks compile and trap cleanly under `--target=wasm`.
 - **Cross-Platform Executable & `std/` Resolution (`uDelSafeConfig.pas`)**: Added `GetCompilerExecutablePath` (using `_NSGetExecutablePath` on macOS, `/proc/self/exe` on Linux, `realpath` for symlinks, and `PATH` lookup) and `GetCompilerStdDir` so invoking `delsafec` from `PATH` finds `std/` reliably across macOS, Linux, and Windows (fixing Zephyr CI on `macos-latest`).
 - **Win32 C99 Name Collisions (`uDelSafeEmitterC.pas`)**: Added `CFuncName` to automatically prefix non-`extern`, non-`export` DelSafe functions colliding with `<windows.h>` APIs/macros (such as `Time.Sleep`, `FS.GetFileSize`, `FS.MoveFile`, and `CloseHandle`) with `ds_` across declarations, headers, prototypes, thunks, function references, calls, and reachability pruning.
 - **Recursive `record` / Payload `enum` with `array of Self` in Free Pascal (`uDelSafeEmitterPascal.pas`)**: Emitted self-referential `array of T<Name>` field types inline and broke the `Type <-> TDelSafeDyn_<Type>` topological-sort cycle so recursive types compile cleanly on Free Pascal as well as C99.

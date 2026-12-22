@@ -237,6 +237,7 @@ DelSafe uses a streamlined single-branch workflow during pre-1.0 development:
 - [CLI Reference Manual](docs/user-guide/CLI_GUIDE.md)
 - [Package Manager Guide](docs/user-guide/PACKAGE_MANAGEMENT.md)
 - [Cross-Compilation Guide (`Windows -> Linux x86_64 / aarch64`)](docs/user-guide/CROSS_COMPILATION.md)
+- [WebAssembly Guide (`--target=wasm`)](docs/user-guide/WEBASSEMBLY.md)
 - [Debugging Guide (DWARF & C99 `#line`)](docs/user-guide/DEBUGGING.md)
 - [Standard Library & Intrinsics](docs/user-guide/STANDARD_LIBRARY.md)
 - [ABI & Stability Policy](docs/technical/ABI_AND_STABILITY.md)
@@ -247,6 +248,7 @@ DelSafe uses a streamlined single-branch workflow during pre-1.0 development:
 - [BlaiseVue & Zephyr Integration](docs/technical/BLAISEVUE_AND_PASCAL_INTEGRATION.md)
 - [Test Suite Guide](tests/README.md)
 - [Roadmap & Development Plan](docs/planning/DEVELOPMENT_ROADMAP.md)
+- [`v0.7.0` Release Readiness & Verification Report](docs/planning/V0_7_0_RELEASE_READINESS.md)
 - [`v0.6.0` Release Readiness Report](docs/planning/V0_6_0_RELEASE_READINESS.md)
 
 ---

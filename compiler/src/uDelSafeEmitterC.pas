@@ -1109,7 +1109,24 @@ begin
     if Pos('DelSafeChkMul_' + Tag + '(', RefText) > 0 then
     begin
       NeedAny := True;
-      Emit(Format('static inline %s DelSafeChkMul_%s(%s a, %s b) { %s r = 0; if (__builtin_mul_overflow(a, b, &r)) { %s } return r; }', [CT, Tag, CT, CT, CT, PanicStmt]));
+      if Tag = 'UInt64' then
+      begin
+        Emit('#if defined(__wasm__)');
+        Emit('static inline uint64_t DelSafeChkMul_UInt64(uint64_t a, uint64_t b) { if (a != 0 && b > ((uint64_t)-1) / a) { __builtin_trap(); } return a * b; }');
+        Emit('#else');
+        Emit(Format('static inline %s DelSafeChkMul_%s(%s a, %s b) { %s r = 0; if (__builtin_mul_overflow(a, b, &r)) { %s } return r; }', [CT, Tag, CT, CT, CT, PanicStmt]));
+        Emit('#endif');
+      end
+      else if Tag = 'Int64' then
+      begin
+        Emit('#if defined(__wasm__)');
+        Emit('static inline int64_t DelSafeChkMul_Int64(int64_t a, int64_t b) { int64_t mn = (int64_t)((uint64_t)1 << 63); int64_t mx = (int64_t)(((uint64_t)1 << 63) - 1); if (a > 0) { if (b > 0) { if (a > mx / b) __builtin_trap(); } else if (b < 0) { if (b < mn / a) __builtin_trap(); } } else if (a < 0) { if (b > 0) { if (a < mn / b) __builtin_trap(); } else if (b < 0) { if (b < mx / a) __builtin_trap(); } } return (int64_t)((uint64_t)a * (uint64_t)b); }');
+        Emit('#else');
+        Emit(Format('static inline %s DelSafeChkMul_%s(%s a, %s b) { %s r = 0; if (__builtin_mul_overflow(a, b, &r)) { %s } return r; }', [CT, Tag, CT, CT, CT, PanicStmt]));
+        Emit('#endif');
+      end
+      else
+        Emit(Format('static inline %s DelSafeChkMul_%s(%s a, %s b) { %s r = 0; if (__builtin_mul_overflow(a, b, &r)) { %s } return r; }', [CT, Tag, CT, CT, CT, PanicStmt]));
     end;
   end;
   if NeedAny then Emit('');
@@ -9392,10 +9409,29 @@ begin
   Emit('static unsigned long __wasm_heap_ptr = 0;');
   Emit('static inline void* malloc(size_t sz) {');
   Emit('    size_t aligned = (sz + 7) & ~(size_t)7;');
-  Emit('    if (__wasm_heap_ptr + aligned > sizeof(__wasm_heap)) return NULL;');
-  Emit('    void* p = (void*)&__wasm_heap[__wasm_heap_ptr];');
-  Emit('    __wasm_heap_ptr += aligned;');
+  Emit('    size_t total = aligned + 8;');
+  Emit('    if (total < sz || total > sizeof(__wasm_heap) - __wasm_heap_ptr) return NULL;');
+  Emit('    unsigned char* raw = &__wasm_heap[__wasm_heap_ptr];');
+  Emit('    *(uint64_t*)raw = (uint64_t)sz;');
+  Emit('    __wasm_heap_ptr += total;');
+  Emit('    return (void*)(raw + 8);');
+  Emit('}');
+  Emit('static inline void* calloc(size_t n, size_t sz) {');
+  Emit('    if (n != 0 && sz > sizeof(__wasm_heap) / n) return NULL;');
+  Emit('    size_t total = n * sz;');
+  Emit('    void* p = malloc(total);');
+  Emit('    if (p) { unsigned char* d = (unsigned char*)p; for (size_t i = 0; i < total; i++) d[i] = 0; }');
   Emit('    return p;');
+  Emit('}');
+  Emit('static inline void* realloc(void* p, size_t sz) {');
+  Emit('    if (!p) return malloc(sz);');
+  Emit('    uint64_t old_sz = *(uint64_t*)((unsigned char*)p - 8);');
+  Emit('    if (sz <= (size_t)old_sz) return p;');
+  Emit('    void* np = malloc(sz);');
+  Emit('    if (!np) return NULL;');
+  Emit('    unsigned char* d = (unsigned char*)np; const unsigned char* s = (const unsigned char*)p;');
+  Emit('    for (size_t i = 0; i < (size_t)old_sz; i++) d[i] = s[i];');
+  Emit('    return np;');
   Emit('}');
   Emit('static inline void free(void* p) { (void)p; }');
   Emit('static inline size_t strlen(const char* s) {');
@@ -9441,6 +9477,11 @@ begin
   Emit('__attribute__((visibility("default"))) void* delsafe_wasm_alloc(size_t sz) { return malloc(sz); }');
   Emit('__attribute__((visibility("default"))) void delsafe_wasm_reset_heap(void) { __wasm_heap_ptr = 0; }');
   Emit('static inline int printf(const char* fmt, ...) { (void)fmt; return 0; }');
+  Emit('typedef void FILE;');
+  Emit('static FILE* const stderr = (FILE*)0;');
+  Emit('#define fprintf(...) ((void)0)');
+  Emit('static inline __attribute__((noreturn)) void exit(int code) { (void)code; __builtin_trap(); }');
+  Emit('static inline __attribute__((noreturn)) void abort(void) { __builtin_trap(); }');
   Emit('int puts(const char* s) { (void)s; return 0; }');
   Emit('#define assert(x) ((void)0)');
   Emit('#else');

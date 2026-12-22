@@ -49,7 +49,7 @@ delsafec build --target=js --html -o public/module.js
 ### Compilation Targets (`--target`):
 - `--target=pascal`: Compiles to a native binary via Object Pascal and Free Pascal (default).
 - `--target=c`: Compiles to a native binary via C99 (using GCC or Clang).
-- `--target=wasm`: Compiles directly to a standalone WebAssembly module (`.wasm`) via **Clang** (`clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export-all`).
+- `--target=wasm`: Compiles directly to a standalone WebAssembly module (`.wasm`) via **Clang** (`clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--export-all`). See the [WebAssembly Guide](WEBASSEMBLY.md).
 - `--target=js`: Compiles directly to modular JavaScript (`.js`) via **Pas2JS** (`pas2js -Jc`).
 
 ### C Compiler Selection (`--cc` / `--c-compiler`), Debug Info (`--debug` / `-g`), & Sanitizers (`--sanitize`):
@@ -514,7 +514,7 @@ delsafec emit pascal src/Store.dels --unit --shared-runtime
 # 2. Emit the shared uDelSafeRuntime.pas unit directly
 delsafec emit runtime --out-dir=./generated/blaisevue
 
-# 3. Emit WebAssembly with JSON manifest
+# 3. Emit WebAssembly with JSON manifest (see WEBASSEMBLY.md for full JS/Node interop)
 delsafec emit wasm src/calc.dels --manifest -o public/calc.wasm
 
 # 4. Watch for changes and regenerate on save
