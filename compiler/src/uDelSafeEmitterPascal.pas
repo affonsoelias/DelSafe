@@ -12689,6 +12689,168 @@ Begin
           Emit(Format('_st^ := Default(TDelSafeChanState_%s);', [Tag]));
           Emit('InitCriticalSection(_st^.lock);');
           Emit('SetLength(_st^.buf, _cap);');
+          Emit('_st^.capacity := _cap;');
+          Emit('Result.state := _st;');
+          DecIndent;
+          Emit('end;');
+          Emit('');
+        End;
+
+      Emit(Format(
+
+    'function DelSafeChanSend_%s(const C: TDelSafeChan_%s; const V: %s): Boolean;'
+           , [Tag, Tag, PasT]));
+      If Not DeclOnly Then
+        Begin
+          Emit('begin');
+          IncIndent;
+          Emit('if C.state = nil then Exit(False);');
+          Emit('EnterCriticalSection(C.state^.lock);');
+          Emit(
+
+   'while (not C.state^.is_closed) and (C.state^.count >= C.state^.capacity) do'
+          );
+          Emit('begin');
+          IncIndent;
+          Emit('LeaveCriticalSection(C.state^.lock);');
+          Emit('ThreadSwitch;');
+          Emit('EnterCriticalSection(C.state^.lock);');
+          DecIndent;
+          Emit('end;');
+          Emit('if C.state^.is_closed then');
+          Emit('begin');
+          IncIndent;
+          Emit('LeaveCriticalSection(C.state^.lock);');
+          Emit('Exit(False);');
+          DecIndent;
+          Emit('end;');
+          Emit('C.state^.buf[C.state^.tail] := V;');
+          Emit('C.state^.tail := (C.state^.tail + 1) mod C.state^.capacity;');
+          Emit('Inc(C.state^.count);');
+          Emit('LeaveCriticalSection(C.state^.lock);');
+          Emit('Result := True;');
+          DecIndent;
+          Emit('end;');
+          Emit('');
+        End;
+
+      Emit(Format(
+
+ 'function DelSafeChanTrySend_%s(const C: TDelSafeChan_%s; const V: %s): Boolean;'
+           , [Tag, Tag, PasT]));
+      If Not DeclOnly Then
+        Begin
+          Emit('begin');
+          IncIndent;
+          Emit('if C.state = nil then Exit(False);');
+          Emit('EnterCriticalSection(C.state^.lock);');
+          Emit(
+
+           'if C.state^.is_closed or (C.state^.count >= C.state^.capacity) then'
+          );
+          Emit('begin');
+          IncIndent;
+          Emit('LeaveCriticalSection(C.state^.lock);');
+          Emit('Exit(False);');
+          DecIndent;
+          Emit('end;');
+          Emit('C.state^.buf[C.state^.tail] := V;');
+          Emit('C.state^.tail := (C.state^.tail + 1) mod C.state^.capacity;');
+          Emit('Inc(C.state^.count);');
+          Emit('LeaveCriticalSection(C.state^.lock);');
+          Emit('Result := True;');
+          DecIndent;
+          Emit('end;');
+          Emit('');
+        End;
+
+      Emit(Format('function DelSafeChanRecv_%s(const C: TDelSafeChan_%s): %s;', [
+           Tag, Tag, OptRet]));
+      If Not DeclOnly Then
+        Begin
+          Emit('var _item: ' + PasT + ';');
+          Emit('begin');
+          IncIndent;
+          Emit('if C.state = nil then');
+          If TypedOpt Then Emit(Format('  Exit(DelSafeNone_%s());', [OptTag]))
+          Else Emit('  Exit(DelSafeNone());');
+          Emit('EnterCriticalSection(C.state^.lock);');
+          Emit('while (C.state^.count = 0) and (not C.state^.is_closed) do');
+          Emit('begin');
+          IncIndent;
+          Emit('LeaveCriticalSection(C.state^.lock);');
+          Emit('ThreadSwitch;');
+          Emit('EnterCriticalSection(C.state^.lock);');
+          DecIndent;
+          Emit('end;');
+          Emit('if C.state^.count = 0 then');
+          Emit('begin');
+          IncIndent;
+          Emit('LeaveCriticalSection(C.state^.lock);');
+          If TypedOpt Then Emit(Format('Exit(DelSafeNone_%s());', [OptTag]))
+          Else Emit('Exit(DelSafeNone());');
+          DecIndent;
+          Emit('end;');
+          Emit('_item := C.state^.buf[C.state^.head];');
+          Emit(Format('C.state^.buf[C.state^.head] := Default(%s);', [PasT]));
+          Emit('C.state^.head := (C.state^.head + 1) mod C.state^.capacity;');
+          Emit('Dec(C.state^.count);');
+          Emit('LeaveCriticalSection(C.state^.lock);');
+          If TypedOpt Then Emit(Format('Result := DelSafeSome_%s(_item);', [
+                                OptTag]))
+          Else Emit('Result := DelSafeSome(_item);');
+          DecIndent;
+          Emit('end;');
+          Emit('');
+        End;
+
+      Emit(Format('function DelSafeChanTryRecv_%s(const C: TDelSafeChan_%s): %s;',
+           [Tag, Tag, OptRet]));
+      If Not DeclOnly Then
+        Begin
+          Emit('var _item: ' + PasT + ';');
+          Emit('begin');
+          IncIndent;
+          Emit('if C.state = nil then');
+          If TypedOpt Then Emit(Format('  Exit(DelSafeNone_%s());', [OptTag]))
+          Else Emit('  Exit(DelSafeNone());');
+          Emit('EnterCriticalSection(C.state^.lock);');
+          Emit('if C.state^.count = 0 then');
+          Emit('begin');
+          IncIndent;
+          Emit('LeaveCriticalSection(C.state^.lock);');
+          If TypedOpt Then Emit(Format('Exit(DelSafeNone_%s());', [OptTag]))
+          Else Emit('Exit(DelSafeNone());');
+          DecIndent;
+          Emit('end;');
+          Emit('_item := C.state^.buf[C.state^.head];');
+          Emit(Format('C.state^.buf[C.state^.head] := Default(%s);', [PasT]));
+          Emit('C.state^.head := (C.state^.head + 1) mod C.state^.capacity;');
+          Emit('Dec(C.state^.count);');
+          Emit('LeaveCriticalSection(C.state^.lock);');
+          If TypedOpt Then Emit(Format('Result := DelSafeSome_%s(_item);', [
+                                OptTag]))
+          Else Emit('Result := DelSafeSome(_item);');
+          DecIndent;
+          Emit('end;');
+          Emit('');
+        End;
+
+      Emit(Format('procedure DelSafeChanClose_%s(const C: TDelSafeChan_%s);', [Tag
+           , Tag]));
+      If Not DeclOnly Then
+        Begin
+          Emit('begin');
+          IncIndent;
+          Emit('if C.state = nil then Exit;');
+          Emit('EnterCriticalSection(C.state^.lock);');
+          Emit('C.state^.is_closed := True;');
+          Emit('LeaveCriticalSection(C.state^.lock);');
+          DecIndent;
+          Emit('end;');
+          Emit('');
+        End;
+
       Emit(Format('function DelSafeChanLen_%s(const C: TDelSafeChan_%s): Int32;',
            [Tag, Tag]));
       If Not DeclOnly Then
