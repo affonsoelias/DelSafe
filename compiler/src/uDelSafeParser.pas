@@ -43,6 +43,7 @@ type
     MustUseReason: string;
     AlignBytes: Integer;
     SectionName: string;
+    IsUninit: Boolean;
     LinkName: string;
     HasVis: Boolean;
     IsPublic: Boolean;
@@ -110,7 +111,7 @@ type
     function ParseMatchCaseHead: TASTMatchCase;
 
     function ParseStatement: TASTStmt;
-    function ParseInlineVarStmt: TASTVarDeclStmt;
+    function ParseInlineVarStmt(AIsUninit: Boolean = False): TASTVarDeclStmt;
     function ParseIfStmt(RequireClosingEnd: Boolean = True): TASTIfStmt;
     function ParseWhileStmt: TASTWhileStmt;
     function ParseForStmt: TASTForStmt;
@@ -808,6 +809,7 @@ begin
   Attrs.MustUseReason := '';
   Attrs.AlignBytes := 0;
   Attrs.SectionName := '';
+  Attrs.IsUninit := False;
   Attrs.LinkName := '';
   Attrs.HasVis := False;
   Attrs.IsPublic := True;
@@ -830,6 +832,7 @@ begin
   Attrs.MustUseReason := '';
   Attrs.AlignBytes := 0;
   Attrs.SectionName := '';
+  Attrs.IsUninit := False;
   Attrs.LinkName := '';
   Attrs.HasVis := False;
   Attrs.IsPublic := True;
@@ -877,6 +880,8 @@ begin
     Dst.AlignBytes := Src.AlignBytes;
   if Src.SectionName <> '' then
     Dst.SectionName := Src.SectionName;
+  if Src.IsUninit then
+    Dst.IsUninit := True;
   if Src.LinkName <> '' then
     Dst.LinkName := Src.LinkName;
   if Src.HasVis then
@@ -1034,6 +1039,12 @@ begin
       raise EDelSafeParserError.Create('Section name in @section("...") cannot be empty', FCurTok.Line, FCurTok.Col);
     Expect(tokRParen, 'Expected ")" to close section');
     Attrs.SectionName := CondStr;
+  end
+  else if SameText(AttrId, 'uninit') then
+  begin
+    if Check(tokLParen) then
+      raise EDelSafeParserError.Create('@uninit does not take arguments', FCurTok.Line, FCurTok.Col);
+    Attrs.IsUninit := True;
   end
   else if SameText(AttrId, 'allow') then
   begin
@@ -1768,6 +1779,13 @@ begin
       if EffAlign = 0 then EffAlign := SectionAttrs.AlignBytes;
       EffSection := CurrentAttrs.SectionName;
       if EffSection = '' then EffSection := SectionAttrs.SectionName;
+      if CurrentAttrs.IsUninit or SectionAttrs.IsUninit then
+      begin
+        if not IsMut then
+          raise EDelSafeParserError.Create('@uninit can only be applied to mutable "var" declarations, not "let"', VLine, VCol);
+        if Assigned(InitExpr) then
+          raise EDelSafeParserError.Create('@uninit cannot be combined with an initializer expression', VLine, VCol);
+      end;
 
       for I := 0 to VarNames.Count - 1 do
       begin
@@ -1782,6 +1800,7 @@ begin
         VD.IsPublic := ItemIsPub;
         VD.AlignBytes := EffAlign;
         VD.SectionName := EffSection;
+        VD.IsUninit := CurrentAttrs.IsUninit or SectionAttrs.IsUninit;
         ALocalVars.Add(VD);
       end;
       ClearAttributes(SectionAttrs);
@@ -2729,23 +2748,29 @@ begin
   end;
 end;
 
-function TDelSafeParser.ParseInlineVarStmt: TASTVarDeclStmt;
+function TDelSafeParser.ParseInlineVarStmt(AIsUninit: Boolean): TASTVarDeclStmt;
 var
   VarNames: TStringList;
   VarType: string;
   InitExpr, ClonedInit: TASTExpr;
   VLine, VCol, I: Integer;
   IsMut: Boolean;
+  VD: TASTVarDecl;
 begin
   VLine := FCurTok.Line;
   VCol := FCurTok.Col;
   IsMut := Check(tokVar);
   Advance; // consume 'var' or 'let'
 
+  if AIsUninit and (not IsMut) then
+    raise EDelSafeParserError.Create('@uninit can only be applied to mutable "var" declarations, not "let"', VLine, VCol);
+
   Result := TASTVarDeclStmt.Create(VLine, VCol);
   if Check(tokLParen) then
   begin
     try
+      if AIsUninit then
+        raise EDelSafeParserError.Create('@uninit cannot be applied to tuple destructuring', VLine, VCol);
       ParseTupleDestruct(IsMut, Result.Decls, True, False);
     except
       Result.Free;
@@ -2769,6 +2794,9 @@ begin
       if Match(tokAssign) or Match(tokEqual) then
         InitExpr := ParseExpr;
 
+      if AIsUninit and Assigned(InitExpr) then
+        raise EDelSafeParserError.Create('@uninit cannot be combined with an initializer expression', VLine, VCol);
+
       if (VarType = '') and not Assigned(InitExpr) then
         raise EDelSafeParserError.Create('Expected ": <Type>" or ":= <Value>" in variable declaration', FCurTok.Line, FCurTok.Col);
 
@@ -2780,7 +2808,9 @@ begin
           ClonedInit := TASTExpr(CloneASTNode(InitExpr))
         else
           ClonedInit := nil;
-        Result.Decls.Add(TASTVarDecl.Create(VLine, VCol, VarNames[I], VarType, ClonedInit, IsMut));
+        VD := TASTVarDecl.Create(VLine, VCol, VarNames[I], VarType, ClonedInit, IsMut);
+        VD.IsUninit := AIsUninit;
+        Result.Decls.Add(VD);
       end;
     except
       Result.Free;
@@ -2845,9 +2875,25 @@ begin
 end;
 
 function TDelSafeParser.ParseStatement: TASTStmt;
+var
+  StmtAttrs: TParsedAttributes;
 begin
-  if Check(tokVar) or Check(tokLet) then
-    Result := ParseInlineVarStmt
+  if Check(tokAt) then
+  begin
+    InitAttributes(StmtAttrs);
+    try
+      while Check(tokAt) do
+        ParseAttribute(StmtAttrs);
+      if Check(tokVar) or Check(tokLet) then
+        Result := ParseInlineVarStmt(StmtAttrs.IsUninit)
+      else
+        raise EDelSafeParserError.Create('Expected "var" declaration after statement attribute', FCurTok.Line, FCurTok.Col);
+    finally
+      FreeAttributes(StmtAttrs);
+    end;
+  end
+  else if Check(tokVar) or Check(tokLet) then
+    Result := ParseInlineVarStmt(False)
   else if Check(tokIf) then
     Result := ParseIfStmt
   else if Check(tokWhile) then

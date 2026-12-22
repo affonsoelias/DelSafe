@@ -40,6 +40,10 @@ echo [*] Free Pascal found. Creating build directories...
 if not exist "bin" mkdir bin
 if not exist "build" mkdir build
 
+if not defined DELSAFE_GIT_HASH (
+    for /f "delims=" %%H in ('git rev-parse --short HEAD 2^>nul') do set "DELSAFE_GIT_HASH=%%H"
+)
+
 echo [*] Compiling delsafec compiler...
 fpc -MObjFPC -Sc -O2 -FEbin -FUbuild -Fucompiler/src compiler/delsafec.lpr
 

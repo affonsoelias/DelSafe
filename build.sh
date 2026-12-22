@@ -13,6 +13,11 @@ fi
 
 mkdir -p bin build
 
+if [ -z "${DELSAFE_GIT_HASH:-}" ] && command -v git >/dev/null 2>&1; then
+    DELSAFE_GIT_HASH="$(git rev-parse --short HEAD 2>/dev/null || true)"
+    export DELSAFE_GIT_HASH
+fi
+
 echo "[*] Compiling delsafec with optimizations (-O2)..."
 fpc -MObjFPC -Sc -O2 -FEbin -FUbuild -Fucompiler/src compiler/delsafec.lpr
 

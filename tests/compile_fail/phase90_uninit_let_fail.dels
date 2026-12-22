@@ -1,0 +1,9 @@
+// expect-error: @uninit
+module phase90_uninit_let_fail;
+
+program Main;
+begin
+    @uninit let x: Int32;
+    x := 1;
+    PrintLn("%d", x);
+end phase90_uninit_let_fail.

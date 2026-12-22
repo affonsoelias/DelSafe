@@ -1,0 +1,11 @@
+// expect-error: @uninit
+module phase90_uninit_managed_fail;
+
+program Main;
+var
+    @uninit
+    textBuf: String;
+begin
+    textBuf := "hello";
+    PrintLn(textBuf);
+end phase90_uninit_managed_fail.

@@ -42,6 +42,11 @@ if (-not $fpcPath) {
 if (-not (Test-Path "bin")) { New-Item -ItemType Directory -Path "bin" | Out-Null }
 if (-not (Test-Path "build")) { New-Item -ItemType Directory -Path "build" | Out-Null }
 
+if (-not $env:DELSAFE_GIT_HASH) {
+    $gitHash = (& git rev-parse --short HEAD 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $gitHash) { $env:DELSAFE_GIT_HASH = $gitHash.Trim() }
+}
+
 Write-Host "[*] Compiling delsafec with optimizations (-O2)..." -ForegroundColor Green
 & fpc -MObjFPC -Sc -O2 -FEbin -FUbuild -Fucompiler/src compiler/delsafec.lpr
 

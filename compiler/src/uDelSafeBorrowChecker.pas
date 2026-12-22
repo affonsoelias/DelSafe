@@ -2137,7 +2137,7 @@ begin
         CheckExpr(VarDecl.InitialExpr, accRead);
         BorrowOrigin := GetExprLocalBorrowOrigin(VarDecl.InitialExpr);
       end;
-      if Assigned(VarDecl.InitialExpr) or IsAutoInitializedType(VarDecl.TypeName) then
+      if Assigned(VarDecl.InitialExpr) or VarDecl.IsUninit or IsAutoInitializedType(VarDecl.TypeName) then
         FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False)
       else
         FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsUninitialized, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False);
@@ -2283,7 +2283,7 @@ begin
         CheckExpr(VarDecl.InitialExpr, accRead);
         BorrowOrigin := GetExprLocalBorrowOrigin(VarDecl.InitialExpr);
       end;
-      if Assigned(VarDecl.InitialExpr) or IsAutoInitializedType(VarDecl.TypeName) then
+      if Assigned(VarDecl.InitialExpr) or VarDecl.IsUninit or IsAutoInitializedType(VarDecl.TypeName) then
         FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False)
       else
         FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsUninitialized, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False);
@@ -2340,7 +2340,7 @@ begin
           end;
         end;
       end;
-      if Assigned(VarDecl.InitialExpr) or IsAutoInitializedType(VarDecl.TypeName) then
+      if Assigned(VarDecl.InitialExpr) or VarDecl.IsUninit or IsAutoInitializedType(VarDecl.TypeName) then
         FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False)
       else
         FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsUninitialized, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), True, False);

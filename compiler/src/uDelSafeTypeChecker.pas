@@ -202,6 +202,7 @@ type
     function MatchesModuleName(const AImpName, ASrcMod: string): Boolean;
     procedure CheckFunction(Func: TASTFunction);
     procedure CheckProgramBlock(Prog: TASTProgramBlock);
+    function IsUninitSafeType(const ATypeName: string; Depth: Integer = 0): Boolean;
     procedure CheckVarDecl(VarDecl: TASTVarDecl);
   public
     constructor Create;
@@ -8656,6 +8657,73 @@ begin
   end;
 end;
 
+function TDelSafeTypeChecker.IsUninitSafeType(const ATypeName: string; Depth: Integer): Boolean;
+var
+  T, LowT, ElemT: string;
+  IsFixed: Boolean;
+  DimN, I: Integer;
+  Sym: TSymbol;
+  RecDecl: TASTRecordDecl;
+  EnmDecl: TASTEnumDecl;
+  VariantNode: TASTEnumVariant;
+begin
+  Result := False;
+  if Depth > 16 then Exit;
+  T := Trim(ResolveAliasType(ATypeName));
+  LowT := LowerCase(T);
+
+  // Reject managed, Drop, or tagged-union types whose bits must be initialized
+  if (LowT = 'string') or (Pos('box<', LowT) = 1) or (Pos('array of ', LowT) = 1) or
+     (Pos('map[', LowT) = 1) or (Pos('task<', LowT) = 1) or (Pos('channel<', LowT) = 1) or
+     (Pos('mutex<', LowT) = 1) or (Pos('option<', LowT) = 1) or (Pos('result<', LowT) = 1) or
+     (Pos('atomic', LowT) = 1) then
+    Exit(False);
+
+  // Scalars, pointers, spans, sets, subranges
+  if (LowT = 'int8') or (LowT = 'int16') or (LowT = 'int32') or (LowT = 'int64') or
+     (LowT = 'uint8') or (LowT = 'uint16') or (LowT = 'uint32') or (LowT = 'uint64') or
+     (LowT = 'byte') or (LowT = 'word') or (LowT = 'isize') or (LowT = 'usize') or
+     (LowT = 'float32') or (LowT = 'float64') or (LowT = 'bool') or (LowT = 'char') or
+     (LowT = 'cchar') or (LowT = 'cshort') or (LowT = 'cint') or (LowT = 'cuint') or
+     (LowT = 'clong') or (LowT = 'culong') or (LowT = 'pointer') or (LowT = 'cstr') or
+     ((Length(T) > 0) and (T[1] = '^')) or (Pos('span<', LowT) = 1) or
+     (Pos('readonlyspan<', LowT) = 1) or (Pos('set of ', LowT) = 1) then
+    Exit(True);
+
+  // Fixed arrays
+  if IsArrayType(T, ElemT, IsFixed, DimN) and IsFixed then
+    Exit(IsUninitSafeType(ElemT, Depth + 1));
+
+  Sym := FSymbols.ResolveTypeSymbol(T);
+  if not Assigned(Sym) then Exit(False);
+
+  if Sym.Node is TASTSubrangeDecl then
+    Exit(True);
+  if Sym.Node is TASTSetDecl then
+    Exit(True);
+  if Sym.Node is TASTEnumDecl then
+  begin
+    EnmDecl := TASTEnumDecl(Sym.Node);
+    for I := 0 to EnmDecl.Variants.Count - 1 do
+    begin
+      VariantNode := TASTEnumVariant(EnmDecl.Variants[I]);
+      if VariantNode.Fields.Count > 0 then
+        Exit(False);
+    end;
+    Exit(True);
+  end;
+  if Sym.Node is TASTRecordDecl then
+  begin
+    RecDecl := TASTRecordDecl(Sym.Node);
+    if TypeImplementsTrait(RecDecl.Name, 'Drop') then
+      Exit(False);
+    for I := 0 to RecDecl.Fields.Count - 1 do
+      if not IsUninitSafeType(TASTRecordField(RecDecl.Fields[I]).TypeName, Depth + 1) then
+        Exit(False);
+    Exit(True);
+  end;
+end;
+
 procedure TDelSafeTypeChecker.CheckVarDecl(VarDecl: TASTVarDecl);
 var
   VarInitType, ElemType, KindLabel: string;
@@ -8700,6 +8768,9 @@ begin
   if not FSymbols.ResolveType(VarDecl.TypeName) then
     Error('E0412', Format('Type "%s" of variable "%s" not found', [VarDecl.TypeName, VarDecl.Name]), VarDecl.Line, VarDecl.Col);
   CheckFreestandingType(VarDecl.TypeName, VarDecl.Line, VarDecl.Col);
+
+  if VarDecl.IsUninit and (not IsUninitSafeType(VarDecl.TypeName)) then
+    Error('E0308', Format('@uninit cannot be applied to managed or Drop type "%s" on variable "%s"; initialize it explicitly instead', [VarDecl.TypeName, VarDecl.Name]), VarDecl.Line, VarDecl.Col);
 
   if VarDecl.ExpectedTupleArity > 0 then
   begin

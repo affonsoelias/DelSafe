@@ -1,0 +1,59 @@
+module phase90_uninit_test;
+
+type
+    PacketHeader = packed record
+        magic: UInt16;
+        length: UInt16;
+    end record;
+
+    WordUnion = packed union
+        raw: UInt32;
+        lo: UInt16;
+    end union;
+
+function FillHeaderBuffer return UInt32 is
+var
+    @uninit
+    pageBuf: array[64] of UInt8;
+    @uninit
+    hdr: PacketHeader;
+    @uninit
+    uni: WordUnion;
+    total: UInt32;
+begin
+    for i := 0 to 63 do
+        pageBuf[i] := (i + 1) as UInt8;
+    end for;
+
+    hdr.magic := $CAFE;
+    hdr.length := 64;
+    uni.raw := $0001_0002;
+
+    total := 0;
+    for i := 0 to 63 do
+        total += pageBuf[i] as UInt32;
+    end for;
+
+    Assert(hdr.magic = $CAFE);
+    Assert(hdr.length = 64);
+    unsafe
+        Assert(uni.lo = $0002);
+    end unsafe;
+    return total;
+end FillHeaderBuffer;
+
+program Main;
+var
+    sumVal: UInt32;
+begin
+    sumVal := FillHeaderBuffer();
+    Assert(sumVal = 2080);
+
+    @uninit var inlineBuf: array[8] of Int32;
+    for i := 0 to 7 do
+        inlineBuf[i] := i * 10;
+    end for;
+    Assert((inlineBuf[0] = 0) and (inlineBuf[7] = 70));
+
+    PrintLn("PHASE90_UNINIT_OK");
+end phase90_uninit_test.

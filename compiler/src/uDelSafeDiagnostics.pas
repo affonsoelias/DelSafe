@@ -1907,7 +1907,8 @@ begin
       'Fixed example:' + LineEnding +
       '  var total: Int32 := Default(Int32);' + LineEnding +
       '  if flag then total := 10; end if;' + LineEnding +
-      '  PrintLn("%d", total);'
+      '  PrintLn("%d", total);' + LineEnding + LineEnding +
+      'Note: For large unmanaged/DMA/page buffers overwritten in a loop, opt in explicitly with `@uninit var pageBuf: array[4096] of UInt8;`.'
   else if C = 'E0382' then
     Result :=
       'E0382: Use of Moved Value (Ownership Transferred via "take")' + LineEnding + LineEnding +

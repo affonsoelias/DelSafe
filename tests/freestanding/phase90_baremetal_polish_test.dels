@@ -1,0 +1,54 @@
+// expect-emit-c: rdmsr
+// expect-emit-c: wrmsr
+// expect-emit-c: rdtsc
+// expect-emit-c: pushfq
+// expect-emit-c: popfq
+// expect-emit-c: bts
+// expect-emit-c: bsf
+// expect-emit-c: movsxd
+// expect-emit-c: lock xchg
+// expect-emit-c: dword ptr [%[ptr]]
+// expect-emit-c: "rax"
+// expect-emit-c: "rdx"
+// expect-emit-c: "cc"
+// expect-emit-c: "memory"
+// expect-emit-pascal: asm
+module phase90_baremetal_polish_test;
+
+interface
+
+export extern c function ProbeAsmHardening(ptr: ^UInt32; val: UInt32) return UInt64;
+export extern c function FillUninitPage return UInt8;
+
+implementation
+
+export extern c function ProbeAsmHardening(ptr: ^UInt32; val: UInt32) return UInt64 is
+var
+    lowVal: UInt32;
+begin
+    lowVal := val;
+    asm
+        pushfq
+        rdmsr
+        wrmsr
+        rdtsc
+        bts rax, 1
+        bsf rdx, rax
+        movsxd rax, lowVal
+        mov dword ptr [ptr], lowVal
+        lock xchg [ptr], lowVal
+        popfq
+    end asm;
+    return lowVal as UInt64;
+end ProbeAsmHardening;
+
+export extern c function FillUninitPage return UInt8 is
+var
+    @uninit
+    pageBuf: array[4096] of UInt8;
+begin
+    pageBuf[0] := $5A;
+    return pageBuf[0];
+end FillUninitPage;
+
+end phase90_baremetal_polish_test.

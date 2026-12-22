@@ -450,6 +450,7 @@ type
     ExpectedTupleArity: Integer;
     AlignBytes: Integer;
     SectionName: string;
+    IsUninit: Boolean;
     constructor Create(ALine, ACol: Integer; const AName, ATypeName: string; AInit: TASTExpr = nil; AMut: Boolean = True);
     destructor Destroy; override;
     function Dump(Indent: Integer = 0): string; override;
@@ -1816,6 +1817,7 @@ begin
   ExpectedTupleArity := 0;
   AlignBytes := 0;
   SectionName := '';
+  IsUninit := False;
 end;
 
 destructor TASTVarDecl.Destroy;
@@ -2756,6 +2758,7 @@ begin
     TASTVarDecl(Result).ExpectedTupleArity := TASTVarDecl(Node).ExpectedTupleArity;
     TASTVarDecl(Result).AlignBytes := TASTVarDecl(Node).AlignBytes;
     TASTVarDecl(Result).SectionName := TASTVarDecl(Node).SectionName;
+    TASTVarDecl(Result).IsUninit := TASTVarDecl(Node).IsUninit;
     Exit;
   end;
 

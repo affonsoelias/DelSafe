@@ -1,0 +1,11 @@
+// expect-error: @uninit
+module phase90_uninit_with_init_fail;
+
+program Main;
+var
+    @uninit
+    buf: array[8] of UInt8 := Default(array[8] of UInt8);
+begin
+    buf[0] := 1;
+    PrintLn("%d", buf[0]);
+end phase90_uninit_with_init_fail.

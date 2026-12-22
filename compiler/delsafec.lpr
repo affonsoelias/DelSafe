@@ -63,11 +63,15 @@ End;
 
 Procedure PrintVersionInfo;
 Var
-  OSName, ArchName, ActiveChannel: string;
+  OSName, ArchName, ActiveChannel, VerStr: string;
 Begin
   TDelSafeUpgrade.DetectPlatform(OSName, ArchName);
   ActiveChannel := TDelSafeUpgrade.GetConfiguredChannel;
-  WriteLn(Format('delsafec %s (%s-%s, channel: %s)', [DELSAFE_COMPILER_VERSION, OSName, ArchName, ActiveChannel]));
+  If DELSAFE_BUILD_COMMIT <> '' Then
+    VerStr := DELSAFE_COMPILER_VERSION + '+' + DELSAFE_BUILD_COMMIT
+  Else
+    VerStr := DELSAFE_COMPILER_VERSION;
+  WriteLn(Format('delsafec %s (%s, %s-%s, channel: %s)', [VerStr, DELSAFE_BUILD_DATE, OSName, ArchName, ActiveChannel]));
 End;
 
 Procedure PrintUsage;
@@ -3447,7 +3451,8 @@ End;
 Procedure EmitFile(Const SourceFile: String; TargetPascal: Boolean; Const CustomOutput: String;
                    Const CustomOutDir: String; AsUnit: Boolean; ToStdout: Boolean; Silent: Boolean;
                    SharedRuntime: Boolean = False; Freestanding: Boolean = False;
-                   PascalHelpers: Boolean = False; EmitLpk: Boolean = False; Const PkgName: String = '');
+                   PascalHelpers: Boolean = False; EmitLpk: Boolean = False; Const PkgName: String = '';
+                   EmitSectionsAsm: Boolean = False);
 Var 
   Source: string;
   Lexer: TDelSafeLexer;
@@ -3457,7 +3462,7 @@ Var
   Lowering: TDelSafeLowering;
   ModuleNode: TASTModule;
   BaseProjDir, Dummy, TargetDir, FinalTargetFile, FinalHeaderFile, LpkPath, LpkPkgName: string;
-  GeneratedCode, HeaderCode: string;
+  GeneratedCode, HeaderCode, SectionsAsmCode, FinalSectionsAsmFile: string;
   EmitterPas: TDelSafeEmitterPascal;
   EmitterC: TDelSafeEmitterC;
   CodeFile, LpkUnits: TStringList;
@@ -3568,12 +3573,16 @@ Begin
     End;
 
     HeaderCode := '';
+    SectionsAsmCode := '';
     If TargetPascal Then
     Begin
       EmitterPas := TDelSafeEmitterPascal.Create;
       Try
         EmitterPas.OverflowChecks := EffectiveOverflowChecks(False, Freestanding);
+        EmitterPas.EmitSectionsAsm := EmitSectionsAsm;
         GeneratedCode := EmitterPas.Generate(ModuleNode, AsUnit, False, SharedRuntime, Freestanding, PascalHelpers);
+        If EmitSectionsAsm And (Not ToStdout) Then
+          SectionsAsmCode := EmitterPas.GetSectionsAsm;
       Finally
         EmitterPas.Free;
       End;
@@ -3647,6 +3656,14 @@ Begin
         FinalHeaderFile := ChangeFileExt(FinalTargetFile, '.h');
         CodeFile.Text := HeaderCode;
         CodeFile.SaveToFile(FinalHeaderFile);
+      End;
+      If TargetPascal And EmitSectionsAsm And (SectionsAsmCode <> '') Then
+      Begin
+        FinalSectionsAsmFile := ExtractFileDir(FinalTargetFile) + PathDelim + ModuleNode.Name + '_sections.s';
+        CodeFile.Text := SectionsAsmCode;
+        CodeFile.SaveToFile(FinalSectionsAsmFile);
+        If Not Silent Then
+          WriteLn('  --> Companion sections assembly generated: ', FinalSectionsAsmFile);
       End;
     Finally
       CodeFile.Free;
@@ -6885,7 +6902,7 @@ Var
   TargetEntry, TargetOut, TargetBackend, TargetCC: string;
   EmitTargetPascal, EmitToStdout, HasTargetSpecified, EmitAsUnit, EmitSilent, EmitWatch: Boolean;
   EmitSource, EmitOut, EmitOutDir, EmitKind, DisplaySrcFile, EmitPkgName: string;
-  EmitManifest, EmitRelease, EmitPascalHelpers, EmitLpkFlag: Boolean;
+  EmitManifest, EmitRelease, EmitPascalHelpers, EmitLpkFlag, EmitSectionsAsm: Boolean;
   UpgradeOpts: TUpgradeOptions;
   PubOpts: TPublishOptions;
   ConfigArgs: TStringList;
@@ -7046,6 +7063,7 @@ Begin
       EmitRelease := False;
       EmitPascalHelpers := False;
       EmitLpkFlag := False;
+      EmitSectionsAsm := False;
       EmitPkgName := '';
       HasTargetSpecified := False;
 
@@ -7100,6 +7118,8 @@ Begin
             EmitPascalHelpers := True
           Else If Arg = '--lpk' Then
             EmitLpkFlag := True
+          Else If Arg = '--emit-sections-asm' Then
+            EmitSectionsAsm := True
           Else If Pos('--pkg-name=', Arg) = 1 Then
             EmitPkgName := Copy(Arg, 12, Length(Arg))
           Else If (Arg = '--pkg-name') And (I + 1 <= ParamCount) Then
@@ -7244,7 +7264,7 @@ Begin
         End;
 
       Try
-        EmitFile(EmitSource, EmitTargetPascal, EmitOut, EmitOutDir, EmitAsUnit, EmitToStdout, EmitSilent, GlobalSharedRuntime, GlobalFreestanding, EmitPascalHelpers, EmitLpkFlag, EmitPkgName);
+        EmitFile(EmitSource, EmitTargetPascal, EmitOut, EmitOutDir, EmitAsUnit, EmitToStdout, EmitSilent, GlobalSharedRuntime, GlobalFreestanding, EmitPascalHelpers, EmitLpkFlag, EmitPkgName, EmitSectionsAsm);
         Halt(0);
       Except
         on E: Exception Do

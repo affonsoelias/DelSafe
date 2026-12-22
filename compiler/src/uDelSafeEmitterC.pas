@@ -7723,8 +7723,19 @@ var
   I, J, K, BracketDepth, OpCount, VIdx: Integer;
   RawLine, LineStr, Mnemonic, OpsPart, CurOp, NewOp, Tok, LowerOp, HexDigits: string;
   Op0Role, Op1Role: TOpRole;
-  NeedMemClobber, NeedCcClobber, HasOutputs, HasInputs: Boolean;
-  OutParts, InParts, ClobParts: string;
+  NeedMemClobber, NeedCcClobber, HasOutputs, HasInputs, HasLockPrefix: Boolean;
+  OutParts, InParts, ClobParts, EmitPrefix: string;
+
+  function IsAsmReservedKeyword(const Ident: string): Boolean;
+  var
+    R: string;
+  begin
+    R := LowerCase(Ident);
+    Result := (R = 'byte') or (R = 'word') or (R = 'dword') or (R = 'qword') or
+              (R = 'xmmword') or (R = 'ymmword') or (R = 'tbyte') or (R = 'ptr') or
+              (R = 'offset') or (R = 'rel') or (R = 'rip') or (R = 'eip') or
+              (R = 'short') or (R = 'near') or (R = 'far');
+  end;
 
   procedure AddClobber(const CName: string);
   begin
@@ -7805,10 +7816,26 @@ var
       NeedMemClobber := True;
 
     OutStr := '';
+    BracketDepth := 0;
     P := 1;
     while P <= Length(S) do
     begin
       Ch := S[P];
+      if Ch = '[' then
+      begin
+        Inc(BracketDepth);
+        OutStr := OutStr + Ch;
+        Inc(P);
+        Continue;
+      end
+      else if (Ch = ']') and (BracketDepth > 0) then
+      begin
+        Dec(BracketDepth);
+        OutStr := OutStr + Ch;
+        Inc(P);
+        Continue;
+      end;
+
       if Ch in ['A'..'Z', 'a'..'z', '_'] then
       begin
         // Do not treat 0x... hex digits as identifiers
@@ -7816,6 +7843,13 @@ var
         while (P <= Length(S)) and (S[P] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) do
           Inc(P);
         Ident := Copy(S, StartPos, P - StartPos);
+        // Outside [...], Intel size/addressing qualifiers (byte/word/dword/qword/ptr/offset/rel)
+        // must never be shadowed by local variables with the same name.
+        if (BracketDepth = 0) and InMem and IsAsmReservedKeyword(Ident) then
+        begin
+          OutStr := OutStr + Ident;
+          Continue;
+        end;
         VIdx := FindScopeVar(Ident);
         if VIdx >= 0 then
         begin
@@ -7863,16 +7897,72 @@ var
        (M = 'wbinvd') or (M = 'mfence') or (M = 'lfence') or (M = 'sfence') or
        (M = 'cld') or (M = 'std') or (M = 'iretq') or (M = 'iretd') or
        (M = 'ret') or (M = 'retq') or (M = 'sysret') or (M = 'sysretq') or
-       (M = 'swapgs') then
+       (M = 'swapgs') or (M = 'wrmsr') or (M = 'xsetbv') or
+       (M = 'pushfq') or (M = 'pushfd') or (M = 'pushf') or
+       (M = 'ud2') or (M = 'stac') or (M = 'clac') then
     begin
       NeedMemClobber := True;
       ExpOps := 0;
     end
+    else if (M = 'rdmsr') or (M = 'xgetbv') then
+    begin
+      AddClobber('rax');
+      AddClobber('rdx');
+      NeedMemClobber := True;
+      ExpOps := 0;
+    end
+    else if M = 'rdtsc' then
+    begin
+      AddClobber('rax');
+      AddClobber('rdx');
+      ExpOps := 0;
+    end
+    else if M = 'rdtscp' then
+    begin
+      AddClobber('rax');
+      AddClobber('rdx');
+      AddClobber('rcx');
+      ExpOps := 0;
+    end
+    else if (M = 'popfq') or (M = 'popfd') or (M = 'popf') then
+    begin
+      NeedCcClobber := True;
+      NeedMemClobber := True;
+      ExpOps := 0;
+    end
     else if (M = 'lgdt') or (M = 'lidt') or (M = 'ltr') or (M = 'lldt') or
-            (M = 'invlpg') or (M = 'push') or (M = 'lmsw') or (M = 'verr') or (M = 'verw') then
+            (M = 'invlpg') or (M = 'push') or (M = 'lmsw') or (M = 'verr') or (M = 'verw') or
+            (M = 'wrfsbase') or (M = 'wrgsbase') or (M = 'clflush') or
+            (M = 'prefetcht0') or (M = 'prefetcht1') or (M = 'prefetcht2') or (M = 'prefetchnta') or
+            (M = 'fxsave') or (M = 'fxrstor') or (M = 'xsave') or (M = 'xrstor') then
     begin
       R0 := orRead;
       NeedMemClobber := True;
+      ExpOps := 1;
+    end
+    else if M = 'int' then
+    begin
+      R0 := orRead;
+      NeedCcClobber := True;
+      NeedMemClobber := True;
+      ExpOps := 1;
+    end
+    else if (M = 'mul') or (M = 'div') or (M = 'idiv') then
+    begin
+      R0 := orRead;
+      AddClobber('rax');
+      AddClobber('rdx');
+      NeedCcClobber := True;
+      ExpOps := 1;
+    end
+    else if M = 'bswap' then
+    begin
+      R0 := orReadWrite;
+      ExpOps := 1;
+    end
+    else if (M = 'rdfsbase') or (M = 'rdgsbase') then
+    begin
+      R0 := orWrite;
       ExpOps := 1;
     end
     else if (M = 'sgdt') or (M = 'sidt') or (M = 'str') or (M = 'pop') then
@@ -7887,10 +7977,41 @@ var
       NeedCcClobber := True;
       ExpOps := 1;
     end
-    else if (M = 'mov') or (M = 'movzx') or (M = 'movsx') or (M = 'lea') then
+    else if (M = 'mov') or (M = 'movzx') or (M = 'movsx') or (M = 'movsxd') or (M = 'lea') then
     begin
       R0 := orWrite;
       R1 := orRead;
+      ExpOps := 2;
+    end
+    else if (M = 'bsf') or (M = 'bsr') or (M = 'lzcnt') or (M = 'tzcnt') or (M = 'popcnt') then
+    begin
+      R0 := orWrite;
+      R1 := orRead;
+      NeedCcClobber := True;
+      ExpOps := 2;
+    end
+    else if M = 'bt' then
+    begin
+      R0 := orRead;
+      R1 := orRead;
+      NeedCcClobber := True;
+      ExpOps := 2;
+    end
+    else if (M = 'bts') or (M = 'btr') or (M = 'btc') then
+    begin
+      R0 := orReadWrite;
+      R1 := orRead;
+      NeedCcClobber := True;
+      NeedMemClobber := True;
+      ExpOps := 2;
+    end
+    else if M = 'cmpxchg' then
+    begin
+      R0 := orReadWrite;
+      R1 := orRead;
+      AddClobber('rax');
+      NeedCcClobber := True;
+      NeedMemClobber := True;
       ExpOps := 2;
     end
     else if M = 'in' then
@@ -7908,7 +8029,7 @@ var
       ExpOps := 2;
     end
     else if (M = 'add') or (M = 'sub') or (M = 'and') or (M = 'or') or (M = 'xor') or
-            (M = 'shl') or (M = 'shr') or (M = 'sar') or (M = 'rol') or (M = 'ror') then
+            (M = 'imul') or (M = 'shl') or (M = 'shr') or (M = 'sar') or (M = 'rol') or (M = 'ror') then
     begin
       R0 := orReadWrite;
       R1 := orRead;
@@ -7994,6 +8115,19 @@ begin
       Mnemonic := LowerCase(Copy(LineStr, 1, J - 1));
       OpsPart := Trim(Copy(LineStr, J, Length(LineStr)));
 
+      HasLockPrefix := False;
+      if (Mnemonic = 'lock') and (OpsPart <> '') then
+      begin
+        HasLockPrefix := True;
+        NeedMemClobber := True;
+        LineStr := OpsPart;
+        J := 1;
+        while (J <= Length(LineStr)) and not (LineStr[J] in [' ', #9]) do
+          Inc(J);
+        Mnemonic := LowerCase(Copy(LineStr, 1, J - 1));
+        OpsPart := Trim(Copy(LineStr, J, Length(LineStr)));
+      end;
+
       if not ClassifyMnemonic(Mnemonic, Op0Role, Op1Role, OpCount) then
         raise Exception.CreateFmt(
           '[Codegen Error E0951 at %d:%d]: Instruction "%s" is not in the C99 freestanding inline-asm safe allowlist. Move complex assembly to an external ".s" file using "extern asm".',
@@ -8025,17 +8159,22 @@ begin
           '[Codegen Error E0951 at %d:%d]: Instruction "%s" expects %d operand(s) in C99 freestanding inline-asm, got %d.',
           [AsmStmt.Line, AsmStmt.Col, Mnemonic, OpCount, OpList.Count]);
 
+      if HasLockPrefix then
+        EmitPrefix := 'lock '
+      else
+        EmitPrefix := '';
+
       if OpCount = 0 then
-        InstrLines.Add(Mnemonic)
+        InstrLines.Add(EmitPrefix + Mnemonic)
       else if OpCount = 1 then
       begin
         NewOp := ProcessOperand(OpList[0], Op0Role);
-        InstrLines.Add(Mnemonic + ' ' + NewOp);
+        InstrLines.Add(EmitPrefix + Mnemonic + ' ' + NewOp);
       end
       else
       begin
         NewOp := ProcessOperand(OpList[0], Op0Role) + ', ' + ProcessOperand(OpList[1], Op1Role);
-        InstrLines.Add(Mnemonic + ' ' + NewOp);
+        InstrLines.Add(EmitPrefix + Mnemonic + ' ' + NewOp);
       end;
     end;
 

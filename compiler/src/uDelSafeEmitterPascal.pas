@@ -85,9 +85,12 @@ Type
       FInConstExpr: Boolean;
       FVolatileReadTypes: TStringList;
       FVolatileWriteTypes: TStringList;
+      FEmitSectionsAsm: Boolean;
+      FSectionsAsmLines: TStringList;
 
       Procedure RegisterVolatileType(List: TStringList; Const ElemType: String);
       Procedure EmitVolatileHelpers;
+      Function ComputeStaticByteSize(Const ATypeName: String; Depth: Integer = 0): Int64;
       Procedure EmitModuleVarDecl(VarDecl: TASTVarDecl);
       Function SplitCFnType(Const AType: String; ParamTypes: TStringList; out RetType: String): Boolean;
       Function CFnTypeTag(Const AType: String): string;
@@ -288,7 +291,9 @@ Type
                         Freestanding: Boolean = False; PascalHelpers: Boolean = False): string;
       Class Function GenerateRuntimeUnit: string;
       Class Function GenerateLazarusPackageLpk(Const PkgName: String; UnitFiles: TStrings): string;
+      Function GetSectionsAsm: string;
       property OverflowChecks: Boolean read FOverflowChecks write FOverflowChecks;
+      property EmitSectionsAsm: Boolean read FEmitSectionsAsm write FEmitSectionsAsm;
       End;
 
       Implementation
@@ -364,6 +369,8 @@ Type
         FInConstExpr := False;
         FVolatileReadTypes := TStringList.Create;
         FVolatileWriteTypes := TStringList.Create;
+        FEmitSectionsAsm := False;
+        FSectionsAsmLines := TStringList.Create;
       End;
 
       Function TDelSafeEmitterPascal.ResolvePascalExternLib(Const LibName: String
@@ -1652,6 +1659,7 @@ Type
 
       destructor TDelSafeEmitterPascal.Destroy;
       Begin
+        FSectionsAsmLines.Free;
         FVolatileWriteTypes.Free;
         FVolatileReadTypes.Free;
         FSpawnRefTargets.Free;
@@ -8212,22 +8220,168 @@ Begin
   Emit('');
 End;
 
-Procedure TDelSafeEmitterPascal.EmitModuleVarDecl(VarDecl: TASTVarDecl);
+Function TDelSafeEmitterPascal.GetSectionsAsm: string;
 Begin
+  Result := FSectionsAsmLines.Text;
+End;
+
+Function TDelSafeEmitterPascal.ComputeStaticByteSize(Const ATypeName: String; Depth: Integer): Int64;
+Var
+  T, LowT, DimsStr, ElemT, DimTok: String;
+  OpenPos, ClosePos, OfPos, I, CommaPos: Integer;
+  DimVal, Prod, ElemSize: Int64;
+  SymRec: TASTRecordDecl;
+  MaxFieldEnd, Off, FieldSize, FieldAlign: Int64;
+  Field: TASTRecordField;
+Begin
+  Result := 0;
+  If Depth > 16 Then Exit;
+  T := Trim(ResolveAliasType(ATypeName));
+  LowT := LowerCase(T);
+
+  If (LowT = 'bool') Or (LowT = 'char') Or (LowT = 'int8') Or (LowT = 'uint8') Or (LowT = 'byte') Or (LowT = 'cchar') Then
+    Exit(1);
+  If (LowT = 'int16') Or (LowT = 'uint16') Or (LowT = 'word') Or (LowT = 'cshort') Then
+    Exit(2);
+  If (LowT = 'int32') Or (LowT = 'uint32') Or (LowT = 'float32') Or (LowT = 'cint') Or (LowT = 'cuint') Then
+    Exit(4);
+  If (LowT = 'int64') Or (LowT = 'uint64') Or (LowT = 'float64') Or (LowT = 'usize') Or (LowT = 'isize') Or
+     (LowT = 'pointer') Or (LowT = 'cstr') Or (LowT = 'clong') Or (LowT = 'culong') Or ((Length(T) > 0) And (T[1] = '^')) Then
+    Exit(8);
+
+  // Fixed arrays: array[D1, D2, ...] of ElemT
+  If (Pos('array[', LowT) = 1) Then
+  Begin
+    OpenPos := Pos('[', T);
+    ClosePos := Pos(']', T);
+    OfPos := Pos(' of ', LowT);
+    If (OpenPos > 0) And (ClosePos > OpenPos) And (OfPos > ClosePos) Then
+    Begin
+      DimsStr := Copy(T, OpenPos + 1, ClosePos - OpenPos - 1);
+      ElemT := Trim(Copy(T, OfPos + 4, Length(T)));
+      ElemSize := ComputeStaticByteSize(ElemT, Depth + 1);
+      If ElemSize <= 0 Then Exit(0);
+      Prod := 1;
+      While Trim(DimsStr) <> '' Do
+      Begin
+        CommaPos := Pos(',', DimsStr);
+        If CommaPos > 0 Then
+        Begin
+          DimTok := Trim(Copy(DimsStr, 1, CommaPos - 1));
+          DimsStr := Copy(DimsStr, CommaPos + 1, Length(DimsStr));
+        End
+        Else
+        Begin
+          DimTok := Trim(DimsStr);
+          DimsStr := '';
+        End;
+        DimTok := StringReplace(DimTok, '_', '', [rfReplaceAll]);
+        DimVal := StrToInt64Def(DimTok, 0);
+        If DimVal <= 0 Then Exit(0);
+        Prod := Prod * DimVal;
+      End;
+      Exit(Prod * ElemSize);
+    End;
+    Exit(0);
+  End;
+
+  // Fixed records/unions without bitfields
+  If Assigned(FModule) Then
+  Begin
+    For I := 0 To FModule.Types.Count - 1 Do
+    Begin
+      If (TASTNode(FModule.Types[I]) is TASTRecordDecl) And
+         SameText(TASTRecordDecl(FModule.Types[I]).Name, T) Then
+      Begin
+        SymRec := TASTRecordDecl(FModule.Types[I]);
+        If SymRec.HasBitfields Then Exit(0);
+        MaxFieldEnd := 0;
+        Off := 0;
+        For CommaPos := 0 To SymRec.Fields.Count - 1 Do
+        Begin
+          Field := TASTRecordField(SymRec.Fields[CommaPos]);
+          FieldSize := ComputeStaticByteSize(Field.TypeName, Depth + 1);
+          If FieldSize <= 0 Then Exit(0);
+          If SymRec.IsUnion Then
+          Begin
+            If FieldSize > MaxFieldEnd Then MaxFieldEnd := FieldSize;
+          End
+          Else
+          Begin
+            If SymRec.IsPacked Then
+              Off := Off + FieldSize
+            Else
+            Begin
+              FieldAlign := FieldSize;
+              If FieldAlign > 8 Then FieldAlign := 8;
+              If (FieldAlign > 1) And ((Off mod FieldAlign) <> 0) Then
+                Off := Off + (FieldAlign - (Off mod FieldAlign));
+              Off := Off + FieldSize;
+            End;
+          End;
+        End;
+        If SymRec.IsUnion Then Exit(MaxFieldEnd) Else Exit(Off);
+      End;
+    End;
+  End;
+End;
+
+Procedure TDelSafeEmitterPascal.EmitModuleVarDecl(VarDecl: TASTVarDecl);
+Var
+  ByteSize, AlignVal: Int64;
+  SymName, SecName: String;
+Begin
+  If FEmitSectionsAsm And FFreestanding And
+     ((VarDecl.SectionName <> '') Or (VarDecl.AlignBytes > 16)) And
+     (Not Assigned(VarDecl.InitialExpr)) Then
+  Begin
+    ByteSize := ComputeStaticByteSize(VarDecl.TypeName);
+    If ByteSize > 0 Then
+    Begin
+      SymName := '__delsafe_sec_' + LowerCase(FModule.Name) + '_' + VarDecl.Name;
+      SecName := VarDecl.SectionName;
+      If SecName = '' Then SecName := '.bss';
+      AlignVal := VarDecl.AlignBytes;
+      If AlignVal <= 0 Then AlignVal := 16;
+      Emit(Format('// @section("%s") @align(%d) placed in companion %s_sections.s',
+        [SecName, AlignVal, FModule.Name]));
+      Emit(Format('%s: %s; external name ''%s'';',
+        [EscapePasIdent(VarDecl.Name), EmitTypeRef(VarDecl.TypeName), SymName]));
+      FSectionsAsmLines.Add(Format('.section %s, "aw", @nobits', [SecName]));
+      FSectionsAsmLines.Add(Format('.balign %d', [AlignVal]));
+      FSectionsAsmLines.Add(Format('.globl %s', [SymName]));
+      FSectionsAsmLines.Add(Format('.type %s, @object', [SymName]));
+      FSectionsAsmLines.Add(Format('.size %s, %d', [SymName, ByteSize]));
+      FSectionsAsmLines.Add(Format('%s:', [SymName]));
+      FSectionsAsmLines.Add(Format('    .zero %d', [ByteSize]));
+      FSectionsAsmLines.Add('');
+      Exit;
+    End;
+  End;
+
   If VarDecl.SectionName <> '' Then
-    Emit(Format('// @section(%s) (honored natively by C99 backend)', [VarDecl.SectionName]));
+    Emit(Format('// @section(%s) (honored natively by C99 backend or FPC --emit-sections-asm)', [VarDecl.SectionName]));
   If VarDecl.AlignBytes > 0 Then
     Begin
       If VarDecl.AlignBytes > 16 Then
         Begin
-          Emit(Format('// Note: Free Pascal 3.2.2 caps global .bss/.data alignment at 16 bytes; @align(%d) on "%s" requires --target=c or linker-script placement for >16B global alignment.',
+          Emit(Format('// Note: Free Pascal 3.2.2 caps global .bss/.data alignment at 16 bytes; @align(%d) on "%s" requires --emit-sections-asm, --target=c, or linker-script placement for >16B global alignment.',
             [VarDecl.AlignBytes, VarDecl.Name]));
-          WriteLn(StdErr, Format('Warning: @align(%d) on global variable "%s" exceeds Free Pascal 3.2.2 .bss alignment limit (16 bytes); use --target=c or a linker script section for >16-byte global alignment.',
+          WriteLn(StdErr, Format('Warning: @align(%d) on global variable "%s" exceeds Free Pascal 3.2.2 .bss alignment limit (16 bytes); use --emit-sections-asm, --target=c, or a linker script section for >16-byte global alignment.',
             [VarDecl.AlignBytes, VarDecl.Name]));
         End;
       Emit(Format('{$PUSH}{$CODEALIGN VARMIN=%d}{$CODEALIGN VARMAX=%d}', [VarDecl.AlignBytes, VarDecl.AlignBytes]));
     End;
-  Emit(Format('%s: %s;', [EscapePasIdent(VarDecl.Name), EmitTypeRef(VarDecl.TypeName)]));
+  If (VarDecl.SectionName <> '') And Assigned(VarDecl.InitialExpr) Then
+  Begin
+    Emit('{$IFDEF EMBEDDED}');
+    Emit(Format('%s: %s = %s; section ''%s'';', [EscapePasIdent(VarDecl.Name), EmitTypeRef(VarDecl.TypeName), EmitExpr(VarDecl.InitialExpr), VarDecl.SectionName]));
+    Emit('{$ELSE}');
+    Emit(Format('%s: %s = %s;', [EscapePasIdent(VarDecl.Name), EmitTypeRef(VarDecl.TypeName), EmitExpr(VarDecl.InitialExpr)]));
+    Emit('{$ENDIF}');
+  End
+  Else
+    Emit(Format('%s: %s;', [EscapePasIdent(VarDecl.Name), EmitTypeRef(VarDecl.TypeName)]));
   If VarDecl.AlignBytes > 0 Then
     Emit('{$POP}');
 End;
@@ -12535,168 +12689,6 @@ Begin
           Emit(Format('_st^ := Default(TDelSafeChanState_%s);', [Tag]));
           Emit('InitCriticalSection(_st^.lock);');
           Emit('SetLength(_st^.buf, _cap);');
-          Emit('_st^.capacity := _cap;');
-          Emit('Result.state := _st;');
-          DecIndent;
-          Emit('end;');
-          Emit('');
-        End;
-
-      Emit(Format(
-
-    'function DelSafeChanSend_%s(const C: TDelSafeChan_%s; const V: %s): Boolean;'
-           , [Tag, Tag, PasT]));
-      If Not DeclOnly Then
-        Begin
-          Emit('begin');
-          IncIndent;
-          Emit('if C.state = nil then Exit(False);');
-          Emit('EnterCriticalSection(C.state^.lock);');
-          Emit(
-
-   'while (not C.state^.is_closed) and (C.state^.count >= C.state^.capacity) do'
-          );
-          Emit('begin');
-          IncIndent;
-          Emit('LeaveCriticalSection(C.state^.lock);');
-          Emit('ThreadSwitch;');
-          Emit('EnterCriticalSection(C.state^.lock);');
-          DecIndent;
-          Emit('end;');
-          Emit('if C.state^.is_closed then');
-          Emit('begin');
-          IncIndent;
-          Emit('LeaveCriticalSection(C.state^.lock);');
-          Emit('Exit(False);');
-          DecIndent;
-          Emit('end;');
-          Emit('C.state^.buf[C.state^.tail] := V;');
-          Emit('C.state^.tail := (C.state^.tail + 1) mod C.state^.capacity;');
-          Emit('Inc(C.state^.count);');
-          Emit('LeaveCriticalSection(C.state^.lock);');
-          Emit('Result := True;');
-          DecIndent;
-          Emit('end;');
-          Emit('');
-        End;
-
-      Emit(Format(
-
- 'function DelSafeChanTrySend_%s(const C: TDelSafeChan_%s; const V: %s): Boolean;'
-           , [Tag, Tag, PasT]));
-      If Not DeclOnly Then
-        Begin
-          Emit('begin');
-          IncIndent;
-          Emit('if C.state = nil then Exit(False);');
-          Emit('EnterCriticalSection(C.state^.lock);');
-          Emit(
-
-           'if C.state^.is_closed or (C.state^.count >= C.state^.capacity) then'
-          );
-          Emit('begin');
-          IncIndent;
-          Emit('LeaveCriticalSection(C.state^.lock);');
-          Emit('Exit(False);');
-          DecIndent;
-          Emit('end;');
-          Emit('C.state^.buf[C.state^.tail] := V;');
-          Emit('C.state^.tail := (C.state^.tail + 1) mod C.state^.capacity;');
-          Emit('Inc(C.state^.count);');
-          Emit('LeaveCriticalSection(C.state^.lock);');
-          Emit('Result := True;');
-          DecIndent;
-          Emit('end;');
-          Emit('');
-        End;
-
-      Emit(Format('function DelSafeChanRecv_%s(const C: TDelSafeChan_%s): %s;', [
-           Tag, Tag, OptRet]));
-      If Not DeclOnly Then
-        Begin
-          Emit('var _item: ' + PasT + ';');
-          Emit('begin');
-          IncIndent;
-          Emit('if C.state = nil then');
-          If TypedOpt Then Emit(Format('  Exit(DelSafeNone_%s());', [OptTag]))
-          Else Emit('  Exit(DelSafeNone());');
-          Emit('EnterCriticalSection(C.state^.lock);');
-          Emit('while (C.state^.count = 0) and (not C.state^.is_closed) do');
-          Emit('begin');
-          IncIndent;
-          Emit('LeaveCriticalSection(C.state^.lock);');
-          Emit('ThreadSwitch;');
-          Emit('EnterCriticalSection(C.state^.lock);');
-          DecIndent;
-          Emit('end;');
-          Emit('if C.state^.count = 0 then');
-          Emit('begin');
-          IncIndent;
-          Emit('LeaveCriticalSection(C.state^.lock);');
-          If TypedOpt Then Emit(Format('Exit(DelSafeNone_%s());', [OptTag]))
-          Else Emit('Exit(DelSafeNone());');
-          DecIndent;
-          Emit('end;');
-          Emit('_item := C.state^.buf[C.state^.head];');
-          Emit(Format('C.state^.buf[C.state^.head] := Default(%s);', [PasT]));
-          Emit('C.state^.head := (C.state^.head + 1) mod C.state^.capacity;');
-          Emit('Dec(C.state^.count);');
-          Emit('LeaveCriticalSection(C.state^.lock);');
-          If TypedOpt Then Emit(Format('Result := DelSafeSome_%s(_item);', [
-                                OptTag]))
-          Else Emit('Result := DelSafeSome(_item);');
-          DecIndent;
-          Emit('end;');
-          Emit('');
-        End;
-
-      Emit(Format('function DelSafeChanTryRecv_%s(const C: TDelSafeChan_%s): %s;',
-           [Tag, Tag, OptRet]));
-      If Not DeclOnly Then
-        Begin
-          Emit('var _item: ' + PasT + ';');
-          Emit('begin');
-          IncIndent;
-          Emit('if C.state = nil then');
-          If TypedOpt Then Emit(Format('  Exit(DelSafeNone_%s());', [OptTag]))
-          Else Emit('  Exit(DelSafeNone());');
-          Emit('EnterCriticalSection(C.state^.lock);');
-          Emit('if C.state^.count = 0 then');
-          Emit('begin');
-          IncIndent;
-          Emit('LeaveCriticalSection(C.state^.lock);');
-          If TypedOpt Then Emit(Format('Exit(DelSafeNone_%s());', [OptTag]))
-          Else Emit('Exit(DelSafeNone());');
-          DecIndent;
-          Emit('end;');
-          Emit('_item := C.state^.buf[C.state^.head];');
-          Emit(Format('C.state^.buf[C.state^.head] := Default(%s);', [PasT]));
-          Emit('C.state^.head := (C.state^.head + 1) mod C.state^.capacity;');
-          Emit('Dec(C.state^.count);');
-          Emit('LeaveCriticalSection(C.state^.lock);');
-          If TypedOpt Then Emit(Format('Result := DelSafeSome_%s(_item);', [
-                                OptTag]))
-          Else Emit('Result := DelSafeSome(_item);');
-          DecIndent;
-          Emit('end;');
-          Emit('');
-        End;
-
-      Emit(Format('procedure DelSafeChanClose_%s(const C: TDelSafeChan_%s);', [Tag
-           , Tag]));
-      If Not DeclOnly Then
-        Begin
-          Emit('begin');
-          IncIndent;
-          Emit('if C.state = nil then Exit;');
-          Emit('EnterCriticalSection(C.state^.lock);');
-          Emit('C.state^.is_closed := True;');
-          Emit('LeaveCriticalSection(C.state^.lock);');
-          DecIndent;
-          Emit('end;');
-          Emit('');
-        End;
-
       Emit(Format('function DelSafeChanLen_%s(const C: TDelSafeChan_%s): Int32;',
            [Tag, Tag]));
       If Not DeclOnly Then
@@ -13128,6 +13120,7 @@ Begin
   FSharedRuntime := SharedRuntime;
   FModule := AModule;
   FOutput.Clear;
+  FSectionsAsmLines.Clear;
   FIndent := 0;
   MapTags := TStringList.Create;
   MapKeys := TStringList.Create;
