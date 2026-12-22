@@ -4719,45 +4719,33 @@ begin
   begin
     Bin := TASTBinaryExpr(Expr);
     OpStr := Bin.Op;
+    if (OpStr = '=') or (OpStr = '<>') or (OpStr = '<') or (OpStr = '<=') or
+       (OpStr = '>') or (OpStr = '>=') or (OpStr = '+') then
+    begin
+      LType := ResolveAliasType(GetExprTypeName(Bin.Left));
+      RType := ResolveAliasType(GetExprTypeName(Bin.Right));
+      if (LType = 'String') or (RType = 'String') then
+      begin
+        TargetStr := EmitExpr(Bin.Left);
+        if LType = 'Char' then
+          TargetStr := 'DelSafeCharToStr(' + TargetStr + ')';
+        ArgStr := EmitExpr(Bin.Right);
+        if RType = 'Char' then
+          ArgStr := 'DelSafeCharToStr(' + ArgStr + ')';
+        if OpStr = '+' then
+          Exit(Format('DelSafeStringConcat(%s, %s)', [TargetStr, ArgStr]))
+        else if OpStr = '=' then
+          Exit(Format('(strcmp(%s, %s) == 0)', [TargetStr, ArgStr]))
+        else if OpStr = '<>' then
+          Exit(Format('(strcmp(%s, %s) != 0)', [TargetStr, ArgStr]))
+        else
+          Exit(Format('(strcmp(%s, %s) %s 0)', [TargetStr, ArgStr, OpStr]));
+      end;
+    end;
     if OpStr = '=' then
-    begin
-      if (GetExprTypeName(Bin.Left) = 'String') or (GetExprTypeName(Bin.Right) = 'String') then
-        Exit(Format('(strcmp(%s, %s) == 0)', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]))
-      else
-        OpStr := '==';
-    end
+      OpStr := '=='
     else if OpStr = '<>' then
-    begin
-      if (GetExprTypeName(Bin.Left) = 'String') or (GetExprTypeName(Bin.Right) = 'String') then
-        Exit(Format('(strcmp(%s, %s) != 0)', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]))
-      else
-        OpStr := '!=';
-    end
-    else if OpStr = '<' then
-    begin
-      if (GetExprTypeName(Bin.Left) = 'String') or (GetExprTypeName(Bin.Right) = 'String') then
-        Exit(Format('(strcmp(%s, %s) < 0)', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]));
-    end
-    else if OpStr = '<=' then
-    begin
-      if (GetExprTypeName(Bin.Left) = 'String') or (GetExprTypeName(Bin.Right) = 'String') then
-        Exit(Format('(strcmp(%s, %s) <= 0)', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]));
-    end
-    else if OpStr = '>' then
-    begin
-      if (GetExprTypeName(Bin.Left) = 'String') or (GetExprTypeName(Bin.Right) = 'String') then
-        Exit(Format('(strcmp(%s, %s) > 0)', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]));
-    end
-    else if OpStr = '>=' then
-    begin
-      if (GetExprTypeName(Bin.Left) = 'String') or (GetExprTypeName(Bin.Right) = 'String') then
-        Exit(Format('(strcmp(%s, %s) >= 0)', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]));
-    end
-    else if OpStr = '+' then
-    begin
-      if (GetExprTypeName(Bin.Left) = 'String') or (GetExprTypeName(Bin.Right) = 'String') then
-        Exit(Format('DelSafeStringConcat(%s, %s)', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]));
-    end
+      OpStr := '!='
     else if SameText(OpStr, 'shl') then OpStr := '<<'
     else if SameText(OpStr, 'shr') then OpStr := '>>'
     else if SameText(OpStr, 'xor') then

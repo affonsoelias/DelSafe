@@ -1,0 +1,40 @@
+module v071_string_char_concat_test;
+
+program Main;
+var
+    s: String;
+    built: String;
+    c: Char;
+    res: String;
+    b: Int32;
+begin
+    s := "hi";
+    res := s + Chr(65);
+    Assert(res = "hiA");
+
+    res := Chr(66) + s;
+    Assert(res = "Bhi");
+
+    s += Chr(33);
+    Assert(s = "hi!");
+
+    s := s + 'Z';
+    Assert(s = "hi!Z");
+
+    s := s + (97 as Char);
+    Assert(s = "hi!Za");
+
+    c := 'X';
+    s := s + c;
+    Assert(s = "hi!ZaX");
+
+    built := "";
+    b := 65;
+    while b <= 67 do
+        built := built + Chr(b);
+        b := b + 1;
+    end while;
+    Assert(built = "ABC");
+
+    PrintLn("V071_STR_CHAR_CONCAT_OK");
+end v071_string_char_concat_test.
