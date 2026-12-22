@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Systems & Bare-Metal Polish (Phase 90 — `90.1`–`90.4`)**:
+  - **Build Metadata in `delsafec --version` (`90.1`):** Embedded compile-time build date (`{$I %DATE%}`) and git commit hash (`DELSAFE_GIT_HASH` via `build.ps1`/`build.sh`/`build.bat`) into `delsafec --version` output (`delsafec 0.6.0+<hash> (<date>, <os>-<arch>, channel: <ch>)`).
+  - **FPC Companion ELF Section Emission (`90.2`):** Added `--emit-sections-asm` to `delsafec emit pascal --unit --freestanding` to emit companion `<module>_sections.s` files with exact `.section`, `.balign`, and `.zero` directives linked via `external name` (bypassing FPC 3.2.2's 16-byte `.bss` alignment cap with zero warnings), plus `{$IFDEF EMBEDDED}` `section '<name>';` support for initialized globals.
+  - **Opt-In `@uninit` Attribute (`90.3`):** Added `@uninit` for mutable `var` declarations (header and inline) to bypass mandatory `E0381` zero-initialization on large unmanaged buffers (arrays, scalars, non-`Drop` records/unions) overwritten before read; rejected on `let`, initializers, and managed/`Drop` types.
+  - **Pure Intel Inline Assembly Hardening (`90.4`):** Expanded the C99 freestanding `asm ... end asm;` safe allowlist (`rdmsr`, `wrmsr`, `rdtsc`, `rdtscp`, `pushfq`/`popfq`, `mul`/`div`/`idiv`, `bt`/`bts`/`btr`/`btc`, `bsf`/`bsr`/`lzcnt`/`tzcnt`/`popcnt`, `cmpxchg`, `movsxd`, `imul`, `bswap`, `int`, `ud2`, `clflush`, `prefetch*`, etc.) with exact implicit clobbers, optional `lock` prefix, and bracket-aware reserved keyword handling (`dword ptr [ptr]`).
 - **DelSafe Language Reference (`docs/reference/README.md`, chapters `01`–`13`)**:
   - Added a topic-by-topic manual covering basic syntax, constants/variables, data types, full operator precedence, decision making, loops, arrays/matrices/spans, sets/maps, records/unions/traits, functions/procedures/lambdas, pointers/`unsafe`, memory management, and modules/units — with every example checked via `delsafec check`.
 - **Developer Experience & Zero-Syntax Tooling (Phase 88 — `88.1`–`88.7`)**:

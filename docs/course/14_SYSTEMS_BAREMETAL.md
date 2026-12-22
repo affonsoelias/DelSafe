@@ -91,7 +91,16 @@ const
 
 Use `SizeOf(T)`, `AlignOf<T>()`, and `OffsetOf(Rec, field)` to verify layout invariants statically or in `contract` checks.
 
-> **Backend alignment note (Free Pascal vs. C99):** Free Pascal 3.2.2 internally caps global `.bss`/`.data` alignment (`$CODEALIGN VARMIN`) at **16 bytes** (`2^4`), and emits a compiler warning if you put `@align(N)` with `N > 16` (such as `@align(4096)` for page tables) on a global variable. When building page-aligned global hardware tables, use `--target=c` (where `_Alignas(N)` / `__attribute__((aligned(N)))` honors arbitrary powers of two) or place symbols via `@section("...")` and a linker script.
+> **Backend alignment note (Free Pascal vs. C99):** Free Pascal 3.2.2 internally caps global `.bss`/`.data` alignment (`$CODEALIGN VARMIN`) at **16 bytes** (`2^4`) and warns if `@align(N > 16)` (such as `@align(4096)`) is placed on a global variable. Pass **`--emit-sections-asm`** to `delsafec emit pascal --unit --freestanding` to emit a companion `<module>_sections.s` ELF/GAS file with exact `.section`, `.balign`, and `.zero` directives referenced via `external name` (zero warnings!), or build with `--target=c` where `_Alignas(N)` / `__attribute__((aligned(N)))` honors arbitrary powers of two natively.
+
+### Zero-Overhead Uninitialized Buffers (`@uninit`, Phase 90.3)
+For large unmanaged, non-`Drop` kernel/DMA buffers (such as 4 KB pages) that you overwrite completely before reading, opt in explicitly with **`@uninit`** on a mutable `var` declaration to suppress mandatory `E0381` zero-initialization:
+
+```delsafe
+@uninit var pageBuf: array[4096] of UInt8;
+```
+
+`@uninit` is rejected on `let`, with initializers (`:=`), and on managed/`Drop` types (`String`, `Box<T>`, dynamic arrays, `map[...]`, `Option<T>`, `Result<T, E>`).
 
 ---
 
@@ -100,7 +109,7 @@ Use `SizeOf(T)`, `AlignOf<T>()`, and `OffsetOf(Rec, field)` to verify layout inv
 When you genuinely must talk to raw addresses or CPU instructions, isolate the sharp edges inside `unsafe ... end unsafe;`:
 
 - **Memory-Mapped I/O (MMIO):** Always use `VolatileRead<T>(ptr)` and `VolatileWrite<T>(ptr, value)` so compiler optimizations never eliminate hardware register accesses.
-- **Port I/O & Special Registers (`asm ... end asm;`):** Write clean Intel-syntax assembly (`mov dx, port`), emitted identically for FPC and Clang/GCC (`-masm=intel`).
+- **Port I/O & Special Registers (`asm ... end asm;`):** Write clean pure Intel-syntax assembly (`mov dx, port`, `rdmsr`, `wrmsr`, `rdtsc`, `pushfq`/`popfq`, `lock xchg`, `dword ptr [ptr]`), emitted identically for FPC and Clang/GCC (`-masm=intel`) with automatic implicit clobbers (keeping `cpuid` and complex stubs in external `.s` files linked via `extern asm`).
 - **Low-level Atomics & Fences:** Inside `unsafe`, use `AtomicLoad<T>`, `AtomicStore<T>`, `AtomicFetchAdd<T>`, `AtomicCompareExchange<T>`, plus safe barriers `MemoryFence()`, `ReadFence()`, `WriteFence()`, and `CpuRelax()` for spinlocks.
 - **Linker / Interrupt Helpers:** Mark trap handlers or halt loops with `@noreturn`, and bare entry stubs with `@naked`.
 

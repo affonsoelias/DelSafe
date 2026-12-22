@@ -23,6 +23,8 @@ All code examples in this reference use **canonical Phase 89 syntax** (`<>` for 
 | 11 | [Pointers and Unsafe](11_POINTERS_AND_UNSAFE.md) | `^T`, `Pointer`, `@var`, `@func`, `p^`, `p[i]`, `nil`, `PtrFromAddr<T>`, `AddrOf`, `VolatileRead`/`VolatileWrite`, `SizeOf`/`AlignOf`/`OffsetOf`, `unsafe ... end unsafe;` |
 | 12 | [Memory Management](12_MEMORY_MANAGEMENT.md) | Zero-GC model, stack vs. heap, ownership & moves (`E0382`), borrowing & disjoint fields, provenance (`E0310`), definite init (`E0381`), `Box<T>`, `Drop`, `defer`/`errdefer`, `--freestanding` |
 | 13 | [Modules and Units](13_MODULES_AND_UNITS.md) | `program Main;` vs. `interface`/`implementation` units, visibility rules, `import`/`as`, `initialization`/`finalization`, `delsafe.json`, dual-backend `--unit` emission |
+| 14 | [Error Handling](14_ERROR_HANDLING.md) | `Option<T>`, `Result<T, E>`, `@must_use` (`E0966`), `?` / `try` propagation, `defer` vs. `errdefer` (`E0968`), `try ... except ... end try;` |
+| 15 | [Concurrency](15_CONCURRENCY.md) | `async function`, `spawn`, `await`, `Task<T>`, `yield`, `Channel<T>`, `Sync.AtomicInt32`, `Sync.Mutex`, and `Send`/`Sync` safety (`E0965`) |
 
 ---
 

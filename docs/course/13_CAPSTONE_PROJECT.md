@@ -21,7 +21,23 @@ Create a project with `delsafec new secure_cache` or create a standalone file na
 ```delsafe
 module secure_cache;
 
+@cfg(target = "pascal")
 import pascal SysUtils;
+
+@cfg(target = "pascal")
+extern pascal function GetTickCount64() return UInt64;
+
+@cfg(target = "pascal")
+function NowTicks return UInt64 is
+begin
+    return GetTickCount64();
+end NowTicks;
+
+@cfg(target = "c")
+function NowTicks return UInt64 is
+begin
+    return 0;
+end NowTicks;
 
 // 1. Data Models with Automatic Compiler Derivations
 [derive(Debug, JSON, Clone, Equals)]
@@ -36,7 +52,7 @@ type
 // 2. Algebraic Return Type for Robust Error Handling
 type
     CacheLookupResult = enum
-        Hit(CacheItem),
+        Hit(item: CacheItem),
         Miss,
         Expired
     end enum;
@@ -86,7 +102,7 @@ begin
     cache.total_queries := cache.total_queries + 1;
     norm_key := NormalizeKey(raw_key);
 
-    now_ticks := GetTickCount64();
+    now_ticks := NowTicks();
 
     if norm_key = "user:session:1001" then
         dummy_item := CacheItem(norm_key, "{\"user_id\": 1001, \"role\": \"admin\"}", now_ticks, 1);
@@ -112,7 +128,7 @@ begin
     // Query 1: Cache Hit
     lookup := QueryItem(mut borrow cache, "  user:session:1001  ");
     match lookup do
-        CacheLookupResult.Hit(let item):
+        case CacheLookupResult.Hit(let item):
             PrintLn("[CACHE HIT] Key: " + item.key);
             PrintLn("Payload (JSON): " + item.payload);
             PrintLn("Debug Repr:     " + item.ToString());
@@ -122,9 +138,9 @@ begin
             if item.Equals(borrow item_clone) then
                 PrintLn("[INTEGRITY] Cloned item matches original perfectly!");
             end if;
-        CacheLookupResult.Miss:
+        case CacheLookupResult.Miss:
             PrintLn("[CACHE MISS] Key not found.");
-        CacheLookupResult.Expired:
+        case CacheLookupResult.Expired:
             PrintLn("[CACHE EXPIRED] Item TTL exceeded.");
     end match;
 
@@ -133,11 +149,11 @@ begin
     // Query 2: Cache Miss
     lookup := QueryItem(mut borrow cache, "user:session:9999");
     match lookup do
-        CacheLookupResult.Hit(let it):
+        case CacheLookupResult.Hit(let it):
             PrintLn("[CACHE HIT] " + it.key);
-        CacheLookupResult.Miss:
+        case CacheLookupResult.Miss:
             PrintLn("[CACHE MISS] Key 'user:session:9999' not found in cache.");
-        CacheLookupResult.Expired:
+        case CacheLookupResult.Expired:
             PrintLn("[CACHE EXPIRED] Key expired.");
     end match;
 

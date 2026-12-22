@@ -81,6 +81,10 @@ end definite_init_demo.
 - Scalar defaults: `0` for integers, `0.0` for floats, `false` for `Bool`, `""` for `String`, `nil` for pointers.
 - `delsafec fix` can automatically insert `:= Default(...)` for `E0381` diagnostics.
 - Variables passed as `out` arguments are treated as initialized after the call returns.
+- For large unmanaged, non-`Drop` buffers (such as 4 KB kernel pages or DMA buffers) that you overwrite completely before reading, opt in explicitly with **`@uninit`** on a mutable `var` (never allowed on `let`, with an initializer, or on managed/`Drop` types):
+  ```delsafe
+  @uninit var pageBuf: array[4096] of UInt8;
+  ```
 
 ---
 

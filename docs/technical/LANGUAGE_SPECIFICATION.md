@@ -45,7 +45,7 @@
 
 ### 2.3 Operators and Punctuation
 - **Assignment:** `:=` and compound `+=`, `-=`, `*=`, `/=`, `%=`, `mod=`, `&=`, `|=`, `^=`, `<<=`, `>>=`
-- **Relational Operators:** `=` (equal), `<>` (not equal), `<`, `<=`, `>`, `>=`
+- **Relational Operators:** `=` (equal), `<>` (not equal; C-style `!=` is rejected with `E0000`), `<`, `<=`, `>`, `>=`
 - **Arithmetic Operators:** `+`, `-`, `*`, `/`, `div`, `mod`
 - **Logical & Bitwise Operators:** `and`, `or`, `xor`, `implies` (boolean; no `&&`/`||`), `&`, `|` (pure integer bitwise, higher precedence than comparisons), `not`, `shl`, `shr`, `in`
 - **Punctuation:** `;`, `:`, `,`, `.`, `..`, `(`, `)`, `[`, `]`, `<`, `>`, `@`, `^`, `?`
@@ -372,7 +372,7 @@ DelSafe supports systems programming, drivers, and bare-metal kernels while pres
 
 ### 9.1 Low-Level Types, Attributes, Intrinsics & Casts
 - **Pointer-Sized & C-String Types:** `USize`, `ISize`, `CStr` (null-terminated 0-based C string / `PChar`), and raw pointers `^T` / `Pointer`.
-- **Memory Layout & Unions:** `@repr(C)`, `@repr(C, packed)`, `packed record` / `packed union` / `@packed`, `@align(N)` (power-of-two on records, unions, variables, and routines; note that the Free Pascal 3.2.2 backend caps global `.bss`/`.data` alignment at 16 bytes and emits a warning for global `@align(N > 16)`, whereas C99 honors arbitrary power-of-two alignments via `_Alignas(N)` / `__attribute__((aligned(N)))`), `@section("...")`, `AlignOf(T)` / `AlignOf<T>()`, and `OffsetOf(RecordType, field)`. POD `union` types allow safe direct top-level field writes while gating field reads inside `unsafe` (`E0312`).
+- **Memory Layout, `@uninit` & Unions:** `@repr(C)`, `@repr(C, packed)`, `packed record` / `packed union` / `@packed`, `@align(N)` (power-of-two on records, unions, variables, and routines; on Free Pascal 3.2.2, pass **`--emit-sections-asm`** to `emit pascal --unit --freestanding` to emit companion `<module>_sections.s` files honoring `@section("...")` and `>16`-byte `.bss` alignment with zero warnings, while C99 honors arbitrary power-of-two alignments natively via `_Alignas(N)` / `__attribute__((aligned(N)))`), `@section("...")`, **`@uninit`** (opt-in on mutable `var` declarations for unmanaged, non-`Drop` buffers bypassing `E0381`), `AlignOf(T)` / `AlignOf<T>()`, and `OffsetOf(RecordType, field)`. POD `union` types allow safe direct top-level field writes while gating field reads inside `unsafe` (`E0312`).
 - **Bit Manipulation:** `BitMask(w)`, `BitTest(v, b)`, `BitSet(v, b)`, `BitClear(v, b)`, `BitExtract(v, lsb, w)`, and `BitInsert(v, lsb, w, val)`.
 - **Zero-Allocation Views (`Span<T>` / `Slice<T>`):** Bounds-checked non-owning views created via `SpanFromArray` / `.AsSpan()`, `unsafe { SpanFromPtr<T>(ptr, len) }`, and `SubSpan` / `.SubSpan()`, supporting `for x in span`, `s[i]`, `.len`, and `.ptr`.
 - **Routine Attributes & C-ABI Callbacks:** `@noreturn`, `@naked` (asm-only ISR/boot stubs), and zero-overhead `extern c` function pointer types usable inside `packed record`, fixed arrays, and hardware dispatch tables.
@@ -403,7 +403,7 @@ end asm;
 
 - **Free Pascal Backend:** Emits `{$ASMMODE INTEL}` with FPC's native `asm ... end;` block.
 - **C99 Hosted Backend:** Emits GNU `.intel_syntax noprefix` / `.att_syntax prefix` inline assembly.
-- **C99 Freestanding Backend (`--freestanding`, `-masm=intel`):** Binds in-scope parameters, locals, and `result` to `%[var]` operands (`"r"`, `"=&r"`, `"+r"`), converts `$HEX` literals to `0xHEX`, and infers register/`"cc"`/`"memory"` clobbers across a safe allowlist of x86_64 system instructions. Any unsupported instruction triggers `E0951`, guiding developers to `extern asm` with `.s` files.
+- **C99 Freestanding Backend (`--freestanding`, `-masm=intel`):** Binds in-scope parameters, locals, and `result` to `%[var]` operands (`"r"`, `"=&r"`, `"+r"`), converts `$HEX` literals to `0xHEX`, protects addressing keywords outside brackets (`dword ptr [ptr]`), supports optional `lock` prefixes, and infers register/`"cc"`/`"memory"` clobbers across an expanded safe allowlist of x86_64 system instructions (including `rdmsr`/`wrmsr`, `rdtsc`/`rdtscp`, `pushfq`/`popfq`, `mul`/`div`/`idiv`, `bt`/`bts`/`btr`/`btc`, `bsf`/`bsr`, `cmpxchg`, and `movsxd`). Any unsupported instruction (such as `cpuid`) triggers `E0951`, guiding developers to `extern asm` with `.s` files.
 
 ---
 

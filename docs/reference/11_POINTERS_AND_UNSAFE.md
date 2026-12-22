@@ -89,3 +89,13 @@ begin
     PrintLn("Pointers and unsafe demo passed.");
 end pointers_unsafe_demo.
 ```
+
+---
+
+## 5. Pure Intel Inline Assembly (`asm ... end asm;`) & `extern asm`
+
+DelSafe keeps `asm ... end asm;` strictly **pure Intel assembly** — high-level control flow (`if`, `for`, expressions) belongs in DelSafe code outside the `asm` block.
+
+- **Free Pascal backend:** emits `{$ASMMODE INTEL}` with native `asm ... end;`.
+- **C99 freestanding backend (`--freestanding`, `-masm=intel`):** binds in-scope parameters/locals to `%[var]` operands, converts `$HEX` to `0xHEX`, protects addressing keywords outside brackets (`dword ptr [ptr]`), supports optional `lock` prefixes, and infers register/`"cc"`/`"memory"` clobbers across a safe x86_64 allowlist (`mov`, `in`, `out`, `cli`, `sti`, `hlt`, `invlpg`, `lgdt`, `lidt`, `rdmsr`, `wrmsr`, `rdtsc`, `pushfq`/`popfq`, `bt`/`bts`/`btr`/`btc`, `bsf`/`bsr`, `cmpxchg`, `movsxd`, `mul`/`div`/`idiv`, etc.).
+- **External assembly (`.s` files):** for instructions outside the allowlist (such as `cpuid`) or multi-page ISR stubs, declare `extern asm "sym_name" procedure MyStub;`.

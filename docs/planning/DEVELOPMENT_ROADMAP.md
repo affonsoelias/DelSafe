@@ -848,3 +848,18 @@ All remaining planned milestones (**Phases 78–85**) converge into the **`v0.6.
   - Preserve mandatory `interface` / `implementation` sections for all library units (where `interface` is public by default and `implementation` is private by default without redundant module-level keywords), using `public` and `private` specifically for `record` field encapsulation and `impl` methods (and optional local visibility in executable `program Main;` files).
 - [x] **89.9 Phase 89 Documentation Refresh (`docs/course/` & `docs/user-guide/`)**:
   - Update `docs/course/12_MODULES_PACKAGES_AND_DEPENDENCIES.md`, `docs/course/06_RECORDS_AND_UFCS.md`, `docs/course/03_CONTROL_FLOW_AND_MATCH.md`, `docs/course/04_FUNCTIONS_AND_CONTRACTS.md`, `docs/course/11_FFI_AND_INTEROPERABILITY.md`, and `docs/user-guide/SYNTAX_CHEATSHEET.md` with clear, beginner-friendly examples of `public`/`private` on `record`/`impl` vs. `interface`/`implementation`, expanded `record with (...)` copy-update walkthroughs, canonical Delphi-style `match`, `extern c`, `[derive(...)]`, and canonical `fn(...) return Type` / `is` lambdas.
+
+---
+
+### ✅ Phase 90: Systems & Bare-Metal Polish (`Post-v0.6.0`, Kernel Safira Feedback) (Completed)
+
+> **Focused Low-Level Principle**: Solve real bare-metal and diagnostics needs discovered in **Kernel Safira** while keeping DelSafe's Pascal/Ada readability, pure Intel `asm ... end asm;` blocks, and CPU-agnostic compiler core intact:
+
+- [x] **90.1 Build / Commit Hash in `delsafec --version`**:
+  - Added compile-time `DELSAFE_BUILD_DATE` (`{$I %DATE%}`) and `DELSAFE_BUILD_COMMIT` (`{$I %DELSAFE_GIT_HASH%}` populated by `build.ps1`, `build.sh`, and `build.bat`) so `delsafec --version` prints `delsafec 0.6.0+<hash> (<date>, <os>-<arch>, channel: <ch>)`.
+- [x] **90.2 Native `@section("...")` Emission in the Free Pascal Backend**:
+  - Added `--emit-sections-asm` on `delsafec emit pascal --unit --freestanding` to emit companion `<module>_sections.s` ELF/GAS `.section` files with `.balign` and `.zero`, referencing them via `external name` in `.pas` without FPC 3.2.2's 16-byte `.bss` alignment limit or warning (plus `{$IFDEF EMBEDDED}` `section '<name>';` for initialized globals).
+- [x] **90.3 Opt-In `@uninit` Attribute for Zero-Overhead Buffers (`E0381`)**:
+  - Added `@uninit` on mutable `var` declarations (header and inline) to bypass mandatory zero-initialization (`E0381`) for unmanaged, non-`Drop` scalars, fixed arrays, records, and unions overwritten in loops — rejecting `let`, initializers, `String`/`Box`/dynamic arrays/`map`/`Option`/`Result`, and `Drop` records.
+- [x] **90.4 Pure Intel Inline Assembly (`asm ... end asm;`) Boundary Hardening**:
+  - Kept `asm ... end asm;` strictly pure Intel assembly while expanding C99 freestanding safe allowlist (`rdmsr`, `wrmsr`, `rdtsc`, `rdtscp`, `xgetbv`, `xsetbv`, `pushfq`/`popfq`, `mul`/`div`/`idiv`, `bswap`, `bt`/`bts`/`btr`/`btc`, `bsf`/`bsr`/`lzcnt`/`tzcnt`/`popcnt`, `cmpxchg`, `movsxd`, `imul`, `int`, `ud2`, `clflush`, `prefetch*`, `fxsave`/`fxrstor`, `xsave`/`xrstor`, `rdfsbase`/`wrfsbase`/`rdgsbase`/`wrgsbase`, `stac`/`clac`) with exact implicit clobbers, optional `lock` prefix, and bracket-aware reserved keyword protection (`dword ptr [ptr]`).

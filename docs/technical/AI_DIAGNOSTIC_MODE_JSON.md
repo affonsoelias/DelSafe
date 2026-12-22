@@ -72,7 +72,7 @@ When invoked with `--emit-json-diag` (or `--emit-json-diagnostics`), the compile
 
 ## 3. Standardized Error Code Reference
 
-- **`E0000`:** Lexical Error (unterminated string literal, invalid character).
+- **`E0000`:** Lexical Error (unterminated string literal, invalid character, or rejected C-style operators `!=` [with `MachineApplicable` `<>` quick-fix], `&&`, and `||`).
 - **`E0001`:** Syntax Error (unexpected token, mismatched `end <construct>`).
 - **`E0002`:** Invalid executable block name (entry block must be `program Main;`).
 - **`E0004`:** Non-exhaustive `match` (missing variant coverage for an `enum`, `Result`, or `Option`).
@@ -84,6 +84,7 @@ When invoked with `--emit-json-diag` (or `--emit-json-diagnostics`), the compile
 - **`E0310`:** Loop control statement (`break` / `continue`) used outside a loop.
 - **`E0312`:** Unsafe low-level operation (`ptr^`, `ptr[i]`, `PtrFromAddr<T>(addr)`, `VolatileRead`/`VolatileWrite`, `SpanFromPtr<T>`, pointer `Atomic*<T>`, reading `union` fields, or integer/unrelated-pointer `as` cast) used outside an `unsafe ... end unsafe;` block.
 - **`E0369`:** Invalid binary or unary operation for the operand type.
+- **`E0381`:** Use of possibly-uninitialized variable (definite initialization check; fix with `:= Default(...)`, assign on all paths, or use opt-in `@uninit` on large unmanaged mutable `var` buffers).
 - **`E0382`:** Use of moved value (*Use-After-Move*).
 - **`E0384`:** Attempt to reassign an immutable `let` variable or `const`.
 - **`E0412`:** Unrecognized type identifier.
@@ -94,6 +95,11 @@ When invoked with `--emit-json-diag` (or `--emit-json-diagnostics`), the compile
 - **`E0701`:** Pascal-only FFI (`import pascal`, `extern pascal`, `extern pascal class`) used under `--target=c` or `--target=wasm` without a `@cfg(target = "pascal")` guard.
 - **`E0950`:** Hosted/heap/OS construct (`String`, dynamic `array of T`, `map`, `Box<T>`, `async`/`spawn`/`await`, `try`/`raise`, capturing closure, `initialization`/`finalization`, module initializer, dynamic shared FFI library, or hosted built-in such as `CStrToString`/`StringAsCStr`) used in `--freestanding` mode (`.a`/`.lib`/`"static"` archives remain permitted).
 - **`E0951`:** Unsupported instruction or wrong operand count in C99 freestanding inline `asm` (move complex assembly to `.s` via `extern asm`).
+- **`E0960`:** Non-C-ABI managed type (`map[...]`, capturing closure, `Task<T>`, `Channel<T>`, `Box<T>`, dynamic `array of T`) used across an `extern c` / `export extern c` boundary.
+- **`E0965`:** Non-`Send`/`Sync` value or reference crossing a `spawn` thread boundary.
+- **`E0966`:** Ignored return value marked `@must_use` (or `Result<T, E>` / `Task<T>`); bind or explicitly discard with `_ := Call();`.
+- **`E0967`:** Invalid `packed record` bitfield declaration or usage (must be inside `packed record`, multiple-of-8 total bits, no `@`/`OffsetOf`/`mut borrow`).
+- **`E0968`:** Invalid control-flow statement (`return`, `?`, escaping `break`/`continue`) inside `defer` or `errdefer`.
 - **`E9991` / `E9992`:** Release SHA-256 verification failure or missing release checksum during `delsafec upgrade`.
 
 ---

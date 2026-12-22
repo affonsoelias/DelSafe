@@ -29,9 +29,15 @@ DelSafe achieves deterministic, **zero-GC** memory safety at compile time throug
 
 ---
 
-## 4. Definite Initialization (`E0381`)
+## 4. Definite Initialization (`E0381`) & `@uninit`
 
-Every variable must be assigned on all execution paths before it is read (`E0381`). Use `Default(T)` or `out` parameters to initialize cleanly.
+Every variable must be assigned on all execution paths before it is read (`E0381`). Use `Default(T)` or `out` parameters to initialize cleanly. For large unmanaged, non-`Drop` buffers overwritten in a loop (e.g., DMA or 4 KB kernel pages), opt in explicitly with **`@uninit`** on a mutable `var`:
+
+```delsafe
+@uninit var pageBuf: array[4096] of UInt8;
+```
+
+`@uninit` is disallowed on `let`, with initializers (`:=`), and on managed/`Drop` types (`String`, `Box<T>`, dynamic arrays, `map[...]`, `Option<T>`, `Result<T, E>`).
 
 ---
 
@@ -133,7 +139,7 @@ end memory_mgmt_demo.
 
 ## 6. `--freestanding` Memory Model
 
-In bare-metal mode (`--freestanding` or `"profile": "freestanding"` in `delsafe.json`), there is no host libc or OS heap allocator. Programs rely on stack values, static/global arrays (`@align`, `@section`), `Span<T>`/`ReadOnlySpan<T>`, `packed record`/`union`, `VolatileRead`/`VolatileWrite`, and custom allocators built on raw pointers.
+In bare-metal mode (`--freestanding` or `"profile": "freestanding"` in `delsafe.json`), there is no host libc or OS heap allocator. Programs rely on stack values, static/global arrays (`@align`, `@section`, `--emit-sections-asm` on FPC), `@uninit` buffers, `Span<T>`/`ReadOnlySpan<T>`, `packed record`/`union`, `VolatileRead`/`VolatileWrite`, and custom allocators built on raw pointers.
 
 ---
 

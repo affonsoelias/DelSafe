@@ -18,7 +18,7 @@ Emits self-contained, portable C99 (or `.h`/`.c` unit pairs with `--freestanding
 - **Type & ABI Parity:** Maps `Int32` -> `int32_t`, `USize` -> `uintptr_t`, `CLong` -> `long`, `Span<T>` / `ReadOnlySpan<T>` -> `{ T* ptr; size_t len; }` structs, and typed `DelSafeOpt_*` / `DelSafeRes_*` monad structs.
 - **Bitfields (`DELSAFE_BITPACKED`):** Notice a subtle real-world trap solved here! On Windows, MinGW GCC defaults to `-mms-bitfields`, which splits bitfields whenever the underlying C type changes (like `bool` next to `uint64_t`). `uDelSafeEmitterC` defines `DELSAFE_BITPACKED` as `__attribute__((packed, gcc_struct))` on Windows GCC and `__attribute__((packed))` on Linux/macOS/Clang/WASM so bit-level layouts match Free Pascal's `bitpacked record` bit-for-bit everywhere!
 - **Source Mapping (`--debug`) & Sanitizers (`--sanitize`):** Emits `#line <line> "<file.dels>"` directives (suppressible via `--no-line-directives`) and supports `-fsanitize=address|undefined|thread` (`ASan`, `UBSan` / MinGW trap-mode UBSan, `TSan`).
-- **Freestanding Inline Assembly:** Binds parameters/locals inside `-masm=intel` blocks using validated GCC extended asm constraints and reports `E0951` on unsupported instructions.
+- **Freestanding Inline Assembly & Sections:** Binds parameters/locals inside `-masm=intel` blocks using validated GCC extended asm constraints (expanded Phase 90.4 x86_64 allowlist, `lock` prefix, bracket-aware reserved keyword protection, exact implicit clobbers; `E0951` for unsupported ops like `cpuid`), while Free Pascal supports `--emit-sections-asm` to emit companion `<module>_sections.s` ELF/GAS files for `@section("...")` and `>16`-byte `.bss` alignments.
 
 ---
 

@@ -227,7 +227,7 @@ var
     day: DayOfMonth;
 begin
     day := 22; // OK: Within 1..31
-    PrintLn("Day: " + IntToStr(day));
+    PrintLn("Day: " + IntToStr(day as Int32));
 end subrange_demo.
 ```
 

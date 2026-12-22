@@ -16,38 +16,38 @@ An `Option` represents a value that may or may not be present:
 module option_demo;
 
 type
-    IntOption = enum
-        None,
-        Some(Int32)
+    IntLookup = enum
+        Missing,
+        Found(index: Int32)
     end enum;
 
-function FindUserIndex(name: String) return IntOption is
+function FindUserIndex(name: String) return IntLookup is
 begin
     if name = "Alice" then
-        return IntOption.Some(0);
+        return IntLookup.Found(0);
     else if name = "Bob" then
-        return IntOption.Some(1);
+        return IntLookup.Found(1);
     else
-        return IntOption.None;
+        return IntLookup.Missing;
     end if;
 end FindUserIndex;
 
 program Main;
 var
-    search: IntOption;
+    search: IntLookup;
 begin
     search := FindUserIndex("Charlie");
 
     match search do
-        IntOption.Some(let idx):
+        case IntLookup.Found(let idx):
             PrintLn("User found at index: " + IntToStr(idx));
-        IntOption.None:
+        case IntLookup.Missing:
             PrintLn("User does not exist in registry.");
     end match;
 end option_demo.
 ```
 
-Because `Option` must be unpacked with `match`, it is **impossible** to forget to check for absence and crash at runtime.
+Because `IntLookup` must be unpacked with `match`, it is **impossible** to forget to check for absence and crash at runtime.
 
 ---
 
@@ -62,36 +62,36 @@ When an operation can fail with an error cause, use `Result`:
 module result_demo;
 
 type
-    MathResult = enum
-        Ok(Int32),
-        Err(String)
+    MathOutcome = enum
+        Success(value: Int32),
+        Failure(msg: String)
     end enum;
 
-function SafeDivide(a, b: Int32) return MathResult is
+function SafeDivide(a, b: Int32) return MathOutcome is
 begin
     if b = 0 then
-        return MathResult.Err("Division by zero error!");
+        return MathOutcome.Failure("Division by zero error!");
     end if;
-    return MathResult.Ok(a / b);
+    return MathOutcome.Success(a div b);
 end SafeDivide;
 
 program Main;
 var
-    res: MathResult;
+    res: MathOutcome;
 begin
     res := SafeDivide(100, 4);
     match res do
-        MathResult.Ok(let val):
+        case MathOutcome.Success(let val):
             PrintLn("Division succeeded: " + IntToStr(val));
-        MathResult.Err(let msg):
+        case MathOutcome.Failure(let msg):
             PrintLn("Operation failed: " + msg);
     end match;
 
     res := SafeDivide(100, 0);
     match res do
-        MathResult.Ok(let val):
+        case MathOutcome.Success(let val):
             PrintLn("Division succeeded: " + IntToStr(val));
-        MathResult.Err(let msg):
+        case MathOutcome.Failure(let msg):
             PrintLn("Handled gracefully: " + msg);
     end match;
 end result_demo.

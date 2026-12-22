@@ -496,6 +496,7 @@ delsafec emit <pascal | c | wasm | runtime> [file.dels] [options]
 ### `emit` Options:
 - `--unit`: Emits a modular compilation unit — a **Free Pascal Unit** (`.pas`: `unit ...; interface ... implementation ... end.`) for Pascal targets, or a **paired C99 header + source** (`.h` + `.c`) when combined with `emit c --freestanding`.
 - `--freestanding`: Enables bare-metal / no-RTL compilation and unit emission (also configurable via `"profile": "freestanding"` in `delsafe.json`; override with `--hosted` or `--no-freestanding`).
+- `--emit-sections-asm`: When used with `emit pascal --unit --freestanding`, emits a companion `<module>_sections.s` ELF/GAS assembly file honoring `@section("...")` and `>16`-byte `@align(...)` on uninitialized global buffers via `external name` (eliminating FPC 3.2.2's 16-byte `.bss` alignment cap and warning).
 - `--hosted` / `--no-freestanding`: Forces hosted OS/RTL compilation even if `delsafe.json` sets `"profile": "freestanding"`.
 - `--shared-runtime`: Generates and uses a shared `uDelSafeRuntime.pas` unit alongside `--unit` emissions (recommended for multi-unit BlaiseVue projects; can also be generated directly via `delsafec emit runtime`).
 - `--manifest`: Emits a `.wasm.json` export manifest alongside `.wasm` output.
