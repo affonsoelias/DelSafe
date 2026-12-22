@@ -7,7 +7,7 @@ class Delsafe < Formula
   on_macos do
     if Hardware::CPU.arm?
       url "https://github.com/affonsoelias/delsafe/releases/download/v0.7.0/delsafe-v0.7.0-macos-aarch64.tar.gz"
-      sha256 "REPLACE_WITH_MACOS_AARCH64_SHA256"
+      sha256 "06696523cc3caaedd55b31b267eb936639e2175726dd52913b1a1bd25e505167"
     else
       url "https://github.com/affonsoelias/delsafe/releases/download/v0.7.0/delsafe-v0.7.0-macos-x86_64.tar.gz"
       sha256 "REPLACE_WITH_MACOS_X86_64_SHA256"
@@ -17,7 +17,7 @@ class Delsafe < Formula
   on_linux do
     if Hardware::CPU.intel?
       url "https://github.com/affonsoelias/delsafe/releases/download/v0.7.0/delsafe-v0.7.0-linux-x86_64.tar.gz"
-      sha256 "REPLACE_WITH_LINUX_X86_64_SHA256"
+      sha256 "e79257aff4f62f3c1a1ec5ad84f3154ea1f6f4eb047a8f502c68675a2313ab30"
     end
   end
 

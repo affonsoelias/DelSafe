@@ -34,6 +34,9 @@ procedure RunDelSafeLSP;
 
 implementation
 
+uses
+  uDelSafeConfig;
+
 type
   TDocumentRecord = record
     URI: string;
@@ -462,8 +465,7 @@ begin
   end;
 
   // 2. Compiler std/ folder (bin/../std)
-  ExeDir := ExtractFilePath(ParamStr(0));
-  StdDir := ExpandFileName(ExeDir + '..' + PathDelim + 'std');
+  StdDir := GetCompilerStdDir;
   Result := TryDirVariants(StdDir, True);
   if Result <> '' then Exit;
 

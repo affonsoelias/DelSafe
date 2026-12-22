@@ -171,6 +171,8 @@ type
     function IsVarModifiedInTry(const AVarName: string; Nodes: TASTNodeList; InTry: Boolean = False): Boolean;
     function IsMutBorrowParam(const AName: string): Boolean;
     function FindFunction(const AName: string): TASTFunction;
+    function IsCCollidingFuncName(const AName: string): Boolean;
+    function CFuncName(Func: TASTFunction): string;
     function EscapeCString(const S: string): string;
     function EscapeCChar(const S: string): string;
     function GetExprTypeName(Expr: TASTExpr): string;
@@ -2859,16 +2861,16 @@ begin
         CallArgs := CallArgs + P.Name;
     end;
     if ForwardOnly then
-      Emit(Format('static %s __delsafe_thunk_%s(%s);', [CRet, Func.Name, ParamDecls]))
+      Emit(Format('static %s __delsafe_thunk_%s(%s);', [CRet, CFuncName(Func), ParamDecls]))
     else
     begin
-      Emit(Format('static %s __delsafe_thunk_%s(%s) {', [CRet, Func.Name, ParamDecls]));
+      Emit(Format('static %s __delsafe_thunk_%s(%s) {', [CRet, CFuncName(Func), ParamDecls]));
       IncIndent;
       Emit('(void)_env;');
       if IsVoid then
-        Emit(Format('%s(%s);', [Func.Name, CallArgs]))
+        Emit(Format('%s(%s);', [CFuncName(Func), CallArgs]))
       else
-        Emit(Format('return %s(%s);', [Func.Name, CallArgs]));
+        Emit(Format('return %s(%s);', [CFuncName(Func), CallArgs]));
       DecIndent;
       Emit('}');
       Emit('');
@@ -3244,6 +3246,64 @@ begin
     for I := 0 to FModule.Functions.Count - 1 do
       if SameText(TASTFunction(FModule.Functions[I]).Name, AName) then
         Exit(TASTFunction(FModule.Functions[I]));
+end;
+
+function TDelSafeEmitterC.IsCCollidingFuncName(const AName: string): Boolean;
+const
+  Win32CollidingNames: array[0..95] of string = (
+    'Sleep', 'SleepEx', 'Yield', 'GetFileSize', 'GetFileSizeEx',
+    'MoveFile', 'MoveFileEx', 'DeleteFile', 'CopyFile', 'CreateFile',
+    'ReadFile', 'WriteFile', 'CreateDirectory', 'RemoveDirectory',
+    'GetCurrentDirectory', 'SetCurrentDirectory', 'GetTempPath',
+    'GetTempFileName', 'GetFullPathName', 'GetFileAttributes',
+    'SetFileAttributes', 'GetFileType', 'FlushFileBuffers',
+    'SetFilePointer', 'SetEndOfFile', 'LockFile', 'UnlockFile',
+    'FindFirstFile', 'FindNextFile', 'FindClose', 'CloseHandle',
+    'CreatePipe', 'CreateProcess', 'ExitProcess', 'TerminateProcess',
+    'GetExitCodeProcess', 'GetCurrentProcess', 'GetCurrentProcessId',
+    'CreateThread', 'TerminateThread', 'ResumeThread', 'SuspendThread',
+    'GetCurrentThread', 'GetCurrentThreadId', 'SwitchToThread',
+    'WaitForSingleObject', 'WaitForMultipleObjects', 'CreateMutex',
+    'OpenMutex', 'CreateEvent', 'OpenEvent', 'SetEvent', 'ResetEvent',
+    'CreateSemaphore', 'GetEnvironmentVariable', 'SetEnvironmentVariable',
+    'ExpandEnvironmentStrings', 'GetTickCount', 'GetTickCount64',
+    'QueryPerformanceCounter', 'QueryPerformanceFrequency',
+    'GetSystemTime', 'GetLocalTime', 'GetSystemInfo', 'GetLastError',
+    'SetLastError', 'GetStdHandle', 'SetStdHandle', 'GetModuleHandle',
+    'GetModuleFileName', 'LoadLibrary', 'FreeLibrary', 'GetProcAddress',
+    'FormatMessage', 'OutputDebugString', 'GetCommandLine',
+    'GetComputerName', 'GetUserName', 'VirtualAlloc', 'VirtualFree',
+    'HeapAlloc', 'HeapFree', 'GetProcessHeap', 'GlobalAlloc',
+    'GlobalFree', 'LocalAlloc', 'LocalFree', 'Beep', 'SendMessage',
+    'PostMessage', 'GetMessage', 'PeekMessage', 'DispatchMessage',
+    'LoadImage', 'PlaySound', 'GetObject'
+  );
+  ExtraNames: array[0..6] of string = (
+    'CompareString', 'SearchPath', 'GetShortPathName', 'GetLongPathName',
+    'GetStartupInfo', 'SetTimer', 'KillTimer'
+  );
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := Low(Win32CollidingNames) to High(Win32CollidingNames) do
+    if AName = Win32CollidingNames[I] then
+      Exit(True);
+  for I := Low(ExtraNames) to High(ExtraNames) do
+    if AName = ExtraNames[I] then
+      Exit(True);
+end;
+
+function TDelSafeEmitterC.CFuncName(Func: TASTFunction): string;
+begin
+  if Func = nil then Exit('');
+  if Func.IsExtern or Func.IsExport or (Func.LinkName <> '') or
+     SameText(Func.Name, 'main') or SameText(Func.Name, 'DelSafePanic') then
+    Exit(Func.Name);
+  if IsCCollidingFuncName(Func.Name) then
+    Result := 'ds_' + Func.Name
+  else
+    Result := Func.Name;
 end;
 
 function TDelSafeEmitterC.EscapeCString(const S: string): string;
@@ -4515,15 +4575,20 @@ begin
       Result := '(*' + Id.Name + ')'
     else if Id.IsFnValueRef and (Id.ResolvedFnType <> '') then
     begin
+      FuncDecl := FindFunction(Id.Name);
+      if Assigned(FuncDecl) then
+        CalleeName := CFuncName(FuncDecl)
+      else
+        CalleeName := Id.Name;
       if Pos('cfn(', Id.ResolvedFnType) = 1 then
       begin
         RegisterCFnType(Id.ResolvedFnType);
-        Result := Id.Name;
+        Result := CalleeName;
       end
       else
       begin
         RegisterThunkFunc(Id.Name);
-        Result := Format('((DelSafeFn_%s){ __delsafe_thunk_%s, NULL })', [RegisterFnType(Id.ResolvedFnType), Id.Name]);
+        Result := Format('((DelSafeFn_%s){ __delsafe_thunk_%s, NULL })', [RegisterFnType(Id.ResolvedFnType), CalleeName]);
       end;
     end
     else if FindEnumVariantUnqualified(Id.Name, Enm, VarN) then
@@ -4542,7 +4607,13 @@ begin
   begin
     Acc := TASTMemberAccessExpr(Expr);
     if (Acc.Target is TASTIdentifierExpr) and IsModulePrefixName(TASTIdentifierExpr(Acc.Target).Name) then
-      Exit(Acc.Member);
+    begin
+      FuncDecl := FindFunction(Acc.Member);
+      if Assigned(FuncDecl) then
+        Exit(CFuncName(FuncDecl))
+      else
+        Exit(Acc.Member);
+    end;
     TargetStr := EmitExpr(Acc.Target);
     TargetT := ResolveAliasType(GetExprTypeName(Acc.Target));
     if (Acc.Target is TASTIdentifierExpr) and IsEnumName(TASTIdentifierExpr(Acc.Target).Name) then
@@ -4837,13 +4908,14 @@ begin
     begin
       if (Un.Expr is TASTIdentifierExpr) and Assigned(FindFunction(TASTIdentifierExpr(Un.Expr).Name)) then
       begin
+        FuncDecl := FindFunction(TASTIdentifierExpr(Un.Expr).Name);
         if Pos('cfn(', ResolveAliasType(TASTIdentifierExpr(Un.Expr).ResolvedFnType)) = 1 then
         begin
           RegisterCFnType(ResolveAliasType(TASTIdentifierExpr(Un.Expr).ResolvedFnType));
-          Result := '(&' + TASTIdentifierExpr(Un.Expr).Name + ')';
+          Result := '(&' + CFuncName(FuncDecl) + ')';
         end
         else
-          Result := '((void*)&' + TASTIdentifierExpr(Un.Expr).Name + ')';
+          Result := '((void*)&' + CFuncName(FuncDecl) + ')';
       end
       else
         Result := '(&(' + EmitExpr(Un.Expr) + '))';
@@ -6389,7 +6461,7 @@ begin
     // Constructor or normal call
     FuncDecl := FindFunction(Call.Callee);
     if Assigned(FuncDecl) then
-      CalleeName := FuncDecl.Name
+      CalleeName := CFuncName(FuncDecl)
     else
       CalleeName := Call.Callee;
 
@@ -8375,11 +8447,11 @@ begin
 
   EmitLineDirective(Func.Line, Func.SourceModule);
   if Func.IsAsync then
-    Emit(Format('%s%s %s%s(%s) {', [ExportPrefix, EmitTypeRef('Task<' + Func.ReturnType + '>'), ModStr, Func.Name, ParamListStr]))
+    Emit(Format('%s%s %s%s(%s) {', [ExportPrefix, EmitTypeRef('Task<' + Func.ReturnType + '>'), ModStr, CFuncName(Func), ParamListStr]))
   else if (Func.ReturnType = 'Void') or (Func.ReturnType = '') then
-    Emit(Format('%svoid %s%s(%s) {', [ExportPrefix, ModStr, Func.Name, ParamListStr]))
+    Emit(Format('%svoid %s%s(%s) {', [ExportPrefix, ModStr, CFuncName(Func), ParamListStr]))
   else
-    Emit(Format('%s%s %s%s(%s) {', [ExportPrefix, EmitTypeRef(Func.ReturnType), ModStr, Func.Name, ParamListStr]));
+    Emit(Format('%s%s %s%s(%s) {', [ExportPrefix, EmitTypeRef(Func.ReturnType), ModStr, CFuncName(Func), ParamListStr]));
   IncIndent;
 
   if Func.IsNaked then
@@ -8854,9 +8926,9 @@ begin
         else
           CallConvStr := '';
         if (Func.ReturnType = 'Void') or (Func.ReturnType = '') then
-          ModStr := Format('%svoid %s%s(%s)', [ExportPrefix, CallConvStr, Func.Name, ParamListStr])
+          ModStr := Format('%svoid %s%s(%s)', [ExportPrefix, CallConvStr, CFuncName(Func), ParamListStr])
         else
-          ModStr := Format('%s%s %s%s(%s)', [ExportPrefix, EmitTypeRef(Func.ReturnType), CallConvStr, Func.Name, ParamListStr]);
+          ModStr := Format('%s%s %s%s(%s)', [ExportPrefix, EmitTypeRef(Func.ReturnType), CallConvStr, CFuncName(Func), ParamListStr]);
         if Func.LinkName <> '' then
         begin
           Emit('#ifdef __APPLE__');
@@ -9088,11 +9160,11 @@ begin
       else
         CallConvStr := '';
       if Func.IsAsync then
-        ModStr := Format('%s%s %s%s(%s)', [ExportPrefix, EmitTypeRef('Task<' + Func.ReturnType + '>'), CallConvStr, Func.Name, ParamListStr])
+        ModStr := Format('%s%s %s%s(%s)', [ExportPrefix, EmitTypeRef('Task<' + Func.ReturnType + '>'), CallConvStr, CFuncName(Func), ParamListStr])
       else if (Func.ReturnType = 'Void') or (Func.ReturnType = '') then
-        ModStr := Format('%svoid %s%s(%s)', [ExportPrefix, CallConvStr, Func.Name, ParamListStr])
+        ModStr := Format('%svoid %s%s(%s)', [ExportPrefix, CallConvStr, CFuncName(Func), ParamListStr])
       else
-        ModStr := Format('%s%s %s%s(%s)', [ExportPrefix, EmitTypeRef(Func.ReturnType), CallConvStr, Func.Name, ParamListStr]);
+        ModStr := Format('%s%s %s%s(%s)', [ExportPrefix, EmitTypeRef(Func.ReturnType), CallConvStr, CFuncName(Func), ParamListStr]);
       if Func.LinkName <> '' then
         FuncProtos[I] := Format('#ifdef __APPLE__'#10'%s __asm__("_%s");'#10'#else'#10'%s __asm__("%s");'#10'#endif', [ModStr, Func.LinkName, ModStr, Func.LinkName])
       else
@@ -9172,7 +9244,7 @@ begin
       begin
         Func := TASTFunction(AModule.Functions[I]);
         if (not FuncUsed[I]) and ((FuncBodies[I] <> '') or (FuncProtos[I] <> '')) and
-           (Pos(Func.Name, ReachText) > 0) then
+           (Pos(CFuncName(Func), ReachText) > 0) then
         begin
           FuncUsed[I] := True;
           ReachText := ReachText + #10 + FuncProtos[I] + #10 + FuncBodies[I];

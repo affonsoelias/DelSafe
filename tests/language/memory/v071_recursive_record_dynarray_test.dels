@@ -1,0 +1,85 @@
+module v071_recursive_record_dynarray_test;
+
+type
+    RespValue = record
+        kind: Int32;
+        label: String;
+        items: array of RespValue;
+    end record;
+
+    TreeNode = enum
+        Leaf(val: Int32),
+        Branch(children: array of TreeNode)
+    end enum;
+
+function CountRespNodes(borrow v: RespValue) return Int32 is
+var
+    total: Int32;
+    i: Int32;
+begin
+    total := 1;
+    i := 0;
+    while i < Length(v.items) do
+        total := total + CountRespNodes(borrow v.items[i]);
+        i := i + 1;
+    end while;
+    return total;
+end CountRespNodes;
+
+function GetChildrenCopy(borrow v: RespValue) return array of RespValue is
+begin
+    return v.items;
+end GetChildrenCopy;
+
+procedure AppendChild(mut borrow parent: RespValue; take child: RespValue) is
+begin
+    Push(parent.items, child);
+end AppendChild;
+
+function SumTree(borrow node: TreeNode) return Int32 is
+var
+    total: Int32;
+    i: Int32;
+begin
+    match node do
+        case TreeNode.Leaf(let v):
+            return v;
+        case TreeNode.Branch(let kids):
+            total := 0;
+            i := 0;
+            while i < Length(kids) do
+                total := total + SumTree(borrow kids[i]);
+                i := i + 1;
+            end while;
+            return total;
+    end match;
+end SumTree;
+
+program Main;
+var
+    root: RespValue;
+    mid: RespValue;
+    leaf: RespValue;
+    copied: array of RespValue;
+    t: TreeNode;
+    innerSub: array of TreeNode;
+    sub: array of TreeNode;
+begin
+    leaf := RespValue(3, "leaf", []);
+    mid := RespValue(2, "mid", []);
+    AppendChild(mut borrow mid, take leaf);
+
+    root := RespValue(1, "root", []);
+    AppendChild(mut borrow root, take mid);
+
+    copied := GetChildrenCopy(borrow root);
+    Assert(Length(copied) = 1);
+    Assert(CountRespNodes(borrow root) = 3);
+
+    innerSub := [TreeNode.Leaf(12)];
+    sub := [TreeNode.Leaf(10), TreeNode.Leaf(20), TreeNode.Branch(innerSub)];
+    t := TreeNode.Branch(sub);
+    Assert(SumTree(borrow t) = 42);
+
+    PrintLn("V071_REC_DYNARRAY_OK");
+end v071_recursive_record_dynarray_test.

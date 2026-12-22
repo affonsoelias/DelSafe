@@ -86,6 +86,9 @@ procedure InvalidateBuildCache(const BaseDir, SourceFile, TargetBackend: string)
 
 implementation
 
+uses
+  uDelSafeConfig;
+
 const
   K256: array[0..63] of Cardinal = (
     $428a2f98, $71374491, $b5c0fbcf, $e9b5dba5, $3956c25b, $59f111f1, $923f82a4, $ab1c5ed5,
@@ -301,7 +304,7 @@ var
   AgeVal: LongInt;
   Sz: Int64;
 begin
-  ExePath := ParamStr(0);
+  ExePath := GetCompilerExecutablePath;
   AgeVal := FileAge(ExePath);
   Sz := GetFileSizeFast(ExePath);
   Result := DELSAFE_COMPILER_VERSION + ':' + IntToStr(AgeVal) + ':' + IntToStr(Sz);

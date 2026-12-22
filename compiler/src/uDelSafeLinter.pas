@@ -96,6 +96,9 @@ type
 
 implementation
 
+uses
+  uDelSafeConfig;
+
 { TDelSafeLinter }
 
 class function TDelSafeLinter.AddIssue(var Res: TLintResult; const ARuleId, ARuleCode, AMessage, AFileName: string;
@@ -464,7 +467,9 @@ begin
   end;
 
   // 4. Built-in stdlib directories relative to compiler executable
-  ExeDir := ExtractFileDir(ExpandFileName(ParamStr(0)));
+  Result := TryDir(GetCompilerStdDir, Rel, RelLower, RelSnake, ShortName, ShortLower, ShortSnake);
+  if Result <> '' then Exit;
+  ExeDir := ExtractFileDir(GetCompilerExecutablePath);
   CleanBase := ExcludeTrailingPathDelimiter(ExeDir);
   Result := TryDir(CleanBase + PathDelim + '..' + PathDelim + 'std', Rel, RelLower, RelSnake, ShortName, ShortLower, ShortSnake);
   if Result <> '' then Exit;

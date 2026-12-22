@@ -911,8 +911,7 @@ Begin
   If FileExists(Candidate) Then Exit(Candidate);
 
   // 3. std/ subfolder relative to compiler (bin/../std)
-  ExeDir := ExtractFilePath(ParamStr(0));
-  StdDir := ExpandFileName(ExeDir + '..' + PathDelim + 'std');
+  StdDir := GetCompilerStdDir;
   Candidate := StdDir + PathDelim + CleanRelPath + '.dels';
   If FileExists(Candidate) Then Exit(Candidate);
   Candidate := StdDir + PathDelim + CleanRelPathLower + '.dels';
@@ -6702,7 +6701,7 @@ Var
         End;
         ChildArgs.Add(ForwardArgs[K]);
       End;
-      Result := RunChildProcessInheritStdIO(ParamStr(0), ChildArgs);
+      Result := RunChildProcessInheritStdIO(GetCompilerExecutablePath, ChildArgs);
       If Result = 0 Then
       Begin
         Result := RunChildProcessInheritStdIO(TmpExe, EmptyArgs);
@@ -6717,7 +6716,7 @@ Var
       ChildArgs.Add(WatchMode);
       For K := 0 To ForwardArgs.Count - 1 Do
         ChildArgs.Add(ForwardArgs[K]);
-      Result := RunChildProcessInheritStdIO(ParamStr(0), ChildArgs);
+      Result := RunChildProcessInheritStdIO(GetCompilerExecutablePath, ChildArgs);
     End;
 
     DateTimeToString(PassTime, 'hh:nn:ss', Now);

@@ -514,10 +514,7 @@ end;
 
 class function TDelSafeUpgrade.GetCurrentExePath: string;
 begin
-  Result := ParamStr(0);
-  if not FileExists(Result) then
-    Result := GetCurrentDir + PathDelim + ExtractFileName(ParamStr(0));
-  Result := ExpandFileName(Result);
+  Result := GetCompilerExecutablePath;
 end;
 
 class function TDelSafeUpgrade.FindGitRoot: string;

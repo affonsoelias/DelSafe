@@ -16,7 +16,7 @@ interface
 
 uses
   SysUtils, Classes, Process, Math, fpjson, jsonparser,
-  uDelSafeAST, uDelSafeParser, uDelSafeLexer, uDelSafeProject, uDelSafeToolchain
+  uDelSafeAST, uDelSafeParser, uDelSafeLexer, uDelSafeProject, uDelSafeToolchain, uDelSafeConfig
   {$IFDEF MSWINDOWS}
   , Windows
   {$ENDIF}
@@ -476,7 +476,7 @@ begin
       BackendsCount := 1;
     end;
 
-    CompilerExe := ParamStr(0);
+    CompilerExe := GetCompilerExecutablePath;
     Suite := TBenchmarkSuite.Create;
     try
       for I := 0 to BenchFiles.Count - 1 do

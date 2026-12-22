@@ -262,6 +262,8 @@ Type
                                    out IsWildcardArm: Boolean);
 
       Function EmitTypeRef(Const AType: String): string;
+      Function IsSelfRefDynArrayType(Const TypeName, OwnerName: String): Boolean;
+      Function EmitSelfAwareFieldType(Const TypeName, OwnerName: String): string;
       Function EmitExpr(Expr: TASTExpr): string;
       Procedure EmitStmt(Stmt: TASTStmt);
       Procedure EmitRecordType(Rec: TASTRecordDecl);
@@ -8386,6 +8388,37 @@ Begin
     Emit('{$POP}');
 End;
 
+Function TDelSafeEmitterPascal.IsSelfRefDynArrayType(Const TypeName, OwnerName: String): Boolean;
+Var
+  Cur: String;
+  SawArrayOf: Boolean;
+Begin
+  Cur := Trim(TypeName);
+  SawArrayOf := False;
+  While Pos('array of ', LowerCase(Cur)) = 1 Do
+  Begin
+    SawArrayOf := True;
+    Cur := Trim(Copy(Cur, 10, Length(Cur)));
+  End;
+  Result := SawArrayOf And SameText(Cur, OwnerName);
+End;
+
+Function TDelSafeEmitterPascal.EmitSelfAwareFieldType(Const TypeName, OwnerName: String): string;
+Var
+  Cur, Prefix: String;
+Begin
+  If Not IsSelfRefDynArrayType(TypeName, OwnerName) Then
+    Exit(EmitTypeRef(TypeName));
+  Cur := Trim(TypeName);
+  Prefix := '';
+  While Pos('array of ', LowerCase(Cur)) = 1 Do
+  Begin
+    Prefix := Prefix + 'array of ';
+    Cur := Trim(Copy(Cur, 10, Length(Cur)));
+  End;
+  Result := Prefix + 'T' + OwnerName;
+End;
+
 Procedure TDelSafeEmitterPascal.EmitRecordType(Rec: TASTRecordDecl);
 
 Var 
@@ -8411,7 +8444,7 @@ Begin
       For I := 0 To Rec.Fields.Count - 1 Do
         Begin
           Field := TASTRecordField(Rec.Fields[I]);
-          Emit(Format('%d: (%s: %s);', [I, EscapePasIdent(Field.Name), EmitTypeRef(Field.TypeName)]));
+          Emit(Format('%d: (%s: %s);', [I, EscapePasIdent(Field.Name), EmitSelfAwareFieldType(Field.TypeName, Rec.Name)]));
         End;
       DecIndent;
     End
@@ -8432,7 +8465,7 @@ Begin
               End;
           End
         Else
-          Emit(Format('%s: %s;', [EscapePasIdent(Field.Name), EmitTypeRef(Field.TypeName)]));
+          Emit(Format('%s: %s;', [EscapePasIdent(Field.Name), EmitSelfAwareFieldType(Field.TypeName, Rec.Name)]));
       End;
   DecIndent;
   Emit('end;');
@@ -8516,8 +8549,8 @@ Begin
           For J := 0 To V.Fields.Count - 1 Do
             Begin
               F := TASTRecordField(V.Fields[J]);
-              Emit(Format('_v_%s_%s: %s;', [V.Name, F.Name, EmitTypeRef(F.
-                   TypeName)]));
+              Emit(Format('_v_%s_%s: %s;', [V.Name, F.Name, EmitSelfAwareFieldType(F.
+                   TypeName, Enm.Name)]));
             End;
         End;
       DecIndent;
@@ -11949,8 +11982,9 @@ Begin
           Rec := TASTRecordDecl(Node);
           AppendItem(0, I, UpperCase(Rec.Name));
           For J := 0 To Rec.Fields.Count - 1 Do
-            AddDepToList(ItemDeps[Count - 1], TASTRecordField(Rec.Fields[J]).
-            TypeName);
+            If Not IsSelfRefDynArrayType(TASTRecordField(Rec.Fields[J]).TypeName, Rec.Name) Then
+              AddDepToList(ItemDeps[Count - 1], TASTRecordField(Rec.Fields[J]).
+              TypeName);
         End
       Else If Node is TASTEnumDecl Then
              Begin
@@ -11961,8 +11995,9 @@ Begin
                    Begin
                      VarN := TASTEnumVariant(Enm.Variants[J]);
                      For K := 0 To VarN.Fields.Count - 1 Do
-                       AddDepToList(ItemDeps[Count - 1], TASTRecordField(VarN.
-                                    Fields[K]).TypeName);
+                       If Not IsSelfRefDynArrayType(TASTRecordField(VarN.Fields[K]).TypeName, Enm.Name) Then
+                         AddDepToList(ItemDeps[Count - 1], TASTRecordField(VarN.
+                                      Fields[K]).TypeName);
                    End;
              End
       Else If Node is TASTArrayDecl Then

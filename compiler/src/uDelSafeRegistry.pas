@@ -86,7 +86,7 @@ procedure HandlePkgSearch(const Query, OptRegistry: string);
 implementation
 
 uses
-  base64;
+  base64, uDelSafeConfig;
 
 { SemVer functions }
 
@@ -1331,7 +1331,7 @@ begin
 
     if not Opts.NoVerify then
     begin
-      SelfExe := ExpandFileName(ParamStr(0));
+      SelfExe := GetCompilerExecutablePath;
       WriteLn(Format('[GATE] Checking entry "%s" (--check-only)...', [PkgEntry]));
       Code := RunExeArgsInDir(SelfExe, [FullEntryPath, '--check-only'], CurDir, OutLog);
       if Code <> 0 then

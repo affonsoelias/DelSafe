@@ -1,0 +1,75 @@
+module v071_win32_c99_collision_test;
+
+import Time;
+import FS;
+import Net;
+
+type
+    HandleFn = function(fd: Int32) return Int32;
+
+function CloseHandle(fd: Int32) return Int32 is
+begin
+    return fd + 100;
+end CloseHandle;
+
+function ApplyHandle(f: HandleFn; fd: Int32) return Int32 is
+begin
+    return f(fd);
+end ApplyHandle;
+
+program Main;
+var
+    tmpDir: String;
+    pathA: String;
+    pathB: String;
+    sz: Int64;
+    moved: Bool;
+    removed: Bool;
+    dummySock: Int32;
+    wr: Result<Bool, FsError>;
+    hVal: Int32;
+    hFn: Int32;
+begin
+    // Exercise Net so <winsock2.h> + <windows.h> are included in C99 on Windows
+    dummySock := SocketCreate();
+    if dummySock >= 0 then
+        SocketClose(dummySock);
+    end if;
+
+    // Exercise Time.Sleep (collides with Win32 Sleep)
+    Time.Sleep(1);
+
+    // Exercise FS.GetFileSize and FS.MoveFile (collide with Win32 macros/APIs)
+    tmpDir := GetTempDir();
+    pathA := tmpDir + "/delsafe_v071_col_a.txt";
+    pathB := tmpDir + "/delsafe_v071_col_b.txt";
+    if FileExists(borrow pathA) then
+        FS.RemoveFile(borrow pathA);
+    end if;
+    if FileExists(borrow pathB) then
+        FS.RemoveFile(borrow pathB);
+    end if;
+
+    wr := FS.WriteText(borrow pathA, "hello-v071");
+    Assert(wr.is_ok);
+
+    sz := FS.GetFileSize(borrow pathA);
+    Assert(sz = 10);
+
+    moved := FS.MoveFile(borrow pathA, borrow pathB);
+    Assert(moved);
+    Assert(not FileExists(borrow pathA));
+    Assert(FileExists(borrow pathB));
+    Assert(FS.GetFileSize(borrow pathB) = 10);
+
+    removed := FS.RemoveFile(borrow pathB);
+    Assert(removed);
+
+    // Exercise user-defined Win32-colliding function both directly and via closure/thunk
+    hVal := CloseHandle(7);
+    Assert(hVal = 107);
+    hFn := ApplyHandle(CloseHandle, 8);
+    Assert(hFn = 108);
+
+    PrintLn("V071_WIN32_COLLISION_OK");
+end v071_win32_c99_collision_test.

@@ -119,6 +119,9 @@ procedure HandleDocCommand;
 
 implementation
 
+uses
+  uDelSafeConfig;
+
 { TDocModule }
 
 constructor TDocModule.Create;
@@ -1186,7 +1189,7 @@ begin
 
         Proc := TProcess.Create(nil);
         try
-          Proc.Executable := ParamStr(0); // Invoking delsafec
+          Proc.Executable := GetCompilerExecutablePath; // Invoking delsafec
           Proc.Parameters.Add(TestFile);
           if ModDoc.FilePath <> '' then
           begin

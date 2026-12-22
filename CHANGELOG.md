@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Cross-Platform Executable & `std/` Resolution (`uDelSafeConfig.pas`)**: Added `GetCompilerExecutablePath` (using `_NSGetExecutablePath` on macOS, `/proc/self/exe` on Linux, `realpath` for symlinks, and `PATH` lookup) and `GetCompilerStdDir` so invoking `delsafec` from `PATH` finds `std/` reliably across macOS, Linux, and Windows (fixing Zephyr CI on `macos-latest`).
+- **Win32 C99 Name Collisions (`uDelSafeEmitterC.pas`)**: Added `CFuncName` to automatically prefix non-`extern`, non-`export` DelSafe functions colliding with `<windows.h>` APIs/macros (such as `Time.Sleep`, `FS.GetFileSize`, `FS.MoveFile`, and `CloseHandle`) with `ds_` across declarations, headers, prototypes, thunks, function references, calls, and reachability pruning.
+- **Recursive `record` / Payload `enum` with `array of Self` in Free Pascal (`uDelSafeEmitterPascal.pas`)**: Emitted self-referential `array of T<Name>` field types inline and broke the `Type <-> TDelSafeDyn_<Type>` topological-sort cycle so recursive types compile cleanly on Free Pascal as well as C99.
+
+### Changed
+- **Packaging Checksums (`v0.7.0`)**: Updated WinGet (`packaging/winget/AffonsoElias.DelSafe.installer.yaml`) and Homebrew (`packaging/homebrew/delsafe.rb`) manifests with the published `v0.7.0` SHA-256 digests.
+
 ## [0.7.0] - 2026-12-21
 
 ### Added

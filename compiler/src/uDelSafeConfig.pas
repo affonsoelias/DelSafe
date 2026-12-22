@@ -56,8 +56,110 @@ function SetToolchainConfigKey(const FilePath, CanonKey, Value: string; out Erro
 function UnsetToolchainConfigKey(const FilePath, CanonKey: string; out ErrorMsg: string): Boolean;
 function ReadGlobalChannelSetting(out SourceLabel: string): string;
 function SetGlobalChannelSetting(const NewChannel: string; out ErrorMsg: string): Boolean;
+function GetCompilerExecutablePath: string;
+function GetCompilerStdDir: string;
 
 implementation
+
+{$IFDEF UNIX}
+uses
+  BaseUnix;
+
+function c_realpath(path: PAnsiChar; resolved_path: PAnsiChar): PAnsiChar; cdecl; external 'c' name 'realpath';
+{$IFDEF DARWIN}
+function _NSGetExecutablePath(buf: PAnsiChar; bufsize: PCardinal): LongInt; cdecl; external 'c' name '_NSGetExecutablePath';
+{$ENDIF}
+
+function ResolveRealPathUnix(const APath: string): string;
+var
+  Buf: array[0..4095] of AnsiChar;
+  Res: PAnsiChar;
+begin
+  Result := APath;
+  if APath = '' then Exit;
+  FillChar(Buf[0], SizeOf(Buf), 0);
+  Res := c_realpath(PAnsiChar(AnsiString(APath)), @Buf[0]);
+  if Res <> nil then
+    Result := string(StrPas(@Buf[0]));
+end;
+{$ENDIF}
+
+function GetCompilerExecutablePath: string;
+var
+  Raw, Found: string;
+  {$IFDEF DARWIN}
+  MacBuf: array[0..4095] of AnsiChar;
+  MacSize: Cardinal;
+  {$ENDIF}
+  {$IFDEF LINUX}
+  LinuxExe: string;
+  {$ENDIF}
+begin
+  {$IFDEF DARWIN}
+  FillChar(MacBuf[0], SizeOf(MacBuf), 0);
+  MacSize := SizeOf(MacBuf);
+  if _NSGetExecutablePath(@MacBuf[0], @MacSize) = 0 then
+  begin
+    Raw := string(StrPas(@MacBuf[0]));
+    if (Raw <> '') and FileExists(Raw) then
+      Exit(ResolveRealPathUnix(Raw));
+  end;
+  {$ENDIF}
+
+  {$IFDEF LINUX}
+  LinuxExe := fpReadLink('/proc/self/exe');
+  if (LinuxExe <> '') and FileExists(LinuxExe) then
+    Exit(ResolveRealPathUnix(LinuxExe));
+  {$ENDIF}
+
+  Raw := ParamStr(0);
+  if (Raw <> '') and (Pos(PathDelim, Raw) = 0) and (Pos('/', Raw) = 0) then
+  begin
+    Found := FileSearch(Raw, SysUtils.GetEnvironmentVariable('PATH'));
+    if Found <> '' then
+      Raw := Found;
+  end;
+
+  if (Raw <> '') and FileExists(Raw) then
+  begin
+    {$IFDEF UNIX}
+    Result := ResolveRealPathUnix(ExpandFileName(Raw));
+    {$ELSE}
+    Result := ExpandFileName(Raw);
+    {$ENDIF}
+  end
+  else
+    Result := ExpandFileName(ParamStr(0));
+end;
+
+function GetCompilerStdDir: string;
+var
+  EnvDir, ExeDir, Cand: string;
+begin
+  EnvDir := Trim(SysUtils.GetEnvironmentVariable('DELSAFE_STD_DIR'));
+  if (EnvDir <> '') and DirectoryExists(EnvDir) then
+    Exit(ExpandFileName(EnvDir));
+
+  ExeDir := ExtractFileDir(GetCompilerExecutablePath);
+
+  Cand := ExpandFileName(ExeDir + PathDelim + '..' + PathDelim + 'std');
+  if DirectoryExists(Cand) then
+    Exit(Cand);
+
+  Cand := ExpandFileName(ExeDir + PathDelim + 'std');
+  if DirectoryExists(Cand) then
+    Exit(Cand);
+
+  Cand := GetDelSafeConfigDir;
+  if Cand <> '' then
+  begin
+    Cand := ExpandFileName(Cand + PathDelim + 'std');
+    if DirectoryExists(Cand) then
+      Exit(Cand);
+  end;
+
+  Result := ExpandFileName(ExeDir + PathDelim + '..' + PathDelim + 'std');
+end;
 
 function GetUserHomeDir: string;
 begin

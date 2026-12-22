@@ -883,8 +883,11 @@ Published release: [`v0.7.0`](https://github.com/affonsoelias/DelSafe/releases/t
 
 > **Stability First**: Syntax and major compiler features are intentionally paused after `v0.7.0`. Real-world usage across **Kernel Safira** (bare-metal / Phase 90 features), **Zephyr** (`delsafec fix` migration & full test suite), and the VS Code extension (`1.1.0`) will drive fixes before pulling new features.
 
-- [ ] **Non-`export` `extern c` in `interface` + `implementation` (`E9999`)**: Fix false duplicate-symbol error when declaring `extern c` (without `export`) in a unit's `interface` and implementing it in `implementation`.
-- [ ] **Respect `paths.delsafe` in single-target CLI commands**: Ensure `delsafec check <file>`, `delsafec fix <dir>`, and `delsafec lint <file>` honor `paths.delsafe` from `delsafe.json`, matching project-mode `delsafec check`.
-- [ ] **Linter `L002` (`unused-import`) unqualified calls**: Recognize unqualified calls to imported module symbols so valid imports are not flagged as unused.
-- [ ] **Refresh package manager checksums for `v0.7.0`**: Replace `REPLACE_WITH_*_SHA256` placeholders in `packaging/winget/` and `packaging/homebrew/delsafe.rb` using the published `v0.7.0` `SHA256SUMS.txt`.
-- [ ] **Dogfooding fixes (`Kernel Safira`, `Zephyr`, VS Code `1.1.0`)**: Collect and address edge cases uncovered during real-world validation before starting **`v0.8.0`** (**Phase 87** lean `std/` & ecosystem additions, and **Phase 86.2** internal borrow provenance / LSP polish).
+- [x] **Non-`export` `extern c` in `interface` + `implementation` (`E9999`)**: Resolved in `v0.7.0` (`ff314d5`); regression-covered by `tests/freestanding/extern_c_unit_impl_test.dels`.
+- [x] **Respect `paths.delsafe` in single-target CLI commands**: Resolved in `v0.7.0` (`ff314d5`) via `ApplyNearestProjectContext` across `check`, `fix`, and `lint`.
+- [x] **Linter `L002` (`unused-import`) unqualified calls**: Resolved in `v0.7.0` (`ff314d5`) via imported symbol scanning in `uDelSafeLinter.pas`.
+- [x] **Refresh package manager checksums for `v0.7.0`**: Updated `packaging/winget/AffonsoElias.DelSafe.installer.yaml` and `packaging/homebrew/delsafe.rb` (`macos-aarch64`, `linux-x86_64`) from the published `v0.7.0` `SHA256SUMS.txt`.
+- [x] **Cross-platform executable & `std/` resolution (`GetCompilerExecutablePath` / `GetCompilerStdDir`)**: Fixed macOS/POSIX `ParamStr(0)` when invoked via `PATH` or symlinks (using `_NSGetExecutablePath`, `/proc/self/exe`, `realpath`, and `PATH` lookup in `uDelSafeConfig.pas`).
+- [x] **Win32 C99 symbol collision escaping (`CFuncName`)**: Automatically prefixes non-`extern`/non-`export` DelSafe routines colliding with `<windows.h>` APIs/macros (e.g., `Time.Sleep`, `FS.GetFileSize`, `FS.MoveFile`, `CloseHandle`) with `ds_` in `uDelSafeEmitterC.pas`.
+- [x] **Recursive `record` / payload `enum` with `array of Self` in Free Pascal**: Emit inline `array of T<Name>` inside self-referential declarations and break topological sort cycles in `uDelSafeEmitterPascal.pas`.
+- [ ] **Further dogfooding fixes (`Kernel Safira`, `Zephyr`, VS Code `1.1.0`)**: Collect and address any remaining edge cases uncovered during real-world validation before starting **`v0.8.0`** (**Phase 87** lean `std/` & ecosystem additions, and **Phase 86.2** internal borrow provenance / LSP polish).

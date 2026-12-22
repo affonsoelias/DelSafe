@@ -13,6 +13,6 @@ ReleaseDate: 2026-12-21
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/affonsoelias/delsafe/releases/download/v0.7.0/delsafe-v0.7.0-windows-x86_64.zip
-    InstallerSha256: REPLACE_WITH_RELEASE_ZIP_SHA256
+    InstallerSha256: 528316D338002E96E1897A115CC370E39C2257ED816DF7B6B30AF94812C7EB5B
 ManifestType: installer
 ManifestVersion: 1.6.0

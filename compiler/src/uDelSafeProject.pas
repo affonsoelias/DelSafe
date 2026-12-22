@@ -150,7 +150,7 @@ procedure HandleProjectClean();
 implementation
 
 uses
-  uDelSafeToolchain;
+  uDelSafeToolchain, uDelSafeConfig;
 
 function RunGitProcess(const Params: string; var OutputLog: string): Integer;
 var
@@ -265,7 +265,7 @@ var
   CurrentExe: string;
 begin
   if not DirectoryExists(DirPath) then Exit;
-  CurrentExe := ExpandFileName(ParamStr(0));
+  CurrentExe := GetCompilerExecutablePath;
   if FindFirst(DirPath + PathDelim + '*', faAnyFile, Info) = 0 then
   begin
     try
