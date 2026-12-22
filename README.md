@@ -12,7 +12,7 @@
 - **Production Systems & Web Standard Library (23 Modules)**: Ships portable paths (`std/path.dels`), environment helpers (`std/env.dels`), RFC 3986 URL/query parsing (`std/url.dels`), generic collection algorithms (`std/collections.dels` `Sort<T>`/`BinarySearch<T>`/`Reverse<T>`), deterministic `Xoshiro256**` PRNG (`std/random.dels`), binary buffers (`std/bytes.dels`), cryptography & OS CSPRNG (`std/crypto.dels` SHA-256/512, HMAC, PBKDF2, HS256 JWT), `std/datetime.dels`, strict RFC 3629 `std/utf8.dels`, `std/process.dels`, `std/cli.dels`, `std/log.dels`, `std/testing.dels`, portable shutdown hooks (`std/signal.dels`), `Result`/`Option`-based `std/fs`/`io`/`net` (with readiness polling `SocketPollReady`/`SocketPollFds`)/`json`/`math`, and an audited `libcurl` HTTPS client in `std/http.dels`.
 - **MSYS2 + `vcpkg` + Free Pascal Interop**: Native `pkg-config` / MSYS2 `pacman` and reproducible `vcpkg` (`--vcpkg`, `--manifest`, `--vcpkg-triplet`) integration with automatic DLL bundling, alongside `.lpk`/Boss package discovery, qualified `import pascal ... as Alias`, typed `extern pascal class`, installable `--lpk` package generation, and `--pascal-helpers` UFCS wrappers.
 - **Rust-Grade Diagnostics & Auto-Fix**: Multi-span snippets, `--explain <E0xxx>`, `delsafec fix <file|dir> [--dry-run]` (including `E0381`, `borrow`/`mut borrow`, all 23 `std/` auto-imports, and Phase 89 migrations), JSON diagnostics (`schema_version: "2.0"`), and LSP quick-fixes + Document Outline.
-- **Freestanding / Bare-Metal Ready**: `--freestanding` (or `"profile": "freestanding"` in `delsafe.json`) builds OS kernels and drivers without host libc/RTL to both Free Pascal units (`.pas`) and modular C99 units (`.h`/`.c` with `-masm=intel` inline assembly and `DelSafePanic` contracts), complete with declarative typed bitfields in `packed record` (exact FPC `bitpacked` / C99 `DELSAFE_BITPACKED` parity), `VolatileRead`/`VolatileWrite`, `@align`/`@section`, `@noreturn`/`@naked`, C-ABI function pointers (`E0960` guarded), `Span<T>`/`ReadOnlySpan<T>`, `AlignOf`/`OffsetOf`, `union`/`packed union`, bit-layout helpers, `errdefer`, and freestanding atomics/fences.
+- **Freestanding / Bare-Metal Ready**: `--freestanding` (or `"profile": "freestanding"` in `delsafe.json`) builds OS kernels and drivers without host libc/RTL to both Free Pascal units (`.pas`) and modular C99 units (`.h`/`.c` with `-masm=intel` inline assembly and `DelSafePanic` contracts), complete with declarative typed bitfields in `packed record` (exact FPC `bitpacked` / C99 `DELSAFE_BITPACKED` parity), `VolatileRead`/`VolatileWrite`, `@align`/`@section`, `@noreturn`/`@naked`, C-ABI function pointers (`E0960` guarded), `Span<T>`/`ReadOnlySpan<T>`, `AlignOf`/`OffsetOf`, `union`/`packed union`, bit-layout helpers, `errdefer`, and freestanding atomics/fences — proven in [Kernel Safira](https://github.com/affonsoelias/KernelSafira), a bootable x86_64 OS kernel compiled with both the Free Pascal and Clang C99 backends.
 - **Modern Metaprogramming**: Automatic code synthesis for `record` and `enum` types via `[derive(Debug, JSON, Clone, Equals)]`.
 - **Structured Concurrency**: Native lightweight coroutines with `async function`, `await`, and `Task<T>`.
 - **Native OS Sockets & HTTP**: Kernel-level socket abstractions with zero-copy request handling (`std/net.dels`).
@@ -159,9 +159,19 @@ end hello.
 
 ---
 
-## Architecture: Zephyr Backend for BlaiseVue
+## Real-World Showcase
 
-DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the BlaiseVue framework:
+### Kernel Safira — Bare-Metal x86_64 OS Kernel
+
+**[Kernel Safira](https://github.com/affonsoelias/KernelSafira)** is a bootable x86_64 operating system kernel written in DelSafe with `--freestanding`, demonstrating how the same high-clarity, safety-checked codebase compiles and boots in QEMU with zero host libc on both the **Free Pascal** and **Clang C99** backends:
+
+- Multiboot loader, IDT/IRQ/PIT interrupts, and serial/keyboard drivers.
+- Physical & 4 KB virtual memory managers built with `packed` bitfields and `union` page tables.
+- Preemptive multitasking, VFS + InitRD TarFS, and an interactive shell using zero-copy `Span<T>`.
+
+### Zephyr — Native Backend Engine for BlaiseVue
+
+DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the [BlaiseVue](https://github.com/affonsoelias/BlaiseVue) framework:
 
 1. **Source Code**: Written in clean, expressive DelSafe code with zero-copy borrow checking.
 2. **Production Target**: Transpiles to C99 and compiles with GCC (`-O3 -flto -s`) for minimal RAM footprint and high request throughput.
@@ -243,6 +253,7 @@ DelSafe uses a streamlined single-branch workflow during pre-1.0 development:
 
 ## Ecosystem & Related Repositories
 
+- **[Kernel Safira (`affonsoelias/KernelSafira`)](https://github.com/affonsoelias/KernelSafira)** — Bootable freestanding x86_64 operating system kernel written in DelSafe and validated across both the Free Pascal and C99 backends.
 - **[DelSafe Ecosystem (`affonsoelias/delsafe-ecosystem`)](https://github.com/affonsoelias/delsafe-ecosystem)** — Official package registry (`registry/index.json`) and reference packages (`delsafe-sqlite`, `delsafe-jwt`, `delsafe-dotenv`) for DelSafe.
 - **[BlaiseVue (`affonsoelias/BlaiseVue`)](https://github.com/affonsoelias/BlaiseVue)** — Universal Object Pascal reactive framework powered by optional DelSafe interop and the native **Zephyr** backend.
 
