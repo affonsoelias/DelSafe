@@ -7762,7 +7762,7 @@ If (ParamCount >= 1) And (LowerCase(ParamStr(1)) = 'upgrade') Then
             WriteLn('  --binary, -b          Download and install the pre-built release (bin + std)');
             WriteLn('  --rollback, -r        Restore previous executable and stdlib backup (.bak)');
             WriteLn('  --dry-run, -d         Simulate all steps without modifying files');
-            WriteLn('  --version=<tag>       Install a specific version or tag (e.g., --version=v0.6.0)');
+            WriteLn('  --version=<tag>       Install a specific version or tag (e.g., --version=v0.7.0)');
             WriteLn('  --channel=<name>      Select release channel: stable or nightly (defaults to configured channel via "delsafec channel")');
             WriteLn('  --nightly             Shortcut for --channel=nightly');
             WriteLn('  --url=<url>           Custom release metadata JSON URL (supports file:/// for tests)');

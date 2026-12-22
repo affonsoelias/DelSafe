@@ -63,7 +63,7 @@ type
 
 // Official DelSafe toolchain version
 const
-  DELSAFE_COMPILER_VERSION = '0.6.0';
+  DELSAFE_COMPILER_VERSION = '0.7.0';
   DELSAFE_BUILD_DATE = {$I %DATE%};
   DELSAFE_BUILD_COMMIT = {$I %DELSAFE_GIT_HASH%};
 

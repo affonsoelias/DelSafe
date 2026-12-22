@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-21
+
 ### Added
 - **Systems & Bare-Metal Polish (Phase 90 — `90.1`–`90.4`)**:
   - **Build Metadata in `delsafec --version` (`90.1`):** Embedded compile-time build date (`{$I %DATE%}`) and git commit hash (`DELSAFE_GIT_HASH` via `build.ps1`/`build.sh`/`build.bat`) into `delsafec --version` output (`delsafec 0.6.0+<hash> (<date>, <os>-<arch>, channel: <ch>)`).

@@ -1,6 +1,6 @@
 # Created with DelSafe release tooling (wingetcreate-compatible v1.6.0)
 PackageIdentifier: AffonsoElias.DelSafe
-PackageVersion: 0.6.0
+PackageVersion: 0.7.0
 PackageLocale: en-US
 Publisher: Affonso Elias
 PublisherUrl: https://github.com/affonsoelias/DelSafe

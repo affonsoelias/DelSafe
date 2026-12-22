@@ -1,6 +1,6 @@
 # Created with DelSafe release tooling (wingetcreate-compatible v1.6.0)
 PackageIdentifier: AffonsoElias.DelSafe
-PackageVersion: 0.6.0
+PackageVersion: 0.7.0
 InstallerLocale: en-US
 InstallerType: zip
 NestedInstallerType: portable
@@ -9,10 +9,10 @@ NestedInstallerFiles:
     PortableCommandAlias: delsafec
 Commands:
   - delsafec
-ReleaseDate: 2026-12-14
+ReleaseDate: 2026-12-21
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/affonsoelias/delsafe/releases/download/v0.6.0/delsafe-v0.6.0-windows-x86_64.zip
+    InstallerUrl: https://github.com/affonsoelias/delsafe/releases/download/v0.7.0/delsafe-v0.7.0-windows-x86_64.zip
     InstallerSha256: REPLACE_WITH_RELEASE_ZIP_SHA256
 ManifestType: installer
 ManifestVersion: 1.6.0
