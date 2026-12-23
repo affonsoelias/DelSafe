@@ -114,7 +114,7 @@ Begin
   WriteLn('');
   WriteLn('Project and Package Management Commands:');
   WriteLn(
-      '  new [name | .] [--lib]  Create a new application or reusable library unit (--author, --license, --repo)'
+      '  new [name | .] [--lib] [--clean]  Create a new app or library (--clean for minimal layout, --author, --license, --repo)'
   );
   WriteLn(
       '  pkg <subcommand>  Package manager (add, add-sys, add-fpc, remove, update, publish, search, audit, list, clean)'
@@ -6896,7 +6896,7 @@ Var
   Arg: string;
   PkgName, OptPath, OptGit, OptVer, FilterName, SubFilter, SubCmd: string;
   OptRegistry, SearchTerm: string;
-  IsDryRun, TargetIsLib, OptionCompare, OptionJSON: Boolean;
+  IsDryRun, OptCleanTemplate, TargetIsLib, OptionCompare, OptionJSON: Boolean;
   BenchIters, ProfileRuns: Integer;
   TargetEntry, TargetOut, TargetBackend, TargetCC: string;
   EmitTargetPascal, EmitToStdout, HasTargetSpecified, EmitAsUnit, EmitSilent, EmitWatch: Boolean;
@@ -7274,13 +7274,14 @@ Begin
       End;
     End;
 
-  // 1. Check project commands: init / new [--lib] [--author=...] [--license=...] [--repo=...]
+  // 1. Check project commands: init / new [--lib] [--clean] [--author=...] [--license=...] [--repo=...]
   If (ParamCount >= 1) And ((LowerCase(ParamStr(1)) = 'init') Or (LowerCase(
      ParamStr(1)) = 'new')) Then
     Begin
       PrintBanner;
       PkgName := '';
       IsDryRun := False; // AsLibrary flag
+      OptCleanTemplate := False;
       OptPath := '';     // Author
       OptVer := '';      // License
       OptGit := '';      // Repo URL
@@ -7290,6 +7291,8 @@ Begin
         Arg := ParamStr(I);
         If (Arg = '--lib') Or (Arg = '--library') Then
           IsDryRun := True
+        Else If Arg = '--clean' Then
+          OptCleanTemplate := True
         Else If (Arg = '--author') And (I + 1 <= ParamCount) Then
         Begin Inc(I); OptPath := ParamStr(I); End
         Else If Pos('--author=', Arg) = 1 Then
@@ -7309,7 +7312,7 @@ Begin
         Inc(I);
       End;
       Try
-        HandleProjectInit(PkgName, IsDryRun, OptPath, OptVer, OptGit);
+        HandleProjectInit(PkgName, IsDryRun, OptPath, OptVer, OptGit, OptCleanTemplate);
         Halt(0);
       Except
         on E: Exception Do

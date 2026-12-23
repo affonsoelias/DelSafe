@@ -204,7 +204,7 @@ DelSafe powers **Zephyr** (`vendor/zephyr`), the native backend engine for the [
 | `delsafec channel [stable\|nightly]` | View or switch the active release channel (`~/.delsafe/config.json`) |
 | `delsafec config <set\|get\|unset\|list\|path>` | Configure global (`~/.delsafe/config.json`) or project (`delsafe.json`) toolchain paths (`--project`, `--force`) |
 | `delsafec upgrade` | Upgrade toolchain (`--check`, `--nightly`, `--from-source`, `--rollback`) |
-| `delsafec new <dir> [--lib]` | Scaffold a new application or structured library unit package (`--lib`, `--author`, `--license`, `--repo`) |
+| `delsafec new <dir> [--lib] [--clean]` | Scaffold a new application or library unit package (`--clean` for minimal layout, `--lib`, `--author`, `--license`, `--repo`) |
 | `delsafec pkg add <pkg>` | Install dependency from remote `delsafe-ecosystem` registry (`--registry=`), Git, or local path and lock `sha256` digest |
 | `delsafec pkg publish` | Validate (`delsafe.json`, Git tag, `--check-only`, `test --target=all`) and publish via `delsafe-ecosystem` PR or `--local` registry |
 | `delsafec pkg add-sys <lib>` | Resolve/install native C library (`pkg-config`, MSYS2 `pacman`, or `--vcpkg --manifest --vcpkg-triplet=<t>`) |

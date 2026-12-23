@@ -133,7 +133,7 @@ procedure RestoreProjectDependencies(const Config: TDelSafeProjectConfig; const 
 function CheckTransitiveSemVerConflicts(const Config: TDelSafeProjectConfig; Conflicts: TStrings): Boolean;
 procedure HandleProjectInit(const ProjectName: string; AsLibrary: Boolean = False;
                             const Author: string = ''; const LicenseName: string = '';
-                            const RepoUrl: string = '');
+                            const RepoUrl: string = ''; CleanTemplate: Boolean = False);
 procedure HandleProjectAdd(const PkgName: string; const OptPath, OptGit, OptVer: string;
                            const OptRegistry: string = '');
 procedure HandleProjectAddSys(const LibName: string; SkipInstall: Boolean = False;
@@ -1665,7 +1665,7 @@ end;
 
 procedure HandleProjectInit(const ProjectName: string; AsLibrary: Boolean = False;
                             const Author: string = ''; const LicenseName: string = '';
-                            const RepoUrl: string = '');
+                            const RepoUrl: string = ''; CleanTemplate: Boolean = False);
 var
   TargetDir, EffectiveName, FileBase, ModName, PkgManifestName, EffAuthor, EffLicense: string;
   SrcDir, TestsDir, BinDir: string;
@@ -1712,7 +1712,8 @@ begin
   BinDir := TargetDir + PathDelim + 'bin';
 
   ForceDirectories(SrcDir);
-  ForceDirectories(TestsDir);
+  if not CleanTemplate then
+    ForceDirectories(TestsDir);
   ForceDirectories(BinDir);
 
   // 1. Generate delsafe.json
@@ -1766,7 +1767,19 @@ begin
 
   // 2. Generate src/<FileBase>.dels (Library Unit vs. Program)
   MainFile := SrcDir + PathDelim + FileBase + '.dels';
-  if AsLibrary then
+  if AsLibrary and CleanTemplate then
+  begin
+    WriteStringToFile(MainFile,
+      'module ' + FileBase + ';' + LineEnding +
+      '' + LineEnding +
+      'interface' + LineEnding +
+      '' + LineEnding +
+      'implementation' + LineEnding +
+      '' + LineEnding +
+      'end ' + FileBase + '.' + LineEnding
+    );
+  end
+  else if AsLibrary then
   begin
     WriteStringToFile(MainFile,
       '/// Public DelSafe library module: ' + FileBase + LineEnding +
@@ -1774,22 +1787,32 @@ begin
       '' + LineEnding +
       'interface' + LineEnding +
       '' + LineEnding +
-      'pub function Add(a, b: Int32) return Int32;' + LineEnding +
-      'pub function Version() return String;' + LineEnding +
+      'function Add(a, b: Int32) return Int32;' + LineEnding +
+      'function Version() return String;' + LineEnding +
       '' + LineEnding +
       'implementation' + LineEnding +
       '' + LineEnding +
-      'pub function Add(a, b: Int32) return Int32 is' + LineEnding +
+      'function Add(a, b: Int32) return Int32 is' + LineEnding +
       'begin' + LineEnding +
       '    return a + b;' + LineEnding +
       'end Add;' + LineEnding +
       '' + LineEnding +
-      'pub function Version() return String is' + LineEnding +
+      'function Version() return String is' + LineEnding +
       'begin' + LineEnding +
       '    return "0.1.0";' + LineEnding +
       'end Version;' + LineEnding +
       '' + LineEnding +
       'end ' + FileBase + '.' + LineEnding
+    );
+  end
+  else if CleanTemplate then
+  begin
+    WriteStringToFile(MainFile,
+      'module ' + ModName + ';' + LineEnding +
+      '' + LineEnding +
+      'program Main;' + LineEnding +
+      'begin' + LineEnding +
+      'end ' + ModName + '.' + LineEnding
     );
   end
   else
@@ -1820,51 +1843,54 @@ begin
     );
   end;
 
-  // 3. Generate tests/<FileBase>_test.dels
-  TestFile := TestsDir + PathDelim + FileBase + '_test.dels';
-  if AsLibrary then
+  // 3. Generate tests/<FileBase>_test.dels (skipped in --clean mode)
+  if not CleanTemplate then
   begin
-    WriteStringToFile(TestFile,
-      'module ' + FileBase + '_test;' + LineEnding +
-      '' + LineEnding +
-      'import ' + FileBase + ';' + LineEnding +
-      '' + LineEnding +
-      'program Main;' + LineEnding +
-      'var' + LineEnding +
-      '    sum: Int32;' + LineEnding +
-      '    ver: String;' + LineEnding +
-      'begin' + LineEnding +
-      '    sum := Add(20, 22);' + LineEnding +
-      '    ver := Version();' + LineEnding +
-      '    Assert(sum = 42, "Expected Add(20, 22) = 42");' + LineEnding +
-      '    Assert(ver = "0.1.0", "Expected library version 0.1.0");' + LineEnding +
-      '    PrintLn("[PASS] ' + FileBase + ' library tests passed!");' + LineEnding +
-      'end ' + FileBase + '_test.' + LineEnding
-    );
-  end
-  else
-  begin
-    WriteStringToFile(TestFile,
-      'module ' + ModName + 'Test;' + LineEnding +
-      '' + LineEnding +
-      'import Math;' + LineEnding +
-      '' + LineEnding +
-      'program Main;' + LineEnding +
-      'var' + LineEnding +
-      '    res: Float64;' + LineEnding +
-      'begin' + LineEnding +
-      '    PrintLn("[TEST] Running test suite for ' + EffectiveName + '...");' + LineEnding +
-      '    res := Abs(borrow -50.0);' + LineEnding +
-      '    if res = 50.0 then' + LineEnding +
-      '        PrintLn("  [PASS] Abs test passed successfully!");' + LineEnding +
-      '    end if;' + LineEnding +
-      '    PrintLn("[SUCCESS] All tests passed!");' + LineEnding +
-      'end ' + ModName + 'Test.' + LineEnding
-    );
+    TestFile := TestsDir + PathDelim + FileBase + '_test.dels';
+    if AsLibrary then
+    begin
+      WriteStringToFile(TestFile,
+        'module ' + FileBase + '_test;' + LineEnding +
+        '' + LineEnding +
+        'import ' + FileBase + ';' + LineEnding +
+        '' + LineEnding +
+        'program Main;' + LineEnding +
+        'var' + LineEnding +
+        '    sum: Int32;' + LineEnding +
+        '    ver: String;' + LineEnding +
+        'begin' + LineEnding +
+        '    sum := Add(20, 22);' + LineEnding +
+        '    ver := Version();' + LineEnding +
+        '    Assert(sum = 42, "Expected Add(20, 22) = 42");' + LineEnding +
+        '    Assert(ver = "0.1.0", "Expected library version 0.1.0");' + LineEnding +
+        '    PrintLn("[PASS] ' + FileBase + ' library tests passed!");' + LineEnding +
+        'end ' + FileBase + '_test.' + LineEnding
+      );
+    end
+    else
+    begin
+      WriteStringToFile(TestFile,
+        'module ' + ModName + 'Test;' + LineEnding +
+        '' + LineEnding +
+        'import Math;' + LineEnding +
+        '' + LineEnding +
+        'program Main;' + LineEnding +
+        'var' + LineEnding +
+        '    res: Float64;' + LineEnding +
+        'begin' + LineEnding +
+        '    PrintLn("[TEST] Running test suite for ' + EffectiveName + '...");' + LineEnding +
+        '    res := Abs(borrow -50.0);' + LineEnding +
+        '    if res = 50.0 then' + LineEnding +
+        '        PrintLn("  [PASS] Abs test passed successfully!");' + LineEnding +
+        '    end if;' + LineEnding +
+        '    PrintLn("[SUCCESS] All tests passed!");' + LineEnding +
+        'end ' + ModName + 'Test.' + LineEnding
+      );
+    end;
   end;
 
-  // 4. Generate LICENSE (for library packages)
-  if AsLibrary then
+  // 4. Generate LICENSE (for non-clean library packages)
+  if AsLibrary and (not CleanTemplate) then
   begin
     LicenseFile := TargetDir + PathDelim + 'LICENSE';
     if not FileExists(LicenseFile) then
@@ -1907,65 +1933,68 @@ begin
   );
 
   // 5b. Generate .gitattributes (LF normalization for cross-OS checksums in libraries)
-  if AsLibrary then
+  if AsLibrary and (not CleanTemplate) then
   begin
     GitattributesFile := TargetDir + PathDelim + '.gitattributes';
     if not FileExists(GitattributesFile) then
       WriteStringToFile(GitattributesFile, '* text=auto eol=lf' + #10);
   end;
 
-  // 6. Generate README.md
-  ReadmeFile := TargetDir + PathDelim + 'README.md';
-  if AsLibrary then
+  // 6. Generate README.md (skipped in --clean mode)
+  if not CleanTemplate then
   begin
-    WriteStringToFile(ReadmeFile,
-      '# ' + FileBase + LineEnding +
-      '' + LineEnding +
-      'Reusable **DelSafe** library unit package.' + LineEnding +
-      '' + LineEnding +
-      '## Usage' + LineEnding +
-      '```delsafe' + LineEnding +
-      'import ' + FileBase + ';' + LineEnding +
-      '```' + LineEnding +
-      '' + LineEnding +
-      '## Testing' + LineEnding +
-      '```bash' + LineEnding +
-      'delsafec test --target=all' + LineEnding +
-      '```' + LineEnding
-    );
-  end
-  else
-  begin
-    WriteStringToFile(ReadmeFile,
-      '# ' + EffectiveName + LineEnding +
-      '' + LineEnding +
-      'Project built with the **DelSafe Programming Language**.' + LineEnding +
-      '' + LineEnding +
-      '## Project Structure' + LineEnding +
-      '- `delsafe.json`: Project configuration manifest.' + LineEnding +
-      '- `src/' + FileBase + '.dels`: Main application source code.' + LineEnding +
-      '- `tests/' + FileBase + '_test.dels`: Project unit tests.' + LineEnding +
-      '- `CHANGELOG.md`: Project release history.' + LineEnding +
-      '' + LineEnding +
-      '## Quick Commands' + LineEnding +
-      '- **Build the project:**' + LineEnding +
-      '  ```bash' + LineEnding +
-      '  delsafec build' + LineEnding +
-      '  ```' + LineEnding +
-      '- **Build and run immediately:**' + LineEnding +
-      '  ```bash' + LineEnding +
-      '  delsafec run' + LineEnding +
-      '  ```' + LineEnding +
-      '- **Build using the C99/GCC backend:**' + LineEnding +
-      '  ```bash' + LineEnding +
-      '  delsafec build --target=c' + LineEnding +
-      '  ```' + LineEnding
-    );
+    ReadmeFile := TargetDir + PathDelim + 'README.md';
+    if AsLibrary then
+    begin
+      WriteStringToFile(ReadmeFile,
+        '# ' + FileBase + LineEnding +
+        '' + LineEnding +
+        'Reusable **DelSafe** library unit package.' + LineEnding +
+        '' + LineEnding +
+        '## Usage' + LineEnding +
+        '```delsafe' + LineEnding +
+        'import ' + FileBase + ';' + LineEnding +
+        '```' + LineEnding +
+        '' + LineEnding +
+        '## Testing' + LineEnding +
+        '```bash' + LineEnding +
+        'delsafec test --target=all' + LineEnding +
+        '```' + LineEnding
+      );
+    end
+    else
+    begin
+      WriteStringToFile(ReadmeFile,
+        '# ' + EffectiveName + LineEnding +
+        '' + LineEnding +
+        'Project built with the **DelSafe Programming Language**.' + LineEnding +
+        '' + LineEnding +
+        '## Project Structure' + LineEnding +
+        '- `delsafe.json`: Project configuration manifest.' + LineEnding +
+        '- `src/' + FileBase + '.dels`: Main application source code.' + LineEnding +
+        '- `tests/' + FileBase + '_test.dels`: Project unit tests.' + LineEnding +
+        '- `CHANGELOG.md`: Project release history.' + LineEnding +
+        '' + LineEnding +
+        '## Quick Commands' + LineEnding +
+        '- **Build the project:**' + LineEnding +
+        '  ```bash' + LineEnding +
+        '  delsafec build' + LineEnding +
+        '  ```' + LineEnding +
+        '- **Build and run immediately:**' + LineEnding +
+        '  ```bash' + LineEnding +
+        '  delsafec run' + LineEnding +
+        '  ```' + LineEnding +
+        '- **Build using the C99/GCC backend:**' + LineEnding +
+        '  ```bash' + LineEnding +
+        '  delsafec build --target=c' + LineEnding +
+        '  ```' + LineEnding
+      );
+    end;
   end;
 
-  // 7. Generate CHANGELOG.md
+  // 7. Generate CHANGELOG.md (skipped in --clean mode)
   ChangelogFile := TargetDir + PathDelim + 'CHANGELOG.md';
-  if not FileExists(ChangelogFile) then
+  if (not CleanTemplate) and (not FileExists(ChangelogFile)) then
     WriteStringToFile(ChangelogFile,
       '# Changelog' + LineEnding +
       '' + LineEnding +
@@ -1995,20 +2024,27 @@ begin
     WriteLn('   ├── src/' + FileBase + '.dels (Unit)')
   else
     WriteLn('   ├── src/' + FileBase + '.dels');
-  WriteLn('   ├── tests/' + FileBase + '_test.dels');
-  if AsLibrary then
+  if CleanTemplate then
+    WriteLn('   └── .gitignore')
+  else
   begin
-    WriteLn('   ├── LICENSE');
-    WriteLn('   ├── .gitattributes');
+    WriteLn('   ├── tests/' + FileBase + '_test.dels');
+    if AsLibrary then
+    begin
+      WriteLn('   ├── LICENSE');
+      WriteLn('   ├── .gitattributes');
+    end;
+    WriteLn('   ├── .gitignore');
+    WriteLn('   ├── README.md');
+    WriteLn('   └── CHANGELOG.md');
   end;
-  WriteLn('   ├── .gitignore');
-  WriteLn('   ├── README.md');
-  WriteLn('   └── CHANGELOG.md');
   WriteLn('');
   WriteLn(' Next steps:');
   if (ProjectName <> '') and (ProjectName <> '.') then
     WriteLn(Format('   cd %s', [ProjectName]));
-  if AsLibrary then
+  if AsLibrary and CleanTemplate then
+    WriteLn('   delsafec check')
+  else if AsLibrary then
     WriteLn('   delsafec test --target=all')
   else
     WriteLn('   delsafec run');

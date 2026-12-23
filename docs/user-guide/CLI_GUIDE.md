@@ -12,7 +12,7 @@ delsafec <command | file.dels> [options]
 
 | Goal | Command |
 | :--- | :--- |
-| Create a new app or library | `delsafec new my_app` / `delsafec new my_lib --lib` |
+| Create a new app or library | `delsafec new my_app [--clean]` / `delsafec new my_lib --lib [--clean]` |
 | Fast syntax, type & borrow check (no native compile) | `delsafec check [file\|dir]` |
 | Auto-run on save | `delsafec watch <check\|run\|test\|build> [target]` |
 | Compile and run now | `delsafec run [--target=c]` |
@@ -585,6 +585,12 @@ Scaffolds a new DelSafe application or reusable library unit package with `delsa
 # Create a new executable application in a new folder:
 delsafec new my_project
 
+# Create a minimal clean application (only delsafe.json, src/<name>.dels, .gitignore, bin/):
+delsafec new my_project --clean
+
+# Create a minimal clean library unit (empty interface/implementation):
+delsafec new my_lib --lib --clean
+
 # Initialize inside the current directory:
 delsafec new .
 
@@ -760,7 +766,7 @@ delsafec pkg publish --dry-run             # 8. validate before publishing a lib
 ```
 
 **Subcommand Reference:**
-- `delsafec new [name | .] [--lib] [--author=...] [--license=...] [--repo=...]`: Create a new application or structured library unit package (`--lib` sets `type: "lib"`, generates `LICENSE`, `.gitattributes`, and a `Unit` module, preserving hyphenated manifest `"name"` while sanitizing module filenames to `snake_case`).
+- `delsafec new [name | .] [--lib] [--clean] [--author=...] [--license=...] [--repo=...]`: Create a new application or structured library unit package (`--clean` generates a minimal layout with only `delsafe.json`, minimal `src/<name>.dels`, `.gitignore`, and `bin/`; `--lib` sets `type: "lib"` and generates a `Unit` module, adding `LICENSE` and `.gitattributes` when not using `--clean`, preserving hyphenated manifest `"name"` while sanitizing module filenames to `snake_case`).
 - `delsafec pkg add <package> [--registry=<url>]`: Add a Registry, Git (`--git=...`), or local (`--path=...`) dependency to `delsafe.json` and record real commit + `sha256-...` digest in `delsafe.lock` (failing on transitive SemVer conflicts).
 - `delsafec pkg add-sys <lib> [--vcpkg] [--manifest] [--vcpkg-triplet=<t>]`: Install via MSYS2 `pacman` or `vcpkg` (creating/updating `vcpkg.json` with `--manifest`), verify via `pkg-config` / fallback probing, and register in `"system_libs"`.
 - `delsafec pkg add-fpc <pkg>`: Install via `fppkg` / locate FPC or Lazarus OPM units and register in `"pascal_packages"`.

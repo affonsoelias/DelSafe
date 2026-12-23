@@ -8,9 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Minimal Project Scaffold (`delsafec new <name> --clean`)**: Added `--clean` flag (supported for both apps and `--lib` units) generating only `delsafe.json`, a minimal `src/<name>.dels`, `.gitignore`, and `bin/`.
 - **WebAssembly Guide (`docs/user-guide/WEBASSEMBLY.md`)**: Documented standalone `wasm32 -nostdlib` compilation via Clang/LLD, `--html` browser runner, `--manifest` (`.wasm.json`), JavaScript/Node.js interop with `delsafe_wasm_alloc` / `delsafe_wasm_reset_heap`, multi-target `delsafe.json`, `@cfg(target = "wasm")`, and standalone runtime limitations; linked from `README.md`, `docs/README.md`, and `docs/user-guide/CLI_GUIDE.md`.
 
 ### Fixed
+- **Obsolete `pub` in `delsafec new --lib` Template (`uDelSafeProject.pas`)**: Removed legacy `pub` keywords from the generated `interface`/`implementation` unit scaffold so new libraries compile cleanly on `v0.7.0+`.
 - **Pas2JS `Halt(1)` Removal in Pascal Panic Helpers (`uDelSafeEmitterPascal.pas`)**: Replaced `Halt(1)` / `ErrOutput` under `{$IFDEF PAS2JS}` with `raise Exception.Create(...)` in overflow check helpers (`DelSafeChkAdd_*`/`Sub`/`Mul`) and `Span`/`SubSpan` bounds-check helpers so `--unit` and `--target=js` output compiles cleanly under Pas2JS (fixing **BlaiseVue** `delsafe_sfc.test.pas`).
 - **C99 `String` + `Char` Concatenation (`uDelSafeEmitterC.pas`)**: Promoted `Char` operands (such as `Chr(b)`, char literals, `as Char`, or `Char` variables) via `DelSafeCharToStr(...)` in `String` concatenation (`+` / `+=`), fixing `-Wint-conversion` failures reported by **Zephyr `v0.9.0`**.
 - **Standalone WebAssembly (`__wasm__`) C99 Preamble (`uDelSafeEmitterC.pas`)**: Upgraded the 256 KB bump allocator with 8-byte size headers, `calloc`, and `realloc` (enabling `array of T` and `map<K, V>` in Wasm) and added freestanding `fprintf`/`stderr`, `exit`, and `abort` (`__builtin_trap()`) stubs so default checked integer overflow and `Span<T>` bounds checks compile and trap cleanly under `--target=wasm`.

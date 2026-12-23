@@ -138,8 +138,9 @@ To compile using the **C99 Backend** (via GCC) — optionally adding `--debug` f
 For real-world projects with dependencies, tests, and multiple files, use `delsafec new` (creates `delsafe.json`, `src/<name>.dels`, `tests/<name>_test.dels`, `bin/`, `.gitignore`, and `README.md`):
 
 ```bash
-# 1. Create a new structured project (or `delsafec new .` in the current folder)
+# 1. Create a new structured project (use `--clean` for a minimal scaffold, or `.` for the current folder)
 delsafec new my_project
+delsafec new my_clean_app --clean
 cd my_project
 
 # 2. Check fast, watch on save, or compile and run immediately
