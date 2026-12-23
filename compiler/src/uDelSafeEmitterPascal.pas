@@ -988,8 +988,10 @@ Type
                 Else
                   Begin
                     Emit('begin');
+                    Emit('  {$IFDEF PAS2JS}raise Exception.Create(''Panic: Span index out of bounds at '' + f + '':'' + IntToStr(ln));{$ELSE}');
                     Emit('  WriteLn(ErrOutput, ''Panic: Span index out of bounds at '', f, '':'', ln);');
                     Emit('  Halt(1);');
+                    Emit('  {$ENDIF}');
                     Emit('end;');
                   End;
                 Emit(Format('Result := PDelSafeSpanElem_%s(PtrUInt(s.ptr) + idx * SizeOf(%s));', [Tag, PasT]));
@@ -1008,8 +1010,10 @@ Type
                 Else
                   Begin
                     Emit('begin');
+                    Emit('  {$IFDEF PAS2JS}raise Exception.Create(''Panic: SubSpan out of bounds at '' + f + '':'' + IntToStr(ln));{$ELSE}');
                     Emit('  WriteLn(ErrOutput, ''Panic: SubSpan out of bounds at '', f, '':'', ln);');
                     Emit('  Halt(1);');
+                    Emit('  {$ENDIF}');
                     Emit('end;');
                   End;
                 Emit('if subLen > 0 then');
@@ -1169,7 +1173,7 @@ Type
         If FFreestanding Then
           PanicCall := '  begin DelSafePanic(PChar(''Integer overflow''#0), PChar(''arithmetic''#0), 0); Exit(0); end;'
         Else
-          PanicCall := '  begin {$IFDEF PAS2JS}WriteLn(''DelSafe Panic: integer overflow''); Halt(1);{$ELSE}WriteLn(ErrOutput, ''DelSafe Panic: integer overflow''); Halt(1);{$ENDIF} end;';
+          PanicCall := '  begin {$IFDEF PAS2JS}raise Exception.Create(''DelSafe Panic: integer overflow'');{$ELSE}WriteLn(ErrOutput, ''DelSafe Panic: integer overflow''); Halt(1);{$ENDIF} end;';
 
         NeedAny := False;
         For I := 0 To High(Tags) Do
