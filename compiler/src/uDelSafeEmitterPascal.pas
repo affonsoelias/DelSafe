@@ -4357,9 +4357,17 @@ Begin
         End;
       If Assigned(FModule) Then
         Begin
+          For I := 0 To FModule.ModuleVars.Count - 1 Do
+            If SameText(TASTVarDecl(FModule.ModuleVars[I]).Name, Id.Name) Then
+              Exit(TASTVarDecl(FModule.ModuleVars[I]).TypeName);
           For I := 0 To FModule.Constants.Count - 1 Do
             If SameText(TASTConstDecl(FModule.Constants[I]).Name, Id.Name) Then
-              Exit(TASTConstDecl(FModule.Constants[I]).TypeName);
+              Begin
+                If TASTConstDecl(FModule.Constants[I]).TypeName <> '' Then
+                  Exit(TASTConstDecl(FModule.Constants[I]).TypeName)
+                Else
+                  Exit(GetExprTypeName(TASTConstDecl(FModule.Constants[I]).ValueExpr));
+              End;
           For I := 0 To FModule.Types.Count - 1 Do
             If FModule.Types[I] is TASTEnumDecl Then
               For J := 0 To TASTEnumDecl(FModule.Types[I]).Variants.Count - 1 Do
@@ -4876,7 +4884,7 @@ Var
   T: string;
 Begin
   T := ResolveAliasType(GetExprTypeName(Expr));
-  Result := (Pos('Box<', T) > 0) Or (Pos('Pointer', T) > 0) Or (T = 'Box') Or (
+  Result := (Pos('Box<', T) = 1) Or (Pos('Option<Box<', T) = 1) Or SameText(T, 'Pointer') Or SameText(T, 'Option<Pointer>') Or (T = 'Box') Or (
             Pos('^', T) = 1);
 End;
 

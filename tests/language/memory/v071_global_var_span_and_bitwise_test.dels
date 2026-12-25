@@ -1,0 +1,112 @@
+module v071_global_var_span_and_bitwise_test;
+
+const
+    LOW32_MASK = $FFFFFFFF;
+
+type
+    GdtPointer = packed record
+        limit: UInt16;
+        base: UInt64;
+    end record;
+
+var
+    LocalMac: array[6] of UInt8;
+    RingPhys: USize;
+    GdtPtr: GdtPointer;
+    AcpiCpuApicIds: array[16] of UInt8;
+
+procedure TestGlobalSpan() is
+var
+    sp: Span<UInt8>;
+    sp2: Span<UInt8>;
+    ro: ReadOnlySpan<UInt8>;
+begin
+    LocalMac[0] := $52;
+    LocalMac[1] := $54;
+    LocalMac[2] := $00;
+    LocalMac[3] := $12;
+    LocalMac[4] := $34;
+    LocalMac[5] := $56;
+
+    sp := SpanFromArray(LocalMac);
+    Assert(sp.len = 6);
+    Assert(sp[0] = $52);
+    Assert(sp[5] = $56);
+
+    sp[2] := $AA;
+    sp2 := AsSpan(LocalMac);
+    Assert(sp2.len = 6);
+    Assert(sp2[2] = $AA);
+
+    ro := AsReadOnlySpan(LocalMac);
+    Assert(ro.len = 6);
+    Assert(ro[1] = $54);
+end TestGlobalSpan;
+
+procedure TestGlobalBitwise() is
+var
+    low1: UInt32;
+    low2: UInt32;
+    hi: UInt32;
+    merged: USize;
+begin
+    RingPhys := (($00000001 as USize) shl 32) or ($12345678 as USize);
+    low1 := (RingPhys and $FFFFFFFF) as UInt32;
+    low2 := (RingPhys and LOW32_MASK) as UInt32;
+    hi := ((RingPhys shr 32) and $FFFFFFFF) as UInt32;
+    merged := ($12340000 as USize) or $5678;
+
+    Assert(low1 = $12345678);
+    Assert(low2 = $12345678);
+    Assert(hi = 1);
+    Assert(merged = $12345678);
+    Assert((true and false) = false);
+    Assert((false or true) = true);
+end TestGlobalBitwise;
+
+procedure TestGlobalPointerRecordName() is
+begin
+    GdtPtr.limit := 55;
+    GdtPtr.base := $1000;
+    Assert(GdtPtr.limit = 55);
+    Assert(GdtPtr.base = $1000);
+end TestGlobalPointerRecordName;
+
+function GetAcpiId(idx: Int32) return UInt8 is
+begin
+    return AcpiCpuApicIds[idx];
+end GetAcpiId;
+
+procedure SetAcpiId(idx: Int32; apicId: UInt8) is
+begin
+    AcpiCpuApicIds[idx] := apicId;
+end SetAcpiId;
+
+function ReturnElemFromDyn(borrow nums: array of Int32) return Int32 is
+begin
+    return nums[1];
+end ReturnElemFromDyn;
+
+procedure TestGlobalArrayReturn() is
+var
+    nums: array of Int32;
+begin
+    SetAcpiId(0, 7);
+    SetAcpiId(1, 9);
+    Assert(GetAcpiId(0) = 7);
+    Assert(GetAcpiId(1) = 9);
+
+    nums := [10, 20, 30];
+    Assert(ReturnElemFromDyn(borrow nums) = 20);
+    Assert(Length(nums) = 3);
+    Assert(nums[0] = 10);
+end TestGlobalArrayReturn;
+
+program Main;
+begin
+    TestGlobalSpan();
+    TestGlobalBitwise();
+    TestGlobalPointerRecordName();
+    TestGlobalArrayReturn();
+    PrintLn("V071_GLOBAL_SPAN_BITWISE_OK");
+end v071_global_var_span_and_bitwise_test.

@@ -3973,9 +3973,17 @@ begin
     end;
     if Assigned(FModule) then
     begin
+      for I := 0 to FModule.ModuleVars.Count - 1 do
+        if SameText(TASTVarDecl(FModule.ModuleVars[I]).Name, Id.Name) then
+          Exit(TASTVarDecl(FModule.ModuleVars[I]).TypeName);
       for I := 0 to FModule.Constants.Count - 1 do
         if SameText(TASTConstDecl(FModule.Constants[I]).Name, Id.Name) then
-          Exit(TASTConstDecl(FModule.Constants[I]).TypeName);
+        begin
+          if TASTConstDecl(FModule.Constants[I]).TypeName <> '' then
+            Exit(TASTConstDecl(FModule.Constants[I]).TypeName)
+          else
+            Exit(GetExprTypeName(TASTConstDecl(FModule.Constants[I]).ValueExpr));
+        end;
       for I := 0 to FModule.Types.Count - 1 do
         if FModule.Types[I] is TASTEnumDecl then
           for J := 0 to TASTEnumDecl(FModule.Types[I]).Variants.Count - 1 do
@@ -4395,7 +4403,7 @@ var
   T: string;
 begin
   T := ResolveAliasType(GetExprTypeName(Expr));
-  Result := (Pos('Box<', T) > 0) or (Pos('Pointer', T) > 0) or (T = 'Box') or (Pos('^', T) = 1);
+  Result := (Pos('Box<', T) = 1) or (Pos('Option<Box<', T) = 1) or SameText(T, 'Pointer') or SameText(T, 'Option<Pointer>') or (T = 'Box') or (Pos('^', T) = 1);
 end;
 
 function BuildCAttributes(IsPacked: Boolean; AlignBytes: Integer; const SectionName: string): string;
@@ -4763,7 +4771,7 @@ begin
     begin
       LType := GetExprTypeName(Bin.Left);
       RType := GetExprTypeName(Bin.Right);
-      if IsIntCType(LType) and IsIntCType(RType) then
+      if IsIntCType(LType) or IsIntCType(RType) then
         OpStr := '&'
       else
         OpStr := '&&';
@@ -4772,7 +4780,7 @@ begin
     begin
       LType := GetExprTypeName(Bin.Left);
       RType := GetExprTypeName(Bin.Right);
-      if IsIntCType(LType) and IsIntCType(RType) then
+      if IsIntCType(LType) or IsIntCType(RType) then
         OpStr := '|'
       else
         OpStr := '||';

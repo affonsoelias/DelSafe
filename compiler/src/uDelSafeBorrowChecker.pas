@@ -984,7 +984,7 @@ function TDelSafeBorrowChecker.IsPrimitiveType(const AType: string): Boolean;
 var
   T: string;
   Sym: TSymbol;
-  I: Integer;
+  I, OfPos: Integer;
 begin
   T := ResolveAliasType(AType);
   if (FCurrentGenericParam <> '') and SameText(T, FCurrentGenericParam) then
@@ -1005,6 +1005,13 @@ begin
 
   if (Pos('Box<', T) = 1) or (Pos('array of ', T) = 1) or (Pos('map[', T) = 1) or (T = 'String') then
     Exit(False);
+
+  if Pos('array[', LowerCase(T)) = 1 then
+  begin
+    OfPos := Pos(' of ', LowerCase(T));
+    if OfPos > 0 then
+      Exit(IsPrimitiveType(Trim(Copy(T, OfPos + 4, Length(T)))));
+  end;
 
   if Assigned(FSymbols) then
   begin
@@ -1554,7 +1561,10 @@ begin
   // Array Indexing
   if Expr is TASTIndexExpr then
   begin
-    CheckExpr(TASTIndexExpr(Expr).Target, Access);
+    if Access = accMove then
+      CheckExpr(TASTIndexExpr(Expr).Target, accRead)
+    else
+      CheckExpr(TASTIndexExpr(Expr).Target, Access);
     for I := 0 to TASTIndexExpr(Expr).Indices.Count - 1 do
       CheckExpr(TASTExpr(TASTIndexExpr(Expr).Indices[I]), accRead);
     Exit;
@@ -2370,6 +2380,7 @@ var
   I: Integer;
   Func: TASTFunction;
   VarDecl: TASTVarDecl;
+  ModSnap: TBorrowSnapshot;
 begin
   FModule := AModule;
   if (FSourceFile = '') and Assigned(AModule) and (AModule.SourceFile <> '') then
@@ -2395,13 +2406,32 @@ begin
       FCurrentScope.AddVar(VarDecl.Name, VarDecl.TypeName, vsOwned, VarDecl.Line, VarDecl.Col, IsPrimitiveType(VarDecl.TypeName), False, False);
     end;
 
-    for I := 0 to AModule.Functions.Count - 1 do
-    begin
-      Func := TASTFunction(AModule.Functions[I]);
-      if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') and (not Func.IsInterfaceDecl) then
+    ModSnap := CaptureSnapshot;
+    try
+      for I := 0 to AModule.Functions.Count - 1 do
+      begin
+        Func := TASTFunction(AModule.Functions[I]);
+        if (Func.GenericParams.Count = 0) and (Func.GenericParam = '') and (not Func.IsInterfaceDecl) then
+        begin
+          RestoreSnapshot(ModSnap);
+          try
+            CheckFunction(Func);
+          except
+            on E: EDelSafeBorrowError do
+            begin
+              if not Assigned(FDiagnostics) then raise;
+              RecordBorrowError(E);
+              if FDiagnostics.IsFull then Exit;
+            end;
+          end;
+        end;
+      end;
+
+      RestoreSnapshot(ModSnap);
+      for I := 0 to AModule.InitBody.Count - 1 do
       begin
         try
-          CheckFunction(Func);
+          CheckStmt(TASTStmt(AModule.InitBody[I]));
         except
           on E: EDelSafeBorrowError do
           begin
@@ -2411,47 +2441,36 @@ begin
           end;
         end;
       end;
-    end;
 
-    for I := 0 to AModule.InitBody.Count - 1 do
-    begin
-      try
-        CheckStmt(TASTStmt(AModule.InitBody[I]));
-      except
-        on E: EDelSafeBorrowError do
-        begin
-          if not Assigned(FDiagnostics) then raise;
-          RecordBorrowError(E);
-          if FDiagnostics.IsFull then Exit;
+      for I := 0 to AModule.FiniBody.Count - 1 do
+      begin
+        try
+          CheckStmt(TASTStmt(AModule.FiniBody[I]));
+        except
+          on E: EDelSafeBorrowError do
+          begin
+            if not Assigned(FDiagnostics) then raise;
+            RecordBorrowError(E);
+            if FDiagnostics.IsFull then Exit;
+          end;
         end;
       end;
-    end;
 
-    for I := 0 to AModule.FiniBody.Count - 1 do
-    begin
-      try
-        CheckStmt(TASTStmt(AModule.FiniBody[I]));
-      except
-        on E: EDelSafeBorrowError do
-        begin
-          if not Assigned(FDiagnostics) then raise;
-          RecordBorrowError(E);
-          if FDiagnostics.IsFull then Exit;
+      if Assigned(AModule.ProgramBlock) then
+      begin
+        RestoreSnapshot(ModSnap);
+        try
+          CheckProgramBlock(AModule.ProgramBlock);
+        except
+          on E: EDelSafeBorrowError do
+          begin
+            if not Assigned(FDiagnostics) then raise;
+            RecordBorrowError(E);
+          end;
         end;
       end;
-    end;
-
-    if Assigned(AModule.ProgramBlock) then
-    begin
-      try
-        CheckProgramBlock(AModule.ProgramBlock);
-      except
-        on E: EDelSafeBorrowError do
-        begin
-          if not Assigned(FDiagnostics) then raise;
-          RecordBorrowError(E);
-        end;
-      end;
+    finally
+      FreeSnapshot(ModSnap);
     end;
   finally
     LeaveScope;
