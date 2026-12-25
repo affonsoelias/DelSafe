@@ -4056,10 +4056,6 @@ begin
   else if Expr is TASTBinaryExpr then
   begin
     Bin := TASTBinaryExpr(Expr);
-    if (Bin.Op = '+') and ((GetExprTypeName(Bin.Left) = 'String') or (GetExprTypeName(Bin.Right) = 'String')) then
-      Exit('String');
-    if IsSetType(GetExprTypeName(Bin.Left)) then Exit(GetExprTypeName(Bin.Left));
-    if IsSetType(GetExprTypeName(Bin.Right)) then Exit(GetExprTypeName(Bin.Right));
     if (Bin.Op = '=') or (Bin.Op = '<>') or (Bin.Op = '<') or (Bin.Op = '<=') or
        (Bin.Op = '>') or (Bin.Op = '>=') or SameText(Bin.Op, 'implies') or SameText(Bin.Op, 'in') then
       Exit('Bool');
@@ -4068,10 +4064,33 @@ begin
       LeftType := GetExprTypeName(Bin.Left);
       if LeftType = 'Bool' then Exit('Bool');
       if IsIntCType(LeftType) then Exit(LeftType);
+      if LeftType = '' then
+      begin
+        CleanTarget := GetExprTypeName(Bin.Right);
+        if CleanTarget = 'Bool' then Exit('Bool');
+        if IsIntCType(CleanTarget) then Exit(CleanTarget);
+      end;
+      Exit('');
+    end;
+    if Bin.Op = '+' then
+    begin
+      LeftType := GetExprTypeName(Bin.Left);
+      if LeftType = 'String' then Exit('String');
+      if (LeftType <> '') and IsSetType(LeftType) then Exit(LeftType);
+      CleanTarget := GetExprTypeName(Bin.Right);
+      if CleanTarget = 'String' then Exit('String');
+      if (CleanTarget <> '') and IsSetType(CleanTarget) then Exit(CleanTarget);
+      if LeftType <> '' then Exit(LeftType);
+      Exit(CleanTarget);
+    end;
+    if (Bin.Op = '-') or (Bin.Op = '*') then
+    begin
+      LeftType := GetExprTypeName(Bin.Left);
+      if LeftType <> '' then Exit(LeftType);
+      Exit(GetExprTypeName(Bin.Right));
     end;
     if SameText(Bin.Op, 'shl') or SameText(Bin.Op, 'shr') or SameText(Bin.Op, 'xor') or
-       SameText(Bin.Op, 'div') or SameText(Bin.Op, 'mod') or
-       (Bin.Op = '+') or (Bin.Op = '-') or (Bin.Op = '*') or (Bin.Op = '/') then
+       SameText(Bin.Op, 'div') or SameText(Bin.Op, 'mod') or (Bin.Op = '/') then
     begin
       LeftType := GetExprTypeName(Bin.Left);
       if LeftType <> '' then Exit(LeftType);
@@ -4727,6 +4746,8 @@ begin
   begin
     Bin := TASTBinaryExpr(Expr);
     OpStr := Bin.Op;
+    LType := '';
+    RType := '';
     if (OpStr = '=') or (OpStr = '<>') or (OpStr = '<') or (OpStr = '<=') or
        (OpStr = '>') or (OpStr = '>=') or (OpStr = '+') then
     begin
@@ -4792,22 +4813,27 @@ begin
     else if OpStr = 'in' then
       Exit(Format('(((%s) & (1U << (%s))) != 0)', [EmitExpr(Bin.Right), EmitExpr(Bin.Left)]));
 
-    if IsSetType(GetExprTypeName(Bin.Left)) or IsSetType(GetExprTypeName(Bin.Right)) then
+    if (OpStr = '+') or (OpStr = '*') or (OpStr = '-') then
     begin
-      if OpStr = '+' then Exit(Format('((%s) | (%s))', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]))
-      else if OpStr = '*' then Exit(Format('((%s) & (%s))', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]))
-      else if OpStr = '-' then Exit(Format('((%s) & ~(%s))', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]));
-    end;
-
-    if FOverflowChecks and (not FInConstExpr) and ((OpStr = '+') or (OpStr = '-') or (OpStr = '*')) then
-    begin
-      TargetT := ResolveIntArithTag(GetExprTypeName(Bin.Left), GetExprTypeName(Bin.Right));
-      if TargetT <> '' then
+      if LType = '' then LType := GetExprTypeName(Bin.Left);
+      if RType = '' then RType := GetExprTypeName(Bin.Right);
+      if IsSetType(LType) or IsSetType(RType) then
       begin
-        if OpStr = '+' then ValF := 'Add'
-        else if OpStr = '-' then ValF := 'Sub'
-        else ValF := 'Mul';
-        Exit(Format('DelSafeChk%s_%s(%s, %s)', [ValF, TargetT, EmitExpr(Bin.Left), EmitExpr(Bin.Right)]));
+        if OpStr = '+' then Exit(Format('((%s) | (%s))', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]))
+        else if OpStr = '*' then Exit(Format('((%s) & (%s))', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]))
+        else if OpStr = '-' then Exit(Format('((%s) & ~(%s))', [EmitExpr(Bin.Left), EmitExpr(Bin.Right)]));
+      end;
+
+      if FOverflowChecks and (not FInConstExpr) then
+      begin
+        TargetT := ResolveIntArithTag(LType, RType);
+        if TargetT <> '' then
+        begin
+          if OpStr = '+' then ValF := 'Add'
+          else if OpStr = '-' then ValF := 'Sub'
+          else ValF := 'Mul';
+          Exit(Format('DelSafeChk%s_%s(%s, %s)', [ValF, TargetT, EmitExpr(Bin.Left), EmitExpr(Bin.Right)]));
+        end;
       end;
     end;
 

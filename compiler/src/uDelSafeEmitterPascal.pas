@@ -4446,9 +4446,6 @@ Begin
   Else If Expr is TASTBinaryExpr Then
          Begin
            Bin := TASTBinaryExpr(Expr);
-           If (Bin.Op = '+') And ((GetExprTypeName(Bin.Left) = 'String') Or (
-              GetExprTypeName(Bin.Right) = 'String')) Then
-             Exit('String');
            If (Bin.Op = '=') Or (Bin.Op = '<>') Or (Bin.Op = '<') Or (Bin.Op =
               '<=') Or
               (Bin.Op = '>') Or (Bin.Op = '>=') Or SameText(Bin.Op, 'implies')
@@ -4460,12 +4457,21 @@ Begin
                LeftType := GetExprTypeName(Bin.Left);
                If LeftType = 'Bool' Then Exit('Bool');
                If IsIntegerType(LeftType) Then Exit(LeftType);
+               Exit('');
+             End;
+           If Bin.Op = '+' Then
+             Begin
+               LeftType := GetExprTypeName(Bin.Left);
+               If LeftType = 'String' Then Exit('String');
+               CleanTarget := GetExprTypeName(Bin.Right);
+               If CleanTarget = 'String' Then Exit('String');
+               If LeftType <> '' Then Exit(LeftType);
+               Exit(CleanTarget);
              End;
            If SameText(Bin.Op, 'shl') Or SameText(Bin.Op, 'shr') Or SameText(Bin
               .Op, 'xor') Or
               SameText(Bin.Op, 'div') Or SameText(Bin.Op, 'mod') Or
-              (Bin.Op = '+') Or (Bin.Op = '-') Or (Bin.Op = '*') Or (Bin.Op =
-              '/') Then
+              (Bin.Op = '-') Or (Bin.Op = '*') Or (Bin.Op = '/') Then
              Begin
                LeftType := GetExprTypeName(Bin.Left);
                If LeftType <> '' Then Exit(LeftType);
@@ -5304,14 +5310,18 @@ Begin
                Result := Format('(%s %s %s)', [LeftStr, Bin.Op, RightStr]);
              End
       Else If FOverflowChecks And (Not FInConstExpr) And
-              ((Bin.Op = '+') Or (Bin.Op = '-') Or (Bin.Op = '*')) And
-              (ResolveIntArithTag(GetExprTypeName(Bin.Left), GetExprTypeName(Bin.Right)) <> '') Then
+              ((Bin.Op = '+') Or (Bin.Op = '-') Or (Bin.Op = '*')) Then
              Begin
                TgtT := ResolveIntArithTag(GetExprTypeName(Bin.Left), GetExprTypeName(Bin.Right));
-               If Bin.Op = '+' Then SrcT := 'Add'
-               Else If Bin.Op = '-' Then SrcT := 'Sub'
-               Else SrcT := 'Mul';
-               Result := Format('DelSafeChk%s_%s(%s, %s)', [SrcT, TgtT, EmitExpr(Bin.Left), EmitExpr(Bin.Right)]);
+               If TgtT <> '' Then
+                 Begin
+                   If Bin.Op = '+' Then SrcT := 'Add'
+                   Else If Bin.Op = '-' Then SrcT := 'Sub'
+                   Else SrcT := 'Mul';
+                   Result := Format('DelSafeChk%s_%s(%s, %s)', [SrcT, TgtT, EmitExpr(Bin.Left), EmitExpr(Bin.Right)]);
+                 End
+               Else
+                 Result := Format('(%s %s %s)', [EmitExpr(Bin.Left), Bin.Op, EmitExpr(Bin.Right)]);
              End
       Else
         Result := Format('(%s %s %s)', [EmitExpr(Bin.Left), Bin.Op, EmitExpr(Bin

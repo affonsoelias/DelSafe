@@ -1,0 +1,77 @@
+module v071_long_binary_chain_test;
+
+function IsKw(x: Int32; k: Int32) return Bool is
+begin
+    return x = k;
+end IsKw;
+
+function IsGe(x: Int32; k: Int32) return Bool is
+begin
+    return x >= k;
+end IsGe;
+
+function ClassifyOr40(x: Int32) return Bool is
+begin
+    if IsKw(x, 1) or IsKw(x, 2) or IsKw(x, 3) or IsKw(x, 4) or IsKw(x, 5) or
+       IsKw(x, 6) or IsKw(x, 7) or IsKw(x, 8) or IsKw(x, 9) or IsKw(x, 10) or
+       IsKw(x, 11) or IsKw(x, 12) or IsKw(x, 13) or IsKw(x, 14) or IsKw(x, 15) or
+       IsKw(x, 16) or IsKw(x, 17) or IsKw(x, 18) or IsKw(x, 19) or IsKw(x, 20) or
+       IsKw(x, 21) or IsKw(x, 22) or IsKw(x, 23) or IsKw(x, 24) or IsKw(x, 25) or
+       IsKw(x, 26) or IsKw(x, 27) or IsKw(x, 28) or IsKw(x, 29) or IsKw(x, 30) or
+       IsKw(x, 31) or IsKw(x, 32) or IsKw(x, 33) or IsKw(x, 34) or IsKw(x, 35) or
+       IsKw(x, 36) or IsKw(x, 37) or IsKw(x, 38) or IsKw(x, 39) or IsKw(x, 40) or
+       IsKw(x, 41) then
+        return true;
+    end if;
+    return false;
+end ClassifyOr40;
+
+function CheckAnd40(x: Int32) return Bool is
+begin
+    if IsGe(x, 1) and IsGe(x, 2) and IsGe(x, 3) and IsGe(x, 4) and IsGe(x, 5) and
+       IsGe(x, 6) and IsGe(x, 7) and IsGe(x, 8) and IsGe(x, 9) and IsGe(x, 10) and
+       IsGe(x, 11) and IsGe(x, 12) and IsGe(x, 13) and IsGe(x, 14) and IsGe(x, 15) and
+       IsGe(x, 16) and IsGe(x, 17) and IsGe(x, 18) and IsGe(x, 19) and IsGe(x, 20) and
+       IsGe(x, 21) and IsGe(x, 22) and IsGe(x, 23) and IsGe(x, 24) and IsGe(x, 25) and
+       IsGe(x, 26) and IsGe(x, 27) and IsGe(x, 28) and IsGe(x, 29) and IsGe(x, 30) and
+       IsGe(x, 31) and IsGe(x, 32) and IsGe(x, 33) and IsGe(x, 34) and IsGe(x, 35) and
+       IsGe(x, 36) and IsGe(x, 37) and IsGe(x, 38) and IsGe(x, 39) and IsGe(x, 40) and
+       IsGe(x, 41) then
+        return true;
+    end if;
+    return false;
+end CheckAnd40;
+
+function SumAdd40(x: Int32) return Int32 is
+begin
+    return x + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 +
+           1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 +
+           1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 +
+           1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1;
+end SumAdd40;
+
+function ConcatStr20(s: String) return String is
+begin
+    return s + "a" + "b" + "c" + "d" + "e" + "f" + "g" + "h" + "i" + "j" +
+           "k" + "l" + "m" + "n" + "o" + "p" + "q" + "r" + "s" + "t";
+end ConcatStr20;
+
+program Main;
+begin
+    Assert(ClassifyOr40(1) = true);
+    Assert(ClassifyOr40(27) = true);
+    Assert(ClassifyOr40(41) = true);
+    Assert(ClassifyOr40(42) = false);
+    Assert(ClassifyOr40(0) = false);
+
+    Assert(CheckAnd40(41) = true);
+    Assert(CheckAnd40(40) = false);
+    Assert(CheckAnd40(0) = false);
+
+    Assert(SumAdd40(2) = 42);
+    Assert(SumAdd40(0) = 40);
+
+    Assert(ConcatStr20("0:") = "0:abcdefghijklmnopqrst");
+
+    PrintLn("LONG_BINARY_CHAIN_OK");
+end v071_long_binary_chain_test.
