@@ -382,6 +382,9 @@ begin
   SetLength(BlockStack, 0);
   try
     Lines.Text := Source;
+    if (Lines.Count > 0) and (Length(Lines[0]) >= 3) and
+       (Lines[0][1] = #$EF) and (Lines[0][2] = #$BB) and (Lines[0][3] = #$BF) then
+      Lines[0] := Copy(Lines[0], 4, Length(Lines[0]) - 3);
     IndentLevel := 0;
     SectionIndent := 0;
     BlankCount := 0;

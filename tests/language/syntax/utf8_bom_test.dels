@@ -1,0 +1,13 @@
+﻿module utf8_bom_test;
+
+function AddOne(x: Int32) return Int32 is
+begin
+    return x + 1;
+end AddOne;
+
+program Main;
+begin
+    let v := AddOne(41);
+    Assert(v = 42);
+    PrintLn("UTF8_BOM_OK");
+end utf8_bom_test.

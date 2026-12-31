@@ -358,6 +358,9 @@ begin
       Lines.Clear;
     end;
   end;
+  if (Lines.Count > 0) and (Length(Lines[0]) >= 3) and
+     (Lines[0][1] = #$EF) and (Lines[0][2] = #$BB) and (Lines[0][3] = #$BF) then
+    Lines[0] := Copy(Lines[0], 4, Length(Lines[0]) - 3);
 end;
 
 function IsIdentChar(C: Char): Boolean;

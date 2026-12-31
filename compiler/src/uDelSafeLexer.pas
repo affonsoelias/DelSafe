@@ -77,6 +77,8 @@ constructor TDelSafeLexer.Create(const ASource: string; AStartLine: Integer);
 begin
   inherited Create;
   FSource := ASource;
+  if (Length(FSource) >= 3) and (FSource[1] = #$EF) and (FSource[2] = #$BB) and (FSource[3] = #$BF) then
+    Delete(FSource, 1, 3);
   FLength := Length(FSource);
   FPos := 1;
   if AStartLine < 1 then FLine := 1 else FLine := AStartLine;
