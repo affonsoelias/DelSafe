@@ -1,0 +1,6 @@
+module e0308_init_mismatch_fail;
+
+program Main;
+begin
+  let y: Int32 := "not_an_int";
+end e0308_init_mismatch_fail.

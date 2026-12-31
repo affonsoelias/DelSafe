@@ -369,6 +369,7 @@ function InferTokenSpanOnLine(Lines: TStringList; Line1, Col1: Integer; out OutS
 var
   LineText: string;
   P, Len: Integer;
+  QuoteCh: Char;
 begin
   OutStartCol := Max(1, Col1);
   OutEndCol := OutStartCol + 1;
@@ -381,7 +382,39 @@ begin
   if OutStartCol > Len then OutStartCol := Len;
 
   P := OutStartCol;
-  if IsIdentChar(LineText[P]) then
+  if LineText[P] in ['"', ''''] then
+  begin
+    QuoteCh := LineText[P];
+    Inc(P);
+    while P <= Len do
+    begin
+      if (LineText[P] = '\') and (P < Len) then
+        Inc(P, 2)
+      else if LineText[P] = QuoteCh then
+      begin
+        Inc(P);
+        Break;
+      end
+      else
+        Inc(P);
+    end;
+    OutEndCol := Max(OutStartCol + 1, P);
+    Exit(True);
+  end
+  else if LineText[P] in ['0'..'9'] then
+  begin
+    while (P <= Len) and (LineText[P] in ['0'..'9', '_']) do
+      Inc(P);
+    if (P < Len) and (LineText[P] = '.') and (LineText[P + 1] in ['0'..'9']) then
+    begin
+      Inc(P);
+      while (P <= Len) and (LineText[P] in ['0'..'9', '_']) do
+        Inc(P);
+    end;
+    OutEndCol := Max(OutStartCol + 1, P);
+    Exit(True);
+  end
+  else if IsIdentChar(LineText[P]) then
   begin
     while (P <= Len) and IsIdentChar(LineText[P]) do
       Inc(P);
@@ -456,6 +489,52 @@ begin
       end;
     end;
   end;
+end;
+
+function ExtractQuotedAfter(const Msg, Marker: string): string;
+var
+  P, StartIdx, EndIdx: Integer;
+begin
+  Result := '';
+  P := Pos(Marker, Msg);
+  if P <= 0 then Exit;
+  StartIdx := P + Length(Marker);
+  if (Marker <> '') and (Marker[Length(Marker)] <> '"') then
+  begin
+    while (StartIdx <= Length(Msg)) and (Msg[StartIdx] in [' ', #9, ':']) do
+      Inc(StartIdx);
+    if (StartIdx > Length(Msg)) or (Msg[StartIdx] <> '"') then Exit;
+    Inc(StartIdx);
+  end;
+  EndIdx := StartIdx;
+  while (EndIdx <= Length(Msg)) and (Msg[EndIdx] <> '"') do
+    Inc(EndIdx);
+  if EndIdx <= Length(Msg) then
+    Result := Copy(Msg, StartIdx, EndIdx - StartIdx);
+end;
+
+function IsIntDiagType(const T: string): Boolean;
+begin
+  Result :=
+    SameText(T, 'Int8') or SameText(T, 'Int16') or SameText(T, 'Int32') or SameText(T, 'Int64') or
+    SameText(T, 'UInt8') or SameText(T, 'UInt16') or SameText(T, 'UInt32') or SameText(T, 'UInt64') or
+    SameText(T, 'ISize') or SameText(T, 'USize') or
+    SameText(T, 'CChar') or SameText(T, 'CShort') or SameText(T, 'CInt') or SameText(T, 'CUInt') or
+    SameText(T, 'CLong') or SameText(T, 'CULong') or SameText(T, 'CSizeT') or
+    SameText(T, 'IntLiteral');
+end;
+
+function IsFloatDiagType(const T: string): Boolean;
+begin
+  Result :=
+    SameText(T, 'Float32') or SameText(T, 'Float64') or
+    SameText(T, 'CFloat') or SameText(T, 'CDouble') or
+    SameText(T, 'FloatLiteral');
+end;
+
+function IsCastableScalarType(const T: string): Boolean;
+begin
+  Result := IsIntDiagType(T) or IsFloatDiagType(T) or SameText(T, 'Char') or SameText(T, 'Bool');
 end;
 
 procedure AddCandidateUnique(Cands: TStringList; const S: string);
@@ -842,6 +921,7 @@ function BuildEnrichedDiagnostic(const ACode, ARawMessage, AFilePath, ASourceTex
 var
   Lines, Quotes, Cands: TStringList;
   CleanMsg, SymName, OwnerRec, Closest, StdMod, CloserText, LineText, DeclType: string;
+  ExpectedT, ActualT: string;
   SCol, ECol, TokCol, TakeCol, LetLine, LetStartCol, LetEndCol, InsLine: Integer;
   MovedEndCol, I, ColonPos, SemiPos: Integer;
   AlreadyImported: Boolean;
@@ -1086,10 +1166,31 @@ begin
     // 4. Type Mismatch (`E0308`)
     else if ACode = 'E0308' then
     begin
+      ExpectedT := ExtractQuotedAfter(CleanMsg, 'expects return type "');
+      if ExpectedT = '' then ExpectedT := ExtractQuotedAfter(CleanMsg, 'expects type "');
+      if ExpectedT = '' then ExpectedT := ExtractQuotedAfter(CleanMsg, 'expects "');
+      if ExpectedT = '' then ExpectedT := ExtractQuotedAfter(CleanMsg, 'expected "');
+      if ExpectedT = '' then ExpectedT := ExtractQuotedAfter(CleanMsg, 'to variable of type "');
+      if ExpectedT = '' then ExpectedT := ExtractQuotedAfter(CleanMsg, 'declared as "');
+
+      ActualT := ExtractQuotedAfter(CleanMsg, 'but got "');
+      if ActualT = '' then ActualT := ExtractQuotedAfter(CleanMsg, 'got: "');
+      if ActualT = '' then ActualT := ExtractQuotedAfter(CleanMsg, 'got "');
+      if ActualT = '' then ActualT := ExtractQuotedAfter(CleanMsg, 'statement returned "');
+      if ActualT = '' then ActualT := ExtractQuotedAfter(CleanMsg, 'body returned "');
+      if ActualT = '' then ActualT := ExtractQuotedAfter(CleanMsg, 'Cannot assign "');
+      if ActualT = '' then ActualT := ExtractQuotedAfter(CleanMsg, 'value has type "');
+      if ActualT = '' then ActualT := ExtractQuotedAfter(CleanMsg, 'found: "');
+
       if (Pos('ReadOnlySpan', CleanMsg) > 0) and (Pos('Span<', CleanMsg) > 0) then
         Result.AddHelp('Span<T> implicitly converts to ReadOnlySpan<T>, but ReadOnlySpan<T> cannot convert back to mutable Span<T>.')
-      else if (Pos('distinct', LowerCase(CleanMsg)) > 0) and (Quotes.Count >= 1) then
-        Result.AddHelp(Format('Nominal "distinct" types do not implicitly coerce; convert explicitly with "as %s" or "%s(...)".', [Quotes[0], Quotes[0]]))
+      else if (Pos('distinct', LowerCase(CleanMsg)) > 0) and ((ExpectedT <> '') or (Quotes.Count >= 1)) then
+      begin
+        if ExpectedT <> '' then
+          Result.AddHelp(Format('Nominal "distinct" types do not implicitly coerce; convert explicitly with "as %s" or "%s(...)".', [ExpectedT, ExpectedT]))
+        else
+          Result.AddHelp(Format('Nominal "distinct" types do not implicitly coerce; convert explicitly with "as %s" or "%s(...)".', [Quotes[0], Quotes[0]]));
+      end
       else if (Pos('CStr', CleanMsg) > 0) and (Pos('String', CleanMsg) > 0) then
       begin
         if (Pos('expected "String"', CleanMsg) > 0) or (Pos('expects "String"', CleanMsg) > 0) or
@@ -1122,8 +1223,17 @@ begin
       end
       else if (Pos('cdecl', LowerCase(CleanMsg)) > 0) or (Pos('extern c', LowerCase(CleanMsg)) > 0) then
         Result.AddHelp('Mark the callback routine with "extern c" (or "export extern c") so it matches the C-ABI signature.')
-      else if Quotes.Count >= 2 then
-        Result.AddHelp(Format('If a numeric/scalar conversion is intended, cast explicitly with "as %s".', [Quotes[0]]));
+      else if (ExpectedT <> '') and (ActualT <> '') then
+      begin
+        if IsCastableScalarType(ExpectedT) and IsCastableScalarType(ActualT) then
+          Result.AddHelp(Format('If a numeric/scalar conversion is intended, cast explicitly with "as %s".', [ExpectedT]))
+        else if SameText(ActualT, 'String') and IsIntDiagType(ExpectedT) then
+          Result.AddHelp(Format('Cannot implicitly convert "String" to "%s"; parse explicitly with "TryStrToInt(expr)" (or "StrToInt(expr)").', [ExpectedT]))
+        else if SameText(ActualT, 'String') and IsFloatDiagType(ExpectedT) then
+          Result.AddHelp(Format('Cannot implicitly convert "String" to "%s"; parse explicitly with "TryStrToFloat(expr)" (or "StrToFloat(expr)").', [ExpectedT]))
+        else if SameText(ExpectedT, 'String') and IsCastableScalarType(ActualT) then
+          Result.AddHelp(Format('Convert "%s" to "String" explicitly with "ToString(expr)" (or string interpolation $"...").', [ActualT]));
+      end;
     end
     // 5. Unsafe Block Required (`E0312`)
     else if ACode = 'E0312' then

@@ -7448,8 +7448,14 @@ begin
     end;
   end
   else if not TypesAreCompatible(TargetType, ValueType) then
-    Error('E0308', Format('Cannot assign "%s" to variable of type "%s"%s',
-      [ValueType, TargetType, DistinctHintSuffix(TargetType, ValueType)]), Assign.Line, Assign.Col);
+  begin
+    if Assigned(Assign.Expr) and (Assign.Expr.Line > 0) then
+      Error('E0308', Format('Cannot assign "%s" to variable of type "%s"%s',
+        [ValueType, TargetType, DistinctHintSuffix(TargetType, ValueType)]), Assign.Expr.Line, Assign.Expr.Col)
+    else
+      Error('E0308', Format('Cannot assign "%s" to variable of type "%s"%s',
+        [ValueType, TargetType, DistinctHintSuffix(TargetType, ValueType)]), Assign.Line, Assign.Col);
+  end;
   if (not Assigned(FCurrentFunction)) or ((FCurrentFunction.GenericParams.Count = 0) and (FCurrentFunction.GenericParam = '')) then
     CheckSubrangeBounds(TargetType, Assign.Expr, Assign.Line, Assign.Col);
 
@@ -8416,8 +8422,14 @@ begin
     begin
       CheckFreestandingType(ConstDecl.DeclaredType, ConstDecl.Line, ConstDecl.Col);
       if not TypesAreCompatible(ConstDecl.DeclaredType, ValType) then
-        Error('E0308', Format('Constant "%s" is declared as "%s", but its value has type "%s"',
-          [ConstDecl.Name, ConstDecl.DeclaredType, ValType]), ConstDecl.Line, ConstDecl.Col);
+      begin
+        if Assigned(ConstDecl.ValueExpr) and (ConstDecl.ValueExpr.Line > 0) then
+          Error('E0308', Format('Constant "%s" is declared as "%s", but its value has type "%s"',
+            [ConstDecl.Name, ConstDecl.DeclaredType, ValType]), ConstDecl.ValueExpr.Line, ConstDecl.ValueExpr.Col)
+        else
+          Error('E0308', Format('Constant "%s" is declared as "%s", but its value has type "%s"',
+            [ConstDecl.Name, ConstDecl.DeclaredType, ValType]), ConstDecl.Line, ConstDecl.Col);
+      end;
       ConstDecl.TypeName := ConstDecl.DeclaredType;
     end
     else
@@ -8800,8 +8812,14 @@ begin
       end;
     end
     else if not TypesAreCompatible(VarDecl.TypeName, VarInitType) then
-      Error('E0308', Format('Initializer for "%s" expects "%s", but got "%s"',
-        [VarDecl.Name, VarDecl.TypeName, VarInitType]), VarDecl.Line, VarDecl.Col);
+    begin
+      if Assigned(VarDecl.InitialExpr) and (VarDecl.InitialExpr.Line > 0) then
+        Error('E0308', Format('Initializer for "%s" expects "%s", but got "%s"',
+          [VarDecl.Name, VarDecl.TypeName, VarInitType]), VarDecl.InitialExpr.Line, VarDecl.InitialExpr.Col)
+      else
+        Error('E0308', Format('Initializer for "%s" expects "%s", but got "%s"',
+          [VarDecl.Name, VarDecl.TypeName, VarInitType]), VarDecl.Line, VarDecl.Col);
+    end;
     if (not Assigned(FCurrentFunction)) or ((FCurrentFunction.GenericParams.Count = 0) and (FCurrentFunction.GenericParam = '')) then
       CheckSubrangeBounds(VarDecl.TypeName, VarDecl.InitialExpr, VarDecl.Line, VarDecl.Col);
     if IsIntegerType(VarDecl.TypeName) then
