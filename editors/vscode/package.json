@@ -4,6 +4,7 @@
   "description": "Official support (v1.2.0) for the DelSafe language (.dels): Phase 89/90 canonical syntax highlighting, formatting, refactoring, Borrow Checker quick-fixes, SMT contract verification, and native LSP diagnostics.",
   "version": "1.2.0",
   "publisher": "delsafe-lang",
+  "icon": "icon.png",
   "license": "MIT",
   "homepage": "https://github.com/affonsoelias/DelSafe#readme",
   "repository": {
@@ -15,7 +16,7 @@
   },
   "qna": "marketplace",
   "galleryBanner": {
-    "color": "#1E1E2E",
+    "color": "#080C17",
     "theme": "dark"
   },
   "engines": {
@@ -54,6 +55,10 @@
         "extensions": [
           ".dels"
         ],
+        "icon": {
+          "light": "./icons/delsafe.svg",
+          "dark": "./icons/delsafe.svg"
+        },
         "configuration": "./language-configuration.json"
       }
     ],

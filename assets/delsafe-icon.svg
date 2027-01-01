@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Official DelSafe App Icon: exact stencil D proportions + .dels extension -->
+  <rect x="8" y="8" width="496" height="496" rx="96" fill="#080C17" stroke="#1E293B" stroke-width="6"/>
+  <!-- Stencil D (stroke = 44px, left stencil gap = 44px, uniform curvature matching DELSAFE wordmark) -->
+  <path d="M 148,92 H 251 A 112,112 0 0 1 251,316 H 148 V 180 H 192 V 272 H 251 A 68,68 0 0 0 251,136 H 148 Z" fill="#FFFFFF"/>
+  <!-- .dels extension tag in original ice-blue -->
+  <text x="256" y="422"
+        text-anchor="middle"
+        font-family="'Cascadia Mono', 'JetBrains Mono', 'Consolas', 'DejaVu Sans Mono', monospace"
+        font-size="88"
+        font-weight="600"
+        letter-spacing="2"
+        fill="#B1C9E1">.dels</text>
+</svg>

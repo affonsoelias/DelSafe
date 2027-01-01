@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- DelSafe File Icon (.dels) optimized for 16x16 VS Code Explorer legibility -->
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="#080C17" stroke="#26344F" stroke-width="2.5"/>
+  <!-- Bold stencil D matching the DELSAFE wordmark -->
+  <path d="M 13,13 H 29 A 19,19 0 0 1 29,51 H 13 V 28 H 21 V 43 H 29 A 11,11 0 0 0 29,21 H 13 Z" fill="#FFFFFF"/>
+  <!-- Ice-blue dot evoking .dels -->
+  <circle cx="50" cy="47" r="4.8" fill="#B1C9E1"/>
+</svg>

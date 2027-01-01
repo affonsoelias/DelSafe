@@ -1,4 +1,12 @@
-# DelSafe Programming Language
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/delsafe-logo-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/delsafe-logo-light.png" />
+    <img src="assets/delsafe-logo-light.png" alt="DelSafe (.dels)" width="420" />
+  </picture>
+</p>
+
+<h1 align="center">DelSafe Programming Language</h1>
 
 > **A modern systems programming language combining the structured readability of Pascal, static memory safety with an ownership and borrow checker, and native dual compilation to Free Pascal and C99.**
 
