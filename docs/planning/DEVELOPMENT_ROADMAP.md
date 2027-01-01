@@ -879,9 +879,9 @@ Published release: [`v0.7.0`](https://github.com/affonsoelias/DelSafe/releases/t
 
 ---
 
-## 🔧 Next Focus: `v0.7.1` Stabilization & Real-World Dogfooding (Planned)
+## ✅ Released: `v0.7.1` (2026-12-31)
 
-> **Stability First**: Syntax and major compiler features are intentionally paused after `v0.7.0`. Real-world usage across **Kernel Safira** (bare-metal / Phase 90 features), **Zephyr** (`delsafec fix` migration & full test suite), and the VS Code extension (`1.1.0`) will drive fixes before pulling new features.
+> **Stability First**: Syntax and major compiler features stayed frozen after `v0.7.0`, and real-world dogfooding across **Kernel Safira**, **Zephyr**, **BlaiseVue**, **BlaiseNotebook**, and WebAssembly drove targeted compiler, diagnostics, packaging, and editor fixes.
 
 - [x] **Non-`export` `extern c` in `interface` + `implementation` (`E9999`)**: Resolved in `v0.7.0` (`ff314d5`); regression-covered by `tests/freestanding/extern_c_unit_impl_test.dels`.
 - [x] **Respect `paths.delsafe` in single-target CLI commands**: Resolved in `v0.7.0` (`ff314d5`) via `ApplyNearestProjectContext` across `check`, `fix`, and `lint`.
@@ -897,4 +897,11 @@ Published release: [`v0.7.0`](https://github.com/affonsoelias/DelSafe/releases/t
 - [x] **BlaiseNotebook diagnostics & UTF-8 BOM polish**: Fixed `E0308` expected/actual type extraction and initializer/const/assign spans, and stripped leading UTF-8 BOM (`EF BB BF`) across lexer, diagnostics, and formatter.
 - [x] **Untyped large integer constant inference**: Inferred `UInt32` / `Int64` / `UInt64` for untyped integer `const` values exceeding `High(Int32)` for Free Pascal ↔ C99 parity.
 - [x] **GitHub Actions Node.js 24 & VS Code Extension `v1.2.0`**: Upgraded CI/release workflows to Node.js 24 action majors and aligned `editors/vscode/` grammar/snippets with Phase 89/90 canonical syntax.
-- [ ] **Further dogfooding fixes (`Kernel Safira`, `Zephyr`, `BlaiseNotebook`, VS Code `1.2.0`)**: Collect and address any remaining edge cases uncovered during real-world validation before starting **`v0.8.0`** (**Phase 87** lean `std/` & ecosystem additions, **Phase 72.2** EBNF spec & `tests/cli/`, and **Phase 86.2** internal borrow provenance).
+
+---
+
+## 🔭 Next Focus: `v0.8.0` (Planned)
+
+- [ ] **Phase 72.2 — Specification Freeze & Automated CLI Test Suite**: Formal EBNF grammar specification in `docs/spec/` and automated end-to-end `tests/cli/` matrix in CI covering `new --clean`/`--lib`, `check`, `fix`, `fmt`, `lint`, `bindgen`, `pkg`, `watch`, and `lsp`.
+- [ ] **Phase 87 — Lean `std/` & Ecosystem Expansion**: `std/csv`, `std/toml` / `std/ini`, `std/regex`, `std/compress` (`gzip`/`deflate`/`zip`), monotonic timers (`Instant`, `Stopwatch`), and specialized ecosystem packages.
+- [ ] **Phase 86.2 — Internal Borrow Provenance Refinements**: Continue strengthening internal provenance inference (zero `'a` annotations) based on real-world feedback from **Kernel Safira**, **Zephyr**, and **BlaiseNotebook**.

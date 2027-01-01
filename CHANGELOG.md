@@ -7,12 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-31
+
 ### Added
 - **Minimal Project Scaffold (`delsafec new <name> --clean`)**: Added `--clean` flag (supported for both apps and `--lib` units) generating only `delsafe.json`, a minimal `src/<name>.dels`, `.gitignore`, and `bin/`.
 - **WebAssembly Guide (`docs/user-guide/WEBASSEMBLY.md`)**: Documented standalone `wasm32 -nostdlib` compilation via Clang/LLD, `--html` browser runner, `--manifest` (`.wasm.json`), JavaScript/Node.js interop with `delsafe_wasm_alloc` / `delsafe_wasm_reset_heap`, multi-target `delsafe.json`, `@cfg(target = "wasm")`, and standalone runtime limitations; linked from `README.md`, `docs/README.md`, and `docs/user-guide/CLI_GUIDE.md`.
 
 ### Fixed
-- **Untyped Large Integer Constant Inference (`uDelSafeTypeChecker.pas`)**: Inferred `UInt32`, `Int64`, or `UInt64` (instead of truncating to signed `Int32`) for untyped integer `const` declarations exceeding `High(Int32)` (e.g., `$FFFFFFFF`, `5000000000`, `-5000000000`, `$8000000000000000`, `$FFFFFFFFFFFFFFFF`), preserving Free Pascal ↔ C99 parity.
+- **Untyped Large Integer Constant Inference (`uDelSafeTypeChecker.pas`, `uDelSafeEmitterPascal.pas`)**: Inferred `UInt32`, `Int64`, or `UInt64` (instead of truncating to signed `Int32`) for untyped integer `const` declarations exceeding `High(Int32)` (e.g., `$FFFFFFFF`, `5000000000`, `-5000000000`, `$8000000000000000`, `$FFFFFFFFFFFFFFFF`), and wrapped untyped `UInt64` constants with `UInt64(...)` in Free Pascal 3.2.2 to preserve unsigned parity with C99.
 - **Leading UTF-8 BOM Handling (`uDelSafeLexer.pas`, `uDelSafeDiagnostics.pas`, `uDelSafeFormatter.pas`)**: Stripped leading `EF BB BF` UTF-8 BOM bytes before lexing, diagnostic snippet rendering, and formatting so line-1 columns stay aligned without `E0001` or `ï»¿` artifacts (reported by **BlaiseNotebook**).
 - **`E0308` Help Text & Expression Spans (`uDelSafeDiagnostics.pas`, `uDelSafeTypeChecker.pas`)**: Extracted expected and actual types instead of quoting variable names (fixing `"as y"` hints), tailored hints for `String` ↔ integer/float (`TryStrToInt`/`TryStrToFloat`/`ToString`), pointed initializer/const/assignment errors at the incompatible expression, and widened `InferTokenSpanOnLine` across full string/char and decimal numeric literals (reported by **BlaiseNotebook**).
 - **Exponential Recursion on Chained Binary Expressions (`uDelSafeEmitterC.pas`, `uDelSafeEmitterPascal.pas`)**: Eliminated duplicate recursive `GetExprTypeName` calls on `TASTBinaryExpr` chains (`or`, `and`, `+`, `-`, `*`, etc.) so 27–40+ operator chains emit in milliseconds instead of hanging (fixing **Kernel Safira** Phase 26).
