@@ -413,10 +413,13 @@ begin
     Un := TASTUnaryExpr(Expr);
     if Un.Op = '-' then
     begin
-      if TryEvalConstInt(Un.Expr, LVal, Bindings, Depth + 1) and (LVal > Low(Int64)) then
+      if TryEvalConstInt(Un.Expr, LVal, Bindings, Depth + 1) then
       begin
-        Val := -LVal;
-        Exit(True);
+        if LVal <> Low(Int64) then
+        begin
+          Val := -LVal;
+          Exit(True);
+        end;
       end;
     end
     else if Un.Op = '+' then
@@ -8407,6 +8410,10 @@ begin
 end;
 
 procedure TDelSafeTypeChecker.RegisterConstants(AModule: TASTModule; LayoutOnly: Boolean);
+const
+  MIN_I32: Int64 = -2147483648;
+  MAX_I32: Int64 = 2147483647;
+  MAX_U32: Int64 = 4294967295;
 var
   I: Integer;
   ConstDecl: TASTConstDecl;
@@ -8415,6 +8422,7 @@ var
   ConstVal: Int64;
   ConstUVal: QWord;
   EmptyB: TConstBindingArray;
+  UnExpr: TASTUnaryExpr;
 begin
   for I := 0 to AModule.Constants.Count - 1 do
   begin
@@ -8450,20 +8458,47 @@ begin
             CleanLit := '%' + Copy(CleanLit, 3, Length(CleanLit));
           if (CleanLit <> '') and (CleanLit[1] <> '-') and TryStrToQWord(CleanLit, ConstUVal) then
           begin
-            if ConstUVal <= 2147483647 then
+            if ConstUVal <= QWord(2147483647) then
               ConstDecl.TypeName := 'Int32'
-            else if ConstUVal <= 4294967295 then
+            else if ConstUVal <= QWord(4294967295) then
               ConstDecl.TypeName := 'UInt32'
-            else if ConstUVal <= 9223372036854775807 then
+            else if ConstUVal <= QWord(9223372036854775807) then
               ConstDecl.TypeName := 'Int64'
             else
               ConstDecl.TypeName := 'UInt64';
           end
           else if TryEvalConstInt(ConstDecl.ValueExpr, ConstVal, EmptyB) then
           begin
-            if (ConstVal >= -2147483648) and (ConstVal <= 2147483647) then
+            if (ConstVal >= MIN_I32) and (ConstVal <= MAX_I32) then
               ConstDecl.TypeName := 'Int32'
-            else if (ConstVal > 2147483647) and (ConstVal <= 4294967295) then
+            else if (ConstVal > MAX_I32) and (ConstVal <= MAX_U32) then
+              ConstDecl.TypeName := 'UInt32'
+            else
+              ConstDecl.TypeName := 'Int64';
+          end;
+        end
+        else if (ConstDecl.ValueExpr is TASTUnaryExpr) and (TASTUnaryExpr(ConstDecl.ValueExpr).Op = '-') and
+                (TASTUnaryExpr(ConstDecl.ValueExpr).Expr is TASTLiteralExpr) and
+                (TASTLiteralExpr(TASTUnaryExpr(ConstDecl.ValueExpr).Expr).Kind = lkInt) then
+        begin
+          UnExpr := TASTUnaryExpr(ConstDecl.ValueExpr);
+          CleanLit := StringReplace(Trim(TASTLiteralExpr(UnExpr.Expr).Value), '_', '', [rfReplaceAll]);
+          if (Length(CleanLit) > 2) and ((Copy(CleanLit, 1, 2) = '0x') or (Copy(CleanLit, 1, 2) = '0X')) then
+            CleanLit := '$' + Copy(CleanLit, 3, Length(CleanLit))
+          else if (Length(CleanLit) > 2) and ((Copy(CleanLit, 1, 2) = '0b') or (Copy(CleanLit, 1, 2) = '0B')) then
+            CleanLit := '%' + Copy(CleanLit, 3, Length(CleanLit));
+          if (CleanLit <> '') and TryStrToQWord(CleanLit, ConstUVal) then
+          begin
+            if ConstUVal <= QWord(2147483648) then
+              ConstDecl.TypeName := 'Int32'
+            else
+              ConstDecl.TypeName := 'Int64';
+          end
+          else if TryEvalConstInt(ConstDecl.ValueExpr, ConstVal, EmptyB) then
+          begin
+            if (ConstVal >= MIN_I32) and (ConstVal <= MAX_I32) then
+              ConstDecl.TypeName := 'Int32'
+            else if (ConstVal > MAX_I32) and (ConstVal <= MAX_U32) then
               ConstDecl.TypeName := 'UInt32'
             else
               ConstDecl.TypeName := 'Int64';
@@ -8471,9 +8506,9 @@ begin
         end
         else if TryEvalConstInt(ConstDecl.ValueExpr, ConstVal, EmptyB) then
         begin
-          if (ConstVal >= -2147483648) and (ConstVal <= 2147483647) then
+          if (ConstVal >= MIN_I32) and (ConstVal <= MAX_I32) then
             ConstDecl.TypeName := 'Int32'
-          else if (ConstVal > 2147483647) and (ConstVal <= 4294967295) then
+          else if (ConstVal > MAX_I32) and (ConstVal <= MAX_U32) then
             ConstDecl.TypeName := 'UInt32'
           else
             ConstDecl.TypeName := 'Int64';
