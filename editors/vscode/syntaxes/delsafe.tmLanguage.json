@@ -21,6 +21,10 @@
     "comments": {
       "patterns": [
         {
+          "name": "comment.line.documentation.dels",
+          "match": "///.*$"
+        },
+        {
           "name": "comment.line.double-slash.dels",
           "match": "//.*$"
         },
@@ -38,12 +42,12 @@
     },
     "strings": {
       "name": "string.quoted.double.dels",
-      "begin": "\"",
+      "begin": "\\$?\"",
       "end": "\"",
       "patterns": [
         {
           "name": "constant.character.escape.dels",
-          "match": "\\\\(n|r|t|\\\\|\"|0)"
+          "match": "\\\\(n|r|t|b|\\\\|\"|'|0)"
         }
       ]
     },
@@ -55,7 +59,11 @@
       "patterns": [
         {
           "name": "entity.other.attribute-name.dels",
-          "match": "@(cfg|repr|align|section|packed|noreturn|naked|must_use|allow|link_name|inline|comptime|derive)\\b"
+          "match": "@(cfg|repr|align|section|packed|noreturn|naked|must_use|allow|link_name|inline|comptime|uninit)\\b"
+        },
+        {
+          "name": "entity.other.attribute-name.dels",
+          "match": "\\[(?=derive\\b)derive"
         }
       ]
     },
@@ -71,11 +79,15 @@
       "patterns": [
         {
           "name": "keyword.control.module.dels",
-          "match": "\\b(module|program|interface|implementation|import|as|extern|export|pascal|cdecl|stdcall|pub|priv)\\b"
+          "match": "\\bextern\\s+c\\b"
+        },
+        {
+          "name": "keyword.control.module.dels",
+          "match": "\\b(module|program|interface|implementation|import|as|extern|export|pascal|stdcall|public|private)\\b"
         },
         {
           "name": "keyword.declaration.type.dels",
-          "match": "\\b(type|distinct|record|packed|union|enum|trait|impl|function|procedure|is)\\b"
+          "match": "\\b(type|distinct|record|packed|union|enum|trait|impl|function|procedure|fn|is)\\b"
         },
         {
           "name": "keyword.declaration.variable.dels",
@@ -170,8 +182,16 @@
           "match": ":="
         },
         {
+          "name": "keyword.operator.arrow.dels",
+          "match": "=>"
+        },
+        {
           "name": "keyword.operator.comparison.dels",
           "match": "(<=|>=|<>|<|>|=)"
+        },
+        {
+          "name": "keyword.operator.bitwise.dels",
+          "match": "(&|\\|)"
         },
         {
           "name": "keyword.operator.arithmetic.dels",

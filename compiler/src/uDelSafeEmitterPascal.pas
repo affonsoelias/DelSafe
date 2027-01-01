@@ -13450,6 +13450,9 @@ Begin
                 ConstBodies[I] := Format('%s: %s = %s;', [ConstDecl.Name, EmitTypeRef(
                                   ConstDecl.DeclaredType), EmitExpr(ConstDecl.
                                   ValueExpr)])
+              Else If ConstDecl.TypeName = 'UInt64' Then
+                ConstBodies[I] := Format('%s = UInt64(%s);', [ConstDecl.Name, EmitExpr(
+                                  ConstDecl.ValueExpr)])
               Else
                 ConstBodies[I] := Format('%s = %s;', [ConstDecl.Name, EmitExpr(
                                   ConstDecl.ValueExpr)]);

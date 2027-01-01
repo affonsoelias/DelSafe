@@ -8410,8 +8410,11 @@ procedure TDelSafeTypeChecker.RegisterConstants(AModule: TASTModule; LayoutOnly:
 var
   I: Integer;
   ConstDecl: TASTConstDecl;
-  ValType: string;
+  ValType, CleanLit: string;
   Sym: TSymbol;
+  ConstVal: Int64;
+  ConstUVal: QWord;
+  EmptyB: TConstBindingArray;
 begin
   for I := 0 to AModule.Constants.Count - 1 do
   begin
@@ -8434,8 +8437,49 @@ begin
     end
     else
     begin
-      if (ValType = 'IntLiteral') then ConstDecl.TypeName := 'Int32'
-      else if (ValType = 'FloatLiteral') then ConstDecl.TypeName := 'Float64'
+      if ValType = 'IntLiteral' then
+      begin
+        ConstDecl.TypeName := 'Int32';
+        SetLength(EmptyB, 0);
+        if (ConstDecl.ValueExpr is TASTLiteralExpr) and (TASTLiteralExpr(ConstDecl.ValueExpr).Kind = lkInt) then
+        begin
+          CleanLit := StringReplace(Trim(TASTLiteralExpr(ConstDecl.ValueExpr).Value), '_', '', [rfReplaceAll]);
+          if (Length(CleanLit) > 2) and ((Copy(CleanLit, 1, 2) = '0x') or (Copy(CleanLit, 1, 2) = '0X')) then
+            CleanLit := '$' + Copy(CleanLit, 3, Length(CleanLit))
+          else if (Length(CleanLit) > 2) and ((Copy(CleanLit, 1, 2) = '0b') or (Copy(CleanLit, 1, 2) = '0B')) then
+            CleanLit := '%' + Copy(CleanLit, 3, Length(CleanLit));
+          if (CleanLit <> '') and (CleanLit[1] <> '-') and TryStrToQWord(CleanLit, ConstUVal) then
+          begin
+            if ConstUVal <= 2147483647 then
+              ConstDecl.TypeName := 'Int32'
+            else if ConstUVal <= 4294967295 then
+              ConstDecl.TypeName := 'UInt32'
+            else if ConstUVal <= 9223372036854775807 then
+              ConstDecl.TypeName := 'Int64'
+            else
+              ConstDecl.TypeName := 'UInt64';
+          end
+          else if TryEvalConstInt(ConstDecl.ValueExpr, ConstVal, EmptyB) then
+          begin
+            if (ConstVal >= -2147483648) and (ConstVal <= 2147483647) then
+              ConstDecl.TypeName := 'Int32'
+            else if (ConstVal > 2147483647) and (ConstVal <= 4294967295) then
+              ConstDecl.TypeName := 'UInt32'
+            else
+              ConstDecl.TypeName := 'Int64';
+          end;
+        end
+        else if TryEvalConstInt(ConstDecl.ValueExpr, ConstVal, EmptyB) then
+        begin
+          if (ConstVal >= -2147483648) and (ConstVal <= 2147483647) then
+            ConstDecl.TypeName := 'Int32'
+          else if (ConstVal > 2147483647) and (ConstVal <= 4294967295) then
+            ConstDecl.TypeName := 'UInt32'
+          else
+            ConstDecl.TypeName := 'Int64';
+        end;
+      end
+      else if ValType = 'FloatLiteral' then ConstDecl.TypeName := 'Float64'
       else ConstDecl.TypeName := ValType;
     end;
 

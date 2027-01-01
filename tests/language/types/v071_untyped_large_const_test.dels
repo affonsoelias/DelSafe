@@ -1,0 +1,32 @@
+module v071_untyped_large_const_test;
+
+const
+    SMALL_VAL = 42;
+    LOW32_MASK = $FFFFFFFF;
+    BIG_POS = 5000000000;
+    BIG_NEG = -5000000000;
+    HIGH64_BIT = $8000000000000000;
+    FULL64_MASK = $FFFFFFFFFFFFFFFF;
+
+program Main;
+begin
+    Assert(SMALL_VAL = 42);
+
+    // $FFFFFFFF must remain unsigned 4294967295 (not -1 in C99 int32_t)
+    Assert((LOW32_MASK as UInt64) = 4294967295);
+    Assert(LOW32_MASK > 0);
+
+    var wide: UInt64 := $123456789ABCDEF0;
+    Assert((wide and (LOW32_MASK as UInt64)) = $9ABCDEF0);
+
+    Assert(BIG_POS = 5000000000);
+    Assert(BIG_NEG = -5000000000);
+    Assert(BIG_NEG < 0);
+
+    Assert(HIGH64_BIT = $8000000000000000);
+    Assert(HIGH64_BIT > 0);
+    Assert(FULL64_MASK = $FFFFFFFFFFFFFFFF);
+    Assert(FULL64_MASK > HIGH64_BIT);
+
+    PrintLn("V071_LARGE_CONST_OK");
+end v071_untyped_large_const_test.

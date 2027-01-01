@@ -48,7 +48,7 @@
   "Extern C Function": {
     "prefix": "extern",
     "body": [
-      "extern function ${1:puts}(borrow ${2:s}: String) return ${3:Int32};$0"
+      "extern c function ${1:puts}(${2:s}: CStr) return ${3:CInt};$0"
     ],
     "description": "Declare an external C function (libc / C runtime)"
   },
@@ -69,7 +69,7 @@
   "Record Declaration": {
     "prefix": "record",
     "body": [
-      "${1:RecordName} = record",
+      "type ${1:RecordName} = record",
       "    ${2:id}: ${3:UInt32};",
       "    ${4:field_name}: ${5:String};",
       "end record;$0"
@@ -79,7 +79,7 @@
   "Enum ADT Declaration": {
     "prefix": "enum",
     "body": [
-      "${1:EnumName} = enum",
+      "type ${1:EnumName} = enum",
       "    ${2:Variant1},",
       "    ${3:VariantWithData}(${4:data}: ${5:String})",
       "end enum;$0"
@@ -91,9 +91,9 @@
     "body": [
       "match ${1:outcome} do",
       "    case Ok(let ${2:val}):",
-      "        ${3:PrintLn(\"Success: %v\", val);}",
-      "    case Err(${4:err}):",
-      "        ${5:PrintLn(\"Error: %v\", err);}",
+      "        ${3:PrintLn(\"Success: %s\", val);}",
+      "    case Err(let ${4:err}):",
+      "        ${5:PrintLn(\"Error: %s\", err);}",
       "end match;$0"
     ],
     "description": "Exhaustive pattern matching over Result or Enum"

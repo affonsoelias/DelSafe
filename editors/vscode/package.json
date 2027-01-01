@@ -1,8 +1,8 @@
 {
   "name": "delsafe-lang",
   "displayName": "DelSafe Programming Language",
-  "description": "Official support (v1.1.0) for the DelSafe language (.dels): syntax highlighting, canonical formatting, refactoring, Borrow Checker quick-fixes, SMT contract verification, and native LSP diagnostics.",
-  "version": "1.1.0",
+  "description": "Official support (v1.2.0) for the DelSafe language (.dels): Phase 89/90 canonical syntax highlighting, formatting, refactoring, Borrow Checker quick-fixes, SMT contract verification, and native LSP diagnostics.",
+  "version": "1.2.0",
   "publisher": "delsafe-lang",
   "license": "MIT",
   "homepage": "https://github.com/affonsoelias/DelSafe#readme",
